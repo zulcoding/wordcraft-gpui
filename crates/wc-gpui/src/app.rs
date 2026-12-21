@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
-    ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent, TextRenderingMode,
-    Toggled, UTF16Selection, Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px,
-    rgb, rgba, size,
+    AnyView, App, Bounds, ClipboardEntry, ClipboardItem, Context, ElementInputHandler,
+    EntityInputHandler, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent,
+    TextRenderingMode, Toggled, UTF16Selection, Window, WindowBounds, WindowOptions, div, fill,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
@@ -19667,21 +19667,7 @@ impl Shell {
                     return;
                 }
                 "v" if !extend && !ks.modifiers.alt => {
-                    let text = cx
-                        .read_from_clipboard()
-                        .and_then(|item| item.text().map(|t| t.to_string()));
-                    let result = match text {
-                        Some(t) => self.doc.borrow_mut().paste_plain(&t),
-                        None => Err("the clipboard is empty".into()),
-                    };
-                    // Reveal only on a successful
-                    // edit (Dot PR #181 P2): a
-                    // refused paste must not steal
-                    // the reading position.
-                    match result {
-                        Ok(()) => self.scroll_to_caret(),
-                        Err(e) => self.status = e,
-                    }
+                    self.paste_clipboard(cx);
                     self.caret_on.set(true);
                     cx.notify();
                     return;
@@ -20664,6 +20650,87 @@ impl Shell {
     /// document, still refuses whole: opening one
     /// and inserting or ignoring the rest would
     /// silently drop part of what was dropped.
+    /// Ctrl+V (batch 386): paste what the clipboard
+    /// actually carries, in the order a word
+    /// processor would. Copied files
+    /// (`ExternalPaths`) come first — GPUI's
+    /// `text()` would otherwise paste their path
+    /// names as prose — and only a pictures-only set
+    /// inserts, through the same landing as a drop;
+    /// a copied document is never opened by paste,
+    /// so it cannot discard edits. Platform scope
+    /// (Dot PR #405 P2): `ExternalPaths` reaches
+    /// this handler only where GPUI's clipboard
+    /// supplies it (macOS/Windows); the pinned GPUI
+    /// Linux Wayland/X11 clipboard read accepts only
+    /// text and image offers, so a file-manager
+    /// file-list (`text/uri-list`) copy never
+    /// arrives here and copied-file paste is
+    /// unsupported on Linux until GPUI supplies it.
+    /// Files are never inferred from plain text: a
+    /// text alternative pastes as text, and a
+    /// file-list-only offer reads as nothing
+    /// pasteable. Clipboard picture bytes and plain
+    /// text are the Linux paste paths. Next a clipboard
+    /// picture inserts at the caret from its bytes.
+    /// Plain text pastes last, exactly as before.
+    /// Reveal only on a successful edit (Dot PR
+    /// #181 P2): a refused paste must not steal the
+    /// reading position.
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            self.status =
+                "the clipboard is empty of anything pasteable — copy text or a picture".into();
+            return;
+        };
+        for entry in item.entries() {
+            if let ClipboardEntry::ExternalPaths(paths) = entry {
+                let paths = paths.paths();
+                if paths.is_empty() {
+                    continue;
+                }
+                if paths.iter().all(|path| dropped_picture(path)) {
+                    self.drop_paths(paths, cx);
+                } else {
+                    self.status = "Nothing pasted: copied files include non-pictures — paste pictures only, or open the document".into();
+                }
+                return;
+            }
+        }
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(image) = entry {
+                let result = self
+                    .doc
+                    .borrow_mut()
+                    .insert_image_bytes(&image.bytes, "Pasted picture");
+                match result {
+                    Ok(()) => {
+                        self.scroll_to_caret();
+                        self.status = "Inserted pasted picture".into();
+                    }
+                    Err(e) => self.status = e,
+                }
+                return;
+            }
+        }
+        let mut text = String::new();
+        for entry in item.entries() {
+            if let ClipboardEntry::String(string) = entry {
+                text.push_str(&string.text);
+            }
+        }
+        if text.is_empty() {
+            self.status =
+                "the clipboard is empty of anything pasteable — copy text or a picture".into();
+            return;
+        }
+        let result = self.doc.borrow_mut().paste_plain(&text);
+        match result {
+            Ok(()) => self.scroll_to_caret(),
+            Err(e) => self.status = e,
+        }
+    }
+
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         if paths.len() > 1 && paths.iter().all(|path| dropped_picture(path)) {
             let mut inserted = 0usize;
@@ -69196,6 +69263,134 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+    }
+
+    /// Batch 386: Ctrl+V pasted only text — a
+    /// clipboard picture reported "the clipboard is
+    /// empty", and copied files pasted their path
+    /// names as prose through GPUI's `text()`
+    /// fallback. Paste now takes copied files first
+    /// (pictures only, through the drop landing; a
+    /// copied document is refused, never opened),
+    /// then a clipboard picture from its bytes, then
+    /// plain text exactly as before. The
+    /// copied-files leg is harness-proven only on
+    /// Linux, whose pinned GPUI clipboard never
+    /// supplies `ExternalPaths` (Dot PR #405 P2);
+    /// picture bytes and text are its native paths.
+    #[gpui::test]
+    fn paste_picture_and_copied_files(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch386-paste-picture");
+        let image = fixture_image().expect("fixture bmp");
+        let bytes = std::fs::read(&*image).unwrap();
+        let zzz = dir.join("zzz.bmp");
+        let aaa = dir.join("aaa.bmp");
+        std::fs::copy(&*image, &zzz).unwrap();
+        std::fs::copy(&*image, &aaa).unwrap();
+        let docx = dir.join("copied.docx");
+        std::fs::write(&docx, b"not opened by paste").unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Click the canvas so the document holds
+        // keyboard focus for Ctrl+V.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("BeforePasteMarker AfterPasteMarker ")
+                .unwrap();
+            doc.set_paragraph_selection_bytes(
+                "BeforePasteMarker ".len(),
+                "BeforePasteMarker ".len(),
+            );
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // A clipboard picture inserts at the caret.
+        cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image {
+            format: gpui::ImageFormat::Bmp,
+            bytes: bytes.clone(),
+            id: 386,
+        }));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Inserted pasted picture");
+            let doc = shell.doc.borrow();
+            assert_eq!(doc.body_picture_alts(), ["Pasted picture"]);
+            assert!(
+                doc.body_text_with_picture_markers()
+                    .contains("BeforePasteMarker \u{fffc}AfterPasteMarker"),
+                "pasted picture at the caret: {:?}",
+                doc.body_text_with_picture_markers()
+            );
+        });
+
+        // Copied picture files insert in order; their
+        // path names never land as prose.
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                vec![zzz.clone(), aaa.clone()].into(),
+            ))],
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Inserted 2 pictures");
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["Pasted picture", "zzz.bmp", "aaa.bmp"]
+            );
+            assert!(
+                !doc.body_text().contains("zzz.bmp"),
+                "copied paths do not paste as text"
+            );
+        });
+
+        // A copied document is refused whole: paste
+        // never opens it over the standing edits.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().revision());
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                vec![docx.clone()].into(),
+            ))],
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Nothing pasted"),
+                "status: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "no mutation");
+            assert!(
+                !shell.doc.borrow().body_text().contains("copied.docx"),
+                "document path does not paste as text"
+            );
+        });
+
+        // Plain text still pastes exactly as before.
+        cx.write_to_clipboard(ClipboardItem::new_string("PASTEDTEXT".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().body_text().contains("PASTEDTEXT"),
+                "text paste stands"
+            );
+        });
     }
 
     /// Batch 312: a launch document that fails
