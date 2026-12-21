@@ -635,6 +635,30 @@ pub(super) fn set_named_user_acl_with(path: &Path, named: u16, mask: u16) -> Vec
 /// inside inherit the named-user
 /// entry, made effective when
 /// their mode widens.
+/// Named-user ACL with folder
+/// owner bits (batch 365).
+/// Named ACL with explicit
+/// group-object grant and mask
+/// (batch 365 R2: group grant
+/// hidden behind a zero mask).
+#[cfg(target_os = "linux")]
+pub(super) fn set_acl_group_object(path: &Path, group: u16, mask: u16) {
+    set_xattr(
+        path,
+        b"system.posix_acl_access\0",
+        &acl_bytes_named_user(6, 4, group, mask, 0),
+    );
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn set_folder_named_user_acl(path: &Path) {
+    set_xattr(
+        path,
+        b"system.posix_acl_access\0",
+        &acl_bytes_named_user(7, 4, 5, 5, 0),
+    );
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn set_default_acl_base(dir: &Path) {
     // Base entries only, no named
@@ -665,19 +689,22 @@ pub(super) fn set_default_acl(dir: &Path) {
 /// `path`, `None` when it carries
 /// none (batch 364).
 #[cfg(target_os = "linux")]
+pub(super) fn default_acl_of(path: &Path) -> Option<Vec<u8>> {
+    xattr_of(path, c"system.posix_acl_default")
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn acl_of(path: &Path) -> Option<Vec<u8>> {
+    xattr_of(path, c"system.posix_acl_access")
+}
+
+#[cfg(target_os = "linux")]
+fn xattr_of(path: &Path, name: &std::ffi::CStr) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: getxattr size query,
     // then read into the sized buffer.
-    let size = unsafe {
-        libc::getxattr(
-            c_path.as_ptr(),
-            c"system.posix_acl_access".as_ptr(),
-            std::ptr::null_mut(),
-            0,
-        )
-    };
+    let size = unsafe { libc::getxattr(c_path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
     if size <= 0 {
         return None;
     }
@@ -685,7 +712,7 @@ pub(super) fn acl_of(path: &Path) -> Option<Vec<u8>> {
     let read = unsafe {
         libc::getxattr(
             c_path.as_ptr(),
-            c"system.posix_acl_access".as_ptr(),
+            name.as_ptr(),
             bytes.as_mut_ptr() as *mut libc::c_void,
             bytes.len(),
         )
