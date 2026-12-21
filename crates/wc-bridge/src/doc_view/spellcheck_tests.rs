@@ -802,6 +802,14 @@ fn dictionary_xattr_failure_rolls_back_old_contents() {
 /// standing inode renames back and
 /// the error propagates, exactly
 /// as the xattr failure above.
+/// Batch 370 (Dot PR #388 P3):
+/// capture through the effective-UID
+/// seam with a differing saver and
+/// no user xattr, so the owner-only
+/// reserve branch itself is what
+/// reserves the inode — deleting
+/// that branch fails here instead
+/// of passing on an xattr reserve.
 #[cfg(target_os = "linux")]
 #[test]
 fn dictionary_owner_failure_rolls_back_old_contents() {
@@ -810,24 +818,56 @@ fn dictionary_owner_failure_rolls_back_old_contents() {
     let dict = dir.join("owned-dictionary.txt");
     std::fs::write(&dict, "zxqdictownoldzz\n").unwrap();
     std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
-    // A user xattr makes capture
-    // reserve the standing inode,
-    // as a differing owner does in
-    // production; the standing uid
-    // then differs by construction.
-    super::test_support::set_user_xattr(&dict, b"user.wordcraft_tag\0", b"team");
     let standing_meta = std::fs::metadata(&dict).unwrap();
     let standing_identity = (standing_meta.dev(), standing_meta.ino());
-    let mut standing = super::dictionary_standing_access(&dict).unwrap().unwrap();
+    let egid = unsafe { libc::getegid() };
+    // The saver differs from the
+    // standing owner by construction
+    // and the file carries no user
+    // xattr, so only the owner-only
+    // reserve branch can reserve it.
+    let mut standing = super::dictionary_standing_access_with(
+        &dict,
+        standing_meta.uid() + 1,
+        egid,
+        |path, mode| {
+            std::fs::File::open(path)?.set_permissions(std::fs::Permissions::from_mode(mode))
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(standing.xattrs.is_empty(), "no xattr drives the reserve");
+    assert!(
+        standing.reserve.is_some(),
+        "differing owner alone reserves the standing inode"
+    );
+    assert_eq!(standing.uid, standing_meta.uid());
+    // The fixture process creates
+    // the landed inode under its own
+    // uid, so align the landed
+    // expectation with it and put the
+    // standing owner one uid away,
+    // as a foreign-owned dictionary
+    // stands to its saver.
+    standing.landed_uid = standing_meta.uid();
     standing.uid = standing_meta.uid() + 1;
     let landed = dir.join("landed-tmp.txt");
     std::fs::write(&landed, "zxqdictownoldzz\nzxqdictownnewzz\n").unwrap();
     std::fs::set_permissions(&landed, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::rename(&landed, &dict).unwrap();
+    let landed_meta = std::fs::metadata(&dict).unwrap();
+    assert_ne!(
+        (landed_meta.dev(), landed_meta.ino()),
+        standing_identity,
+        "landed replacement is a different inode"
+    );
     let refused = super::restore_dictionary_access_with(
         &dict,
         Some(standing),
-        |_, _, _| false,
+        |_, uid, _| {
+            assert_eq!(uid, standing_meta.uid() + 1, "chown targets standing owner");
+            false
+        },
         super::apply_user_xattrs,
     );
     let err = refused.unwrap_err();
@@ -854,8 +894,8 @@ fn dictionary_owner_failure_rolls_back_old_contents() {
     );
     assert_eq!(
         super::test_support::user_xattr_of(&dict, c"user.wordcraft_tag"),
-        Some(b"team".to_vec()),
-        "user xattr stands"
+        None,
+        "no xattr was needed or invented"
     );
     assert!(
         std::fs::read_dir(&dir).unwrap().all(|entry| !entry
