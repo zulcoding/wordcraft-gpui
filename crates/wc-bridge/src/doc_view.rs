@@ -9856,8 +9856,8 @@ impl DocumentView {
     /// the formatting marks the user chose
     /// to always show stand in the draw
     /// list, and Show/Hide ¶ (the view
-    /// flag, no toolbar control here yet)
-    /// would show them all; tracked
+    /// flag, Ctrl+Shift+8 since batch 415)
+    /// shows them all; tracked
     /// revisions and comments paint under
     /// the user's Track Changes Options
     /// whole — the exposed toggles, marks,
@@ -32429,6 +32429,41 @@ impl DocumentView {
             .get("value")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(self.session.view.field_codes);
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(value)
+    }
+
+    /// Whether Show/Hide ¶ stands on — the cheap
+    /// view-flag read, for the chord's toggle.
+    pub fn formatting_marks(&self) -> bool {
+        self.session.view.marks
+    }
+
+    /// Show every formatting mark, or hide them
+    /// (batch 415, engine `view.marks`, Word's
+    /// Ctrl+Shift+8): the view flag over the
+    /// always-show mark preferences — while it
+    /// stands on, spaces, tabs, paragraph marks,
+    /// and hidden text all paint and lay out,
+    /// whatever the preferences chose. A view
+    /// preference, not a document edit — no undo
+    /// step, no dirty flag, no content revision
+    /// — but the scenes and the hidden-text
+    /// layout change, so the layout refreshes
+    /// and the paint generation bumps, like the
+    /// field-code toggle; setting the value it
+    /// already has is a no-op. Returns the state
+    /// as it now stands.
+    pub fn set_formatting_marks(&mut self, value: bool) -> Result<bool, String> {
+        if self.session.view.marks == value {
+            return Ok(value);
+        }
+        let out = self.run("view.marks", serde_json::json!({ "value": value }))?;
+        let value = out
+            .get("value")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.session.view.marks);
         self.layout = self.session.layout();
         self.paint_generation += 1;
         Ok(value)
