@@ -19998,6 +19998,21 @@ impl DocumentView {
         self.run_formatting("format.underline", serde_json::json!({}))
     }
 
+    /// Change Case (batch 394, Word Shift+F3):
+    /// cycle the selection — or the word at a
+    /// collapsed caret — lower → UPPER → Title
+    /// → lower, the engine `format.changeCase`
+    /// cycle with no mode named. Formatting
+    /// rides each stretch, lengths may change
+    /// (ß → SS) with the selection still
+    /// covering the converted text, and
+    /// content locked against editing refuses
+    /// through the same guard as B/I/U.
+    /// Undoable as one step.
+    pub fn change_case(&mut self) -> Result<(), String> {
+        self.run_formatting("format.changeCase", serde_json::json!({}))
+    }
+
     /// Rich font state (batch 12) from the same engine
     /// `format.state` the B/I/U toggles read: mixed values
     /// come back `null` and stay `None` here, the East
