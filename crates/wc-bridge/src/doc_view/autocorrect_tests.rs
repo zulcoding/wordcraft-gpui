@@ -22,6 +22,7 @@
 //! corrects with a custom entry — and stops
 //! when switched off — are all pinned here.
 
+use super::style_list_tests::{fixture_view, nested_styles_xml, numbering_xml, read_only_settings};
 use super::*;
 
 fn view(text: &str) -> DocumentView {
@@ -905,4 +906,50 @@ fn refused_tab_backtab_cut_keep_autocap_continuation_and_redo() {
     v.select_all().unwrap();
     assert_eq!(v.cut_plain().unwrap(), "Xalpha beta\t", "cut lands");
     assert_eq!(v.paragraph_text(), "", "cut removes the selection");
+}
+
+#[test]
+fn late_refused_cut_keeps_prior_rich_copy() {
+    // Batch 424 (Dot PR #442 P3): a selection
+    // starting inside an editable exception
+    // passes the refusal probe, the engine
+    // copies it to the private clipboard, and
+    // only then does its late protection check
+    // refuse the delete — rolling back the
+    // document but not the clipboard fields.
+    // The prior rich copy must survive.
+    let mut v = fixture_view(
+        r#"<w:p><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:rPr><w:b/></w:rPr><w:t>cat editable</w:t></w:r></w:p><w:p><w:permEnd w:id="1"/><w:r><w:t>dog protected</w:t></w:r></w:p>"#,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal"; 9]),
+        Some(&read_only_settings()),
+    );
+    // Seed the prior rich copy: bold "cat"
+    // from inside the exception.
+    v.find("cat", false).unwrap();
+    assert_eq!(v.selected_text(), "cat");
+    assert_eq!(v.copy_plain().unwrap(), "cat");
+    let standing = v.clipboard_snapshot();
+    // Cut everything: starts editable, crosses
+    // into the protected paragraph.
+    v.select_all().unwrap();
+    let revision = v.content_revision();
+    let err = v.cut_plain().unwrap_err();
+    assert!(
+        err.to_lowercase().contains("protect") || err.to_lowercase().contains("editable"),
+        "late refusal names the protection: {err}"
+    );
+    assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+    let after = v.clipboard_snapshot();
+    assert_eq!(after.text, standing.text, "prior copy text stands");
+    assert_eq!(after.html, standing.html, "prior copy html stands");
+    assert_eq!(after.rtf, standing.rtf, "prior copy rtf stands");
+    // The retained fragment is still the bold
+    // "cat": pasting it inside the exception
+    // lands bold, not the refused selection.
+    v.nav("caret.docStart", false).unwrap();
+    v.paste_clipboard_text("cat", true).unwrap();
+    assert_eq!(v.paragraph_text(), "catcat editable");
+    v.find("cat", false).unwrap();
+    assert!(v.format_state().bold, "pasted fragment kept its bold");
 }
