@@ -43980,6 +43980,11 @@ mod tests {
             "saved docx"
         );
         // Sentinel: any rewrite replaces these bytes.
+        // Batch 371: the sentinel is an external change,
+        // so the fresh press below first restores the
+        // saved bytes — a save over different standing
+        // bytes now refuses by design.
+        let saved_bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, b"sentinel").unwrap();
         let status = view.read_with(cx, |shell, _| shell.status.clone());
         cx.update(|window, cx| {
@@ -44024,6 +44029,7 @@ mod tests {
             b"sentinel",
             "held Ctrl+S in panel rewrites nothing"
         );
+        std::fs::write(&path, &saved_bytes).unwrap();
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
         assert!(

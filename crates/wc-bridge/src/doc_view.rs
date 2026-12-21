@@ -8424,6 +8424,31 @@ fn recovery_identity(path: &Path) -> Option<RecoveryIdentity> {
     })
 }
 
+/// Hash of the bytes standing at `path`
+/// (batch 371), `None` when they cannot
+/// be read as a regular file. Opened
+/// non-blocking on Unix and checked on
+/// the handle, so a FIFO swapped in
+/// after the caller's metadata check
+/// cannot hang the read.
+fn standing_bytes_hash(path: &Path) -> Option<[u8; 32]> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(recovery_content_hash(&bytes))
+}
+
 /// SHA-256 of recovery bytes written
 /// by this session (batch 330 round
 /// 2, Dot PR #348 P2): recorded at
@@ -8782,6 +8807,21 @@ pub struct DocumentView {
     word_count_cache: Option<(u64, usize)>,
     pub name: String,
     path: Option<PathBuf>,
+    /// Identity of the file version this session opened or
+    /// last saved at `path` (batch 371): a save onto the
+    /// same path refuses when the standing file is no
+    /// longer that version — another instance, editor, or
+    /// sync client changed it since — instead of silently
+    /// clobbering the newer bytes. `None` when no version
+    /// was recorded (untitled, or the file could not be
+    /// stat'ed at open).
+    disk_identity: Option<RecoveryIdentity>,
+    /// Hash of the bytes of that recorded version: a
+    /// standing file whose identity moved but whose
+    /// bytes are exactly the recorded ones (touch,
+    /// sync rewrite, restore of the same bytes) is not
+    /// an external change and still saves.
+    disk_hash: Option<[u8; 32]>,
     /// Targets already backed up this session: first overwrite
     /// of EACH target gets a `.bak`, not just the first target.
     backed_up: HashSet<PathBuf>,
@@ -9042,6 +9082,15 @@ impl DocumentView {
                 path.display()
             ));
         }
+        // Batch 371: record the standing
+        // version before the engine reads
+        // it, so a change landing during
+        // the open itself still differs
+        // from the recorded identity and
+        // the first save refuses instead
+        // of clobbering it.
+        let disk_identity = recovery_identity(path);
+        let disk_hash = standing_bytes_hash(path);
         let doc = io::open_path(path)?;
         let name = path
             .file_name()
@@ -9049,6 +9098,8 @@ impl DocumentView {
             .unwrap_or_else(|| path.display().to_string());
         let mut view = Self::from_session(Session::new(doc), name);
         view.path = Some(path.to_path_buf());
+        view.disk_identity = disk_identity;
+        view.disk_hash = disk_hash;
         Ok(view)
     }
 
@@ -9067,6 +9118,8 @@ impl DocumentView {
             word_count_cache: None,
             name,
             path: None,
+            disk_identity: None,
+            disk_hash: None,
             backed_up: HashSet::new(),
             protected_recovery: Vec::new(),
             own_recovery: HashMap::new(),
@@ -30623,6 +30676,71 @@ impl DocumentView {
     /// it is an export ([`Self::export_pdf`]), so choosing
     /// a `.pdf` name in Save As cannot silently turn the
     /// document into a file that cannot be reopened.
+    /// Batch 371: the standing version a
+    /// save onto this document's own
+    /// path may overwrite, or a refusal.
+    /// Another instance, editor, or sync
+    /// client changing the file since it
+    /// was opened or last saved here
+    /// must not be silently clobbered by
+    /// the atomic rename. Identity is
+    /// file object + length + mtime; a
+    /// moved ctime with identity intact
+    /// (chmod, or an in-place same-length
+    /// edit with mtime restored, Dot PR
+    /// #390 P2) is settled by the
+    /// recorded bytes hash — same bytes
+    /// save (chmod keeps its mode, batch
+    /// 326), different bytes refuse. A
+    /// deleted file recreates as before,
+    /// bound to expected absence; a
+    /// non-regular standing object keeps
+    /// the writer's specific refusal,
+    /// bound so a swap to a regular file
+    /// during serialization refuses too.
+    /// Save As to a different target is
+    /// the explicit overwrite choice and
+    /// returns no expectation.
+    fn approved_standing(&self, target: &Path) -> Result<Option<ExpectedStanding>, String> {
+        if self.path.as_deref() != Some(target) {
+            return Ok(None);
+        }
+        let Some(recorded) = self.disk_identity else {
+            return Ok(None);
+        };
+        match std::fs::metadata(target) {
+            Ok(meta) if meta.is_file() => {
+                let standing = recovery_identity(target);
+                #[cfg(unix)]
+                let ctime_moved = standing.is_some_and(|s| s.ctime != recorded.ctime);
+                #[cfg(not(unix))]
+                let ctime_moved = false;
+                let moved = standing.is_none_or(|s| !recorded.same_file(&s)) || ctime_moved;
+                if moved
+                    && !(standing.is_some_and(|standing| standing.len == recorded.len)
+                        && self.disk_hash.is_some()
+                        && standing_bytes_hash(target) == self.disk_hash)
+                {
+                    return Err(format!(
+                        "{} changed on disk since it was opened — it was not \
+                         overwritten; Save As under another name to keep this \
+                         version, or reopen the file",
+                        target.display()
+                    ));
+                }
+                #[cfg(unix)]
+                return Ok(Some(ExpectedStanding::Standing(standing_target(&meta))));
+                #[cfg(not(unix))]
+                return Ok(None);
+            }
+            Ok(_) => Ok(Some(ExpectedStanding::Other)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Some(ExpectedStanding::Absent))
+            }
+            Err(_) => Ok(Some(ExpectedStanding::Other)),
+        }
+    }
+
     pub fn save_to(&mut self, target: &Path) -> Result<(), String> {
         let name = target
             .file_name()
@@ -30652,9 +30770,23 @@ impl DocumentView {
         {
             return Err("cannot save onto a recovery copy — choose another name".into());
         }
+        // Batch 371: approve the standing
+        // version before serializing, and
+        // bind the writer to that exact
+        // snapshot (Dot PR #390 P2): a
+        // change landing during
+        // serialization must refuse, not
+        // become the writer's new baseline.
+        let expected = self.approved_standing(target)?;
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         let overwriting = target.exists();
-        atomic_write_format(target, &bytes, format, !self.backed_up.contains(target))?;
+        atomic_write_format_expected(
+            target,
+            &bytes,
+            format,
+            !self.backed_up.contains(target),
+            expected,
+        )?;
         if overwriting {
             // Only an actual overwrite consumes the one backup;
             // creating a new file leaves the first overwrite
@@ -30662,6 +30794,8 @@ impl DocumentView {
             self.backed_up.insert(target.to_path_buf());
         }
         self.path = Some(target.to_path_buf());
+        self.disk_identity = recovery_identity(target);
+        self.disk_hash = Some(recovery_content_hash(&bytes));
         self.name = name;
         self.session.dirty = false;
         self.edits_since_save = 0;
@@ -33277,6 +33411,16 @@ impl DocumentView {
     pub fn open_recovery(recovery: &Path, original: Option<&Path>) -> Result<Self, String> {
         let mut view = Self::open_path(recovery)?;
         view.path = original.map(|p| p.to_path_buf());
+        // Batch 371: the save target is
+        // the original, so the recorded
+        // version is the original as it
+        // stands at recovery time — an
+        // edit landing on the original
+        // after the user chose this copy
+        // refuses the save instead of
+        // being clobbered by it.
+        view.disk_identity = original.and_then(recovery_identity);
+        view.disk_hash = original.and_then(standing_bytes_hash);
         if let Some(orig) = original {
             view.name = orig
                 .file_name()
@@ -34389,13 +34533,31 @@ pub fn atomic_write_format(
     format: DocFormat,
     backup: bool,
 ) -> Result<(), String> {
+    atomic_write_format_expected(target, bytes, format, backup, None)
+}
+
+/// [`atomic_write_format`] bound to an
+/// approved standing snapshot (batch
+/// 371, Dot PR #390 P2): the writer
+/// refuses when the standing object is
+/// no longer the one approval saw,
+/// instead of taking a replacement
+/// that landed during serialization as
+/// its new baseline.
+fn atomic_write_format_expected(
+    target: &Path,
+    bytes: &[u8],
+    format: DocFormat,
+    backup: bool,
+    expected: Option<ExpectedStanding>,
+) -> Result<(), String> {
     atomic_write_format_hooked(
         target,
         bytes,
         format,
         backup,
         false,
-        None,
+        expected,
         AtomicHooks::default(),
     )
 }
@@ -39039,6 +39201,142 @@ mod tests {
         let text = reopened.selected_text();
         assert!(text.contains("before the image"), "no data loss: {text:?}");
         assert!(text.contains("after the image"), "no data loss: {text:?}");
+    }
+
+    #[test]
+    fn save_refuses_external_change_since_open() {
+        // Batch 371: another editor/instance/sync client
+        // changed the file after this session opened it;
+        // Save must refuse instead of clobbering the newer
+        // bytes, while Save As elsewhere and recreating a
+        // deleted file still work.
+        let dir = super::test_support::temp_dir("external-change");
+        let target = dir.join("notes.md");
+        std::fs::write(&target, "opened version\n").unwrap();
+        let mut v = DocumentView::open_path(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("mine ").unwrap();
+
+        std::fs::write(&target, "external newer version, longer\n").unwrap();
+        let err = v.save().unwrap_err();
+        assert!(err.contains("changed on disk"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "external newer version, longer\n",
+            "external bytes stand"
+        );
+        assert!(v.dirty(), "refused save stays dirty");
+
+        // Save As to a different target is the explicit
+        // choice and lands; the guard then follows the
+        // new path.
+        let other = dir.join("mine.md");
+        v.save_to(&other).unwrap();
+        assert!(!v.dirty());
+        v.insert_text("more ").unwrap();
+        v.save().unwrap();
+
+        // Same bytes rewritten under a new
+        // inode (sync/restore) is not an
+        // external change.
+        let saved = std::fs::read(&other).unwrap();
+        std::fs::remove_file(&other).unwrap();
+        std::fs::write(&other, &saved).unwrap();
+        v.insert_text("sync ").unwrap();
+        v.save().unwrap();
+
+        // A deleted file recreates on save.
+        std::fs::remove_file(&other).unwrap();
+        v.insert_text("again ").unwrap();
+        v.save().unwrap();
+        assert!(other.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_after_external_chmod_still_lands() {
+        // Batch 371: identity ignores ctime, so an
+        // external chmod is not an external change; the
+        // save lands and keeps the standing mode
+        // (batch 326).
+        use std::os::unix::fs::PermissionsExt;
+        let dir = super::test_support::temp_dir("external-chmod");
+        let target = dir.join("notes.md");
+        std::fs::write(&target, "opened version\n").unwrap();
+        let mut v = DocumentView::open_path(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("mine ").unwrap();
+        v.save().unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_refuses_same_length_mtime_restored_edit() {
+        // Dot PR #390 P2: an in-place edit
+        // with the same length and mtime
+        // restored keeps inode/len/mtime;
+        // only ctime moves, and the hash
+        // check it triggers must refuse.
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        let dir = super::test_support::temp_dir("external-ctime");
+        let target = dir.join("notes.md");
+        std::fs::write(&target, "opened version\n").unwrap();
+        let before = std::fs::metadata(&target).unwrap();
+        let mut v = DocumentView::open_path(&target).unwrap();
+        std::fs::write(&target, "external edit!\n").unwrap();
+        let times = [
+            libc::timespec {
+                tv_sec: before.atime(),
+                tv_nsec: before.atime_nsec(),
+            },
+            libc::timespec {
+                tv_sec: before.mtime(),
+                tv_nsec: before.mtime_nsec(),
+            },
+        ];
+        let c_path = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+            0
+        );
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("mine ").unwrap();
+        let err = v.save().unwrap_err();
+        assert!(err.contains("changed on disk"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "external edit!\n"
+        );
+        assert!(v.dirty());
+    }
+
+    #[test]
+    fn approved_snapshot_binds_writer_against_serialization_window() {
+        // Dot PR #390 P2: approval happens
+        // before serialization; a change
+        // landing between approval and the
+        // writer must refuse, not become
+        // the writer's baseline.
+        let dir = super::test_support::temp_dir("external-window");
+        let target = dir.join("notes.md");
+        std::fs::write(&target, "opened version\n").unwrap();
+        let v = DocumentView::open_path(&target).unwrap();
+        let expected = v.approved_standing(&target).unwrap();
+        std::fs::write(&target, "landed during serialization, longer\n").unwrap();
+        let err =
+            atomic_write_format_expected(&target, b"mine\n", DocFormat::Markdown, false, expected)
+                .unwrap_err();
+        assert!(err.contains("changed while saving"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "landed during serialization, longer\n"
+        );
     }
 
     #[test]
