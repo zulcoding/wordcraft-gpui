@@ -3394,12 +3394,24 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
 /// could not be tightened (batch
 /// 349: a symlinked folder, or a
 /// folder shared with an override
-/// sibling). Only a record that
-/// actually loaded is tightened: a
-/// missing file has nothing to
-/// tighten, and an unusable one
-/// stands exactly as it stood for
-/// the user to repair. A file the
+/// sibling). A missing file has
+/// nothing to tighten. An unusable
+/// record tightens too (batch 352):
+/// its bytes still hold the user's
+/// settings and recent documents,
+/// and because an unusable file is
+/// never overwritten, a widened one
+/// otherwise stood group/world-
+/// readable at every launch with no
+/// save ever republishing it
+/// private. Tightening strips only
+/// group/world bits through the
+/// regular-file handle below, so
+/// the owner's repair access and
+/// the bytes stand exactly; a
+/// link, a non-regular object, and
+/// an unreadable file keep their
+/// standing mode. A file the
 /// user named through
 /// `WC_PREFERENCES` (`file_app_owned`
 /// false) and a symlinked
@@ -3410,7 +3422,7 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
 /// ownership and tightens nothing.
 pub fn load_preferences_file_owned(path: &Path, file_app_owned: bool) -> PreferencesLoad {
     let loaded = load_preferences(path);
-    if file_app_owned && matches!(loaded, PreferencesLoad::Loaded(_)) {
+    if file_app_owned && !matches!(loaded, PreferencesLoad::Missing(_)) {
         tighten_standing_app_file(path);
     }
     loaded
