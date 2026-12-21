@@ -36542,6 +36542,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn expected_landed_acl_mode_equivalent_default_is_absent() {
+        // Dot PR #383 R2 P2: legal
+        // 3-entry owner/group/other
+        // default ACL is mode-equivalent;
+        // kernel omits access xattr, so
+        // expected landed ACL is absent.
+        // Mask/named entries keep bytes.
+        let entry = |tag: u16, perm: u16, id: u32| {
+            let mut e = Vec::new();
+            e.extend(tag.to_le_bytes());
+            e.extend(perm.to_le_bytes());
+            e.extend(id.to_le_bytes());
+            e
+        };
+        let mut base = 2u32.to_le_bytes().to_vec();
+        base.extend(entry(1, 7, u32::MAX));
+        base.extend(entry(4, 5, u32::MAX));
+        base.extend(entry(32, 0, u32::MAX));
+        assert_eq!(super::expected_landed_acl(Some(base.clone()), 0o640), Some(None));
+        let mut masked = base.clone();
+        masked.extend(entry(16, 4, u32::MAX));
+        assert!(matches!(super::expected_landed_acl(Some(masked), 0o640), Some(Some(_))));
+        let mut named = base;
+        named.extend(entry(2, 4, 1000));
+        assert!(matches!(super::expected_landed_acl(Some(named), 0o640), Some(Some(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn standing_target_revalidation_refuses_concurrent_change() {
         // Dot PR #344 P2: publication must
         // not restore a stale mode over a
