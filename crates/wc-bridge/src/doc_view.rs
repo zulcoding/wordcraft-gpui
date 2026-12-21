@@ -2032,6 +2032,41 @@ fn rgb_engine(colour: u32) -> wordcraft_engine::doc::Rgb {
     wordcraft_engine::doc::Rgb((colour >> 16) as u8, (colour >> 8) as u8, colour as u8)
 }
 
+/// The picture format extension the bytes' own
+/// magic names (batch 391), for the formats the
+/// shell can put on the system clipboard. The
+/// media key's claimed extension is never trusted
+/// for this: a renamed file keeps its real format.
+/// `None` for anything else (WMF/EMF included).
+fn picture_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some("tiff")
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        Some("ico")
+    } else if bytes.len() >= 3
+        && bytes[0] == b'P'
+        && (b'1'..=b'6').contains(&bytes[1])
+        && bytes[2].is_ascii_whitespace()
+    {
+        Some("pnm")
+    } else {
+        let text = std::str::from_utf8(&bytes[..bytes.len().min(512)]).ok()?;
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        (text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")))
+            .then_some("svg")
+    }
+}
+
 /// Where revisions stand (batch 47,
 /// engine `review.trackingOptions`
 /// `balloons`): the choice has a live
@@ -19691,6 +19726,54 @@ impl DocumentView {
         Ok(self.session.clipboard_text.clone())
     }
 
+    /// The copied picture's own bytes and format
+    /// extension, when the retained fragment is
+    /// exactly one picture and nothing else (batch
+    /// 391): where the backend offers mixed
+    /// clipboard items to other programs (Windows
+    /// in the pinned GPUI), the shell puts them on
+    /// the system clipboard as an image entry beside
+    /// the tagged text, so other programs paste the
+    /// picture instead of its empty plain text. A mixed copy
+    /// (text beside the picture, two pictures, a
+    /// table) reports `None` — an image entry would
+    /// misdescribe it. A cropped or effect-adjusted
+    /// picture also reports `None`: the stored bytes
+    /// are the uncropped original, and publishing
+    /// them would hand other programs content the
+    /// document no longer shows. Formats the shell
+    /// cannot name (WMF/EMF) report `None` likewise;
+    /// the tagged rich paste inside the app is
+    /// unaffected either way.
+    pub fn copied_picture(&self) -> Option<(Vec<u8>, &'static str)> {
+        use wordcraft_engine::doc::Block;
+        use wordcraft_engine::doc::para::{InlineObject, OBJ};
+        let fragment = self.session.clipboard.as_ref()?;
+        if !fragment.parts.is_empty() {
+            return None;
+        }
+        let [Block::Para(para)] = fragment.blocks.as_slice() else {
+            return None;
+        };
+        if para.text != OBJ.to_string() {
+            return None;
+        }
+        let [
+            InlineObject::Image {
+                media, crop, fx, ..
+            },
+        ] = para.objects.as_slice()
+        else {
+            return None;
+        };
+        if *crop != [0.0; 4] || *fx != Default::default() {
+            return None;
+        }
+        let bytes = fragment.media.get(media)?;
+        let extension = picture_extension(bytes)?;
+        Some(((**bytes).clone(), extension))
+    }
+
     /// Snapshot the engine clipboard for a document
     /// switch (batch 389). The fragment clones with
     /// its media (shared byte stores), so a copied
@@ -35994,6 +36077,80 @@ mod tests {
         v.paste_plain(&cut).unwrap();
         assert!(v.paragraph_text().starts_with(&cut));
         assert!(v.paste_plain("").is_err());
+    }
+
+    #[test]
+    fn copied_picture_only_for_single_uncropped_picture() {
+        // Batch 391: the shell publishes these bytes
+        // as a clipboard image entry, so they must
+        // describe the whole copy and nothing the
+        // document no longer shows.
+        use wordcraft_engine::doc::para::{Float, InlineObject};
+        use wordcraft_engine::doc::{Document, Path, StoryRef};
+        let png = vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R',
+            0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0, b'I', b'E',
+            b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        ];
+        let build = |crop: [f32; 4]| {
+            let mut doc = Document::from_text("before");
+            // Claimed extension lies: the sniffed
+            // magic, not the media key, names it.
+            let media = doc.add_media(png.clone(), "bmp");
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            let at = para.text.len();
+            para.insert_object(
+                at,
+                InlineObject::Image {
+                    media,
+                    w: 72.0,
+                    h: 72.0,
+                    alt: "fixture image".into(),
+                    float: Float::default(),
+                    crop,
+                    fx: Default::default(),
+                    ole: None,
+                },
+                &Default::default(),
+            )
+            .unwrap();
+            DocumentView::from_session(Session::new(doc), "batch391".into())
+        };
+
+        let mut v = build([0.0; 4]);
+        let at = v
+            .body_text_with_picture_markers()
+            .find('\u{fffc}')
+            .expect("picture placed");
+        v.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+        v.copy_plain().unwrap();
+        assert_eq!(v.copied_picture(), Some((png.clone(), "png")));
+        // Mixed copy: no image entry may describe it.
+        let end = v.paragraph_text().len();
+        v.set_paragraph_selection_bytes(0, end);
+        v.copy_plain().unwrap();
+        assert_eq!(v.copied_picture(), None);
+
+        // Cropped: stored bytes are the uncropped
+        // original; publishing them would leak what
+        // the document cropped away.
+        let mut v = build([0.25, 0.0, 0.0, 0.0]);
+        let at = v
+            .body_text_with_picture_markers()
+            .find('\u{fffc}')
+            .expect("picture placed");
+        v.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+        v.copy_plain().unwrap();
+        assert_eq!(v.copied_picture(), None);
+
+        assert_eq!(picture_extension(b"BM...."), Some("bmp"));
+        assert_eq!(picture_extension(b"\xff\xd8\xff\xe0"), Some("jpg"));
+        assert_eq!(picture_extension(b"GIF89a"), Some("gif"));
+        assert_eq!(picture_extension(b"RIFF\0\0\0\0WEBP"), Some("webp"));
+        assert_eq!(picture_extension(b"II*\0"), Some("tiff"));
+        assert_eq!(picture_extension(b"<svg xmlns="), Some("svg"));
+        assert_eq!(picture_extension(b"\xd7\xcd\xc6\x9a"), None, "WMF unnamed");
+        assert_eq!(picture_extension(b"plain text"), None);
     }
 
     #[test]
