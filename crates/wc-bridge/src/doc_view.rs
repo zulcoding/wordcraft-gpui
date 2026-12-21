@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wordcraft_engine::doc::props::Align as EngineAlign;
+use wordcraft_engine::doc::props::{Align as EngineAlign, LineSpacing};
 use wordcraft_engine::doc::{Pos, StoryRef};
 use wordcraft_engine::layout::DocLayout;
 use wordcraft_engine::layout::display::{DisplayOptions, page_display};
@@ -9096,10 +9096,35 @@ struct GeneratedScan {
     locked: bool,
 }
 
-/// (align, style, numbering) per paragraph,
-/// merged resolved runs, pending font state.
+/// Line spacing as a comparable key
+/// (batch 404): variant tag plus float
+/// bits, so Multiple(1.5) never reads as
+/// AtLeast(1.5pt) in a snapshot.
+fn line_spacing_key(spacing: LineSpacing) -> (u8, u32) {
+    match spacing {
+        LineSpacing::Multiple(m) => (0, m.to_bits()),
+        LineSpacing::AtLeast(pt) => (1, pt.to_bits()),
+        LineSpacing::Exactly(pt) => (2, pt.to_bits()),
+    }
+}
+
+/// (align, style, numbering, resolved
+/// geometry) per paragraph, merged resolved
+/// runs, pending font state. Geometry is
+/// (indent left/right/first, space
+/// before/after, line spacing) as float
+/// bits plus the automatic-spacing flags
+/// (batch 404): line spacing, hanging
+/// indent, and paragraph reset change no
+/// alignment or character run, so without
+/// it their landed change read as a no-op.
 type FormattingSnapshot = (
-    Vec<(EngineAlign, String, Option<(u32, u8)>)>,
+    Vec<(
+        EngineAlign,
+        String,
+        Option<(u32, u8)>,
+        (u32, u32, u32, u32, u32, (u8, u32), bool, bool),
+    )>,
     Vec<(usize, wordcraft_engine::doc::resolve::ResolvedChar)>,
     FontState,
 );
@@ -19967,6 +19992,16 @@ impl DocumentView {
                     resolved_para.align,
                     resolved_para.style,
                     resolved_para.numbering.map(|n| (n.num, n.level)),
+                    (
+                        resolved_para.indent_left.to_bits(),
+                        resolved_para.indent_right.to_bits(),
+                        resolved_para.indent_first.to_bits(),
+                        resolved_para.space_before.to_bits(),
+                        resolved_para.space_after.to_bits(),
+                        line_spacing_key(resolved_para.line_spacing),
+                        resolved_para.before_auto,
+                        resolved_para.after_auto,
+                    ),
                 ));
                 let style = para.props.style.as_deref();
                 let mark = self.session.doc.styles.resolve_char(style, &para.mark);
@@ -29768,6 +29803,110 @@ impl DocumentView {
     /// `para.alignCenter` button commands). Undoable.
     pub fn set_alignment(&mut self, align: Alignment) -> Result<bool, String> {
         self.run_formatting_changed("para.align", serde_json::json!({ "value": align.value() }))
+    }
+
+    /// Exact alignment of the caret paragraph
+    /// by its engine name (batch 404):
+    /// `alignment()` is the toolbar's lossy
+    /// view (Distributed reports as Justify,
+    /// batch 185), so the Ctrl+Shift+J chord
+    /// needs this to tell the two apart.
+    pub fn alignment_exact(&self) -> &'static str {
+        match self.caret_resolved_para().align {
+            EngineAlign::Left => "left",
+            EngineAlign::Center => "center",
+            EngineAlign::Right => "right",
+            EngineAlign::Justify => "justify",
+            EngineAlign::Distribute => "distribute",
+        }
+    }
+
+    /// Distributed alignment (batch 404,
+    /// Word Ctrl+Shift+J): the explicit
+    /// `para.align` value, like
+    /// `set_alignment` — re-applying it
+    /// keeps it and reports no change, so
+    /// the shell keeps the reading position.
+    pub fn distribute_alignment(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("para.align", serde_json::json!({ "value": "distribute" }))
+    }
+
+    /// Line spacing multiple (batch 404,
+    /// Word Ctrl+1 single / Ctrl+5 1.5 /
+    /// Ctrl+2 double): the engine's named
+    /// commands for the three multiples
+    /// Word binds, explicit sets like
+    /// alignment. Any other multiple is
+    /// refused here rather than silently
+    /// rounded to a bound one.
+    pub fn set_line_spacing(&mut self, multiple: f32) -> Result<bool, String> {
+        let command = if multiple == 1.0 {
+            "para.single"
+        } else if multiple == 1.5 {
+            "para.oneAndHalf"
+        } else if multiple == 2.0 {
+            "para.double"
+        } else {
+            return Err(format!("no line-spacing chord for {multiple}"));
+        };
+        self.run_formatting_changed(command, serde_json::json!({}))
+    }
+
+    /// Resolved geometry of the caret
+    /// paragraph (batch 404): (indent left,
+    /// indent first line, space before,
+    /// space after, line-spacing multiple),
+    /// points; the multiple is `None` when
+    /// spacing is AtLeast/Exactly points
+    /// instead. The paragraph chords'
+    /// fixture reads this; the toolbar
+    /// shows none of it yet.
+    pub fn caret_para_geometry(&self) -> (f32, f32, f32, f32, Option<f32>) {
+        let resolved = self.caret_resolved_para();
+        let multiple = match resolved.line_spacing {
+            LineSpacing::Multiple(m) => Some(m),
+            LineSpacing::AtLeast(_) | LineSpacing::Exactly(_) => None,
+        };
+        (
+            resolved.indent_left,
+            resolved.indent_first,
+            resolved.space_before,
+            resolved.space_after,
+            multiple,
+        )
+    }
+
+    /// Hanging indent (batch 404, Word
+    /// Ctrl+T): each press moves the left
+    /// indent one half-inch further and
+    /// hangs the first line back by the
+    /// same, repeat-by-design like Ctrl+M
+    /// indent. Undoable.
+    pub fn hanging_indent(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("para.hangingIndent", serde_json::json!({}))
+    }
+
+    /// Reduce hanging indent (batch 404,
+    /// Word Ctrl+Shift+T): left indent one
+    /// half-inch back (floored at zero),
+    /// first line flush again. At the floor
+    /// with a flush first line it changes
+    /// nothing and reports so. Undoable.
+    pub fn remove_hanging_indent(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("para.removeHanging", serde_json::json!({}))
+    }
+
+    /// Reset paragraph formatting (batch
+    /// 404, Word Ctrl+Q): direct indents,
+    /// spacing, and alignment go, so the
+    /// paragraph style governs again; the
+    /// style itself, list membership, drop
+    /// cap, character formatting, and text
+    /// stay exact (engine `para.reset`).
+    /// Reports whether anything rendered
+    /// changed, like alignment. Undoable.
+    pub fn reset_para_formatting(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("para.reset", serde_json::json!({}))
     }
 
     /// Paragraph style of the caret paragraph (toolbar active
