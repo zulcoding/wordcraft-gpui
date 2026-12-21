@@ -19449,17 +19449,19 @@ impl Shell {
                 // last mutating command, so it waits
                 // for Esc like the chords above.
                 "f4" => !extend && !ks.modifiers.alt,
-                // F12 Save As (batch 398) waits for Esc
-                // behind a draft panel like Ctrl+Shift+S;
-                // the changes panel keeps its Save extra.
-                "f12" => !extend && !ks.modifiers.alt,
+                // F12 Save As (batch 398) is not
+                // guarded here: Ctrl+Shift+S routes
+                // to the open panel's handler below
+                // and saves as, so its alias must
+                // too (batch 399) — the routing
+                // blocks below carry exact F12.
                 "f10" => extend && !ks.modifiers.alt,
                 "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
                 _ => false,
             };
         if noncmd_panel_chord {
-            let panel_status = if self.changes_panel.is_some() && ks.key != "f12" {
+            let panel_status = if self.changes_panel.is_some() {
                 Some("Changes panel open — Esc closes it, then edit")
             } else if self.links_panel.is_some() {
                 Some("Links panel open — Esc closes it, then edit")
@@ -19541,6 +19543,10 @@ impl Shell {
                             | "f9"
                             | "f1"
                     )
+                    // F12 Save As (batch 399):
+                    // exact alias of the routed
+                    // Ctrl+Shift+S above.
+                    || is_save_as_f12(ev)
             };
             if panel_key {
                 self.comments_panel_key(ev, window, cx);
@@ -19603,6 +19609,10 @@ impl Shell {
                             | "f1"
                             | "f8"
                     )
+                    // F12 Save As (batch 399):
+                    // exact alias of the routed
+                    // Ctrl+Shift+S above.
+                    || is_save_as_f12(ev)
             };
             if panel_key {
                 self.links_panel_key(ev, window, cx);
@@ -19663,6 +19673,10 @@ impl Shell {
                         | "f9"
                         | "f1"
                 )
+                // F12 Save As (batch 399): exact
+                // alias of the routed Ctrl+Shift+S
+                // above.
+                || is_save_as_f12(ev)
         };
         if field_panel_key && self.picture_panel.is_some() && !picture_focused {
             self.picture_panel_key(ev, window, cx);
@@ -72467,5 +72481,179 @@ mod tests {
         cx.simulate_keystrokes("ctrl-o");
         cx.run_until_parked();
         assert_eq!(counts(cx), (2, 3), "confirming Ctrl+O prompts once");
+    }
+
+    /// Batch 399: the Save As aliases diverged
+    /// with a panel open and the document focused
+    /// (a toolbar click's mouse-up refocuses the
+    /// document): Ctrl+Shift+S routed to the
+    /// panel handler and saved as, while F12 met
+    /// the non-command panel guard and waited for
+    /// Esc. F12 now routes through the same
+    /// active-panel policy, so both chords prompt
+    /// Save As behind every panel, draft exact;
+    /// held and inexact F12 stay inert.
+    #[gpui::test]
+    fn f12_save_as_alias_behind_panels_document_focused(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        let prompts =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.save_as_prompts);
+        let held_f12 = |cx: &mut gpui::VisualTestContext| {
+            let keystroke = gpui::Keystroke::parse("f12").unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        // Both aliases prompt once each behind the
+        // standing panel; held/inexact F12 prompt
+        // nothing. The caller asserts the draft.
+        macro_rules! aliases_prompt {
+            ($panel:expr) => {{
+                let before = prompts(cx);
+                cx.simulate_keystrokes("ctrl-shift-s");
+                cx.run_until_parked();
+                assert_eq!(
+                    prompts(cx),
+                    before + 1,
+                    concat!($panel, ": Ctrl+Shift+S prompts Save As")
+                );
+                cx.simulate_keystrokes("f12");
+                cx.run_until_parked();
+                assert_eq!(
+                    prompts(cx),
+                    before + 2,
+                    concat!($panel, ": F12 prompts Save As like Ctrl+Shift+S")
+                );
+                held_f12(cx);
+                for chord in ["shift-f12", "alt-f12"] {
+                    cx.simulate_keystrokes(chord);
+                    cx.run_until_parked();
+                }
+                assert_eq!(
+                    prompts(cx),
+                    before + 2,
+                    concat!($panel, ": held/inexact F12 prompts nothing")
+                );
+                assert!(
+                    cx.update(|window, _| doc_focus.is_focused(window)),
+                    concat!($panel, ": document keeps focus")
+                );
+            }};
+        }
+        let refocus_doc = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+        };
+
+        // Links panel, document focused.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links open");
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 10;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        refocus_doc(cx);
+        aliases_prompt!("links");
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().expect("links stands");
+            assert_eq!(panel.text.text, "alpha beta", "links draft exact");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Comments panel, document focused.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        refocus_doc(cx);
+        aliases_prompt!("comments");
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("comments stands");
+            assert_eq!(panel.field.text, "alpha beta", "comments draft exact");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Picture panel, document focused.
+        view.update(cx, |shell, cx| {
+            let mut panel = PicturePanel::capture(&shell.doc.borrow());
+            panel.alt.text = "teal orange".into();
+            panel.alt.cursor = 4;
+            shell.picture_panel = Some(panel);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        refocus_doc(cx);
+        aliases_prompt!("picture");
+        view.read_with(cx, |shell, _| {
+            let panel = shell.picture_panel.as_ref().expect("picture stands");
+            assert_eq!(panel.alt.text, "teal orange", "picture draft exact");
+        });
+        view.update(cx, |shell, cx| {
+            shell.picture_panel = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Page setup panel, document focused.
+        view.update(cx, |shell, cx| {
+            let mut panel = PageSetupPanel::capture(&mut shell.doc.borrow_mut());
+            panel.top.text = "36".into();
+            panel.top.cursor = 2;
+            shell.page_setup_panel = Some(panel);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        refocus_doc(cx);
+        aliases_prompt!("page setup");
+        view.read_with(cx, |shell, _| {
+            let panel = shell.page_setup_panel.as_ref().expect("page setup stands");
+            assert_eq!(panel.top.text, "36", "page setup draft exact");
+        });
+        view.update(cx, |shell, cx| {
+            shell.page_setup_panel = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Changes panel, document focused: no draft
+        // routing, both aliases already saved as.
+        view.update(cx, |shell, cx| {
+            let panel = ChangesPanel::capture(&mut shell.doc.borrow_mut());
+            shell.changes_panel = Some(panel);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        refocus_doc(cx);
+        aliases_prompt!("changes");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.changes_panel.is_some(), "changes stands");
+        });
     }
 }
