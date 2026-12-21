@@ -10283,6 +10283,25 @@ impl DocumentView {
     pub fn selection_rects(&self) -> Vec<(usize, Rect)> {
         let rects = if let Some(range) = self.session.cell_range() {
             wordcraft_engine::cmd::table_mouse::cell_rects(&self.layout, &self.session.doc, range)
+        } else if let Some(segments) = self.session.column_segments() {
+            // Column (block) selection (batch 427):
+            // shade each row's segment, never the
+            // stream text between the corners,
+            // which a linear highlight would paint.
+            segments
+                .iter()
+                .filter(|(a, b)| a != b)
+                .flat_map(|(a, b)| {
+                    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                    wordcraft_engine::cmd::table_mouse::selection_rects(
+                        &self.layout,
+                        &self.session.doc,
+                        a,
+                        b,
+                        self.session.page_hint,
+                    )
+                })
+                .collect()
         } else if self.session.sel.is_collapsed() {
             return Vec::new();
         } else {
@@ -19986,6 +20005,50 @@ impl DocumentView {
     pub fn select_all(&mut self) -> Result<(), String> {
         self.run("select.all", serde_json::json!({}))?;
         Ok(())
+    }
+
+    /// Column (block) selection mode (batch 427,
+    /// Word Ctrl+Shift+F8, engine `select.column`):
+    /// toggle the mode; the block starts at the
+    /// caret and the arrow keys extend it (the
+    /// engine's caret dispatch grows the block).
+    /// Pure navigation — the document, its
+    /// revision, and the undo history stand.
+    /// Returns whether the mode now stands on.
+    pub fn toggle_column_selection(&mut self) -> Result<bool, String> {
+        let out = self.run("select.column", serde_json::json!({}))?;
+        Ok(out
+            .get("columnMode")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.session.column_mode))
+    }
+
+    /// Whether column selection mode stands on.
+    pub fn column_selection_mode(&self) -> bool {
+        self.session.column_mode
+    }
+
+    /// Each block row's selected text, top to
+    /// bottom; empty when no column block stands.
+    pub fn column_selection_rows(&self) -> Vec<String> {
+        let Some(segments) = self.session.column_segments() else {
+            return Vec::new();
+        };
+        segments
+            .iter()
+            .map(|(a, b)| {
+                let (a, b) = (self.session.doc.clamp(a), self.session.doc.clamp(b));
+                if a.path != b.path || a.story != b.story {
+                    return String::new();
+                }
+                self.session
+                    .doc
+                    .para_at(&a)
+                    .and_then(|p| p.text.get(a.off.min(b.off)..b.off.max(a.off)))
+                    .map(str::to_string)
+                    .unwrap_or_default()
+            })
+            .collect()
     }
 
     /// Unit selection at the caret (engine `select.*`).
