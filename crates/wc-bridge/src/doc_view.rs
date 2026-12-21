@@ -10499,9 +10499,42 @@ impl DocumentView {
         Ok(landed)
     }
 
-    pub fn new_paragraph(&mut self) -> Result<(), String> {
-        self.run("text.newParagraph", serde_json::json!({}))?;
-        Ok(())
+    /// Run a keyboard edit command and report
+    /// whether it landed (batch 407, Dot PR
+    /// #425 P3), as `delete_key` does: the
+    /// engine answers Ok without inserting
+    /// inside a single-line content control
+    /// (also a check box / list), and routing
+    /// that through `run` bumped the content
+    /// revision and dirtied the document for
+    /// a no-op — so even a revision-aware
+    /// shell gate revealed an unmoved caret
+    /// from a panned viewport. The undo mark
+    /// is the landed oracle: the engine drops
+    /// a no-op command's undo step. A no-op
+    /// also skips `finish_mutation`, so it
+    /// bumps no revision and schedules no
+    /// autosave.
+    fn run_landed(&mut self, id: &str) -> Result<bool, String> {
+        let undo_mark_before = self.session.undo_mark();
+        let sel_before = self.session.sel.clone();
+        self.note_merge_preview_history();
+        if let Err(e) = self.session.run(id, &serde_json::json!({})) {
+            if self.session.sel != sel_before {
+                self.change_target = None;
+            }
+            return Err(e.to_string());
+        }
+        let landed = self.session.undo_mark() != undo_mark_before || self.session.sel != sel_before;
+        if landed {
+            self.change_target = None;
+            self.finish_mutation();
+        }
+        Ok(landed)
+    }
+
+    pub fn new_paragraph(&mut self) -> Result<bool, String> {
+        self.run_landed("text.newParagraph")
     }
 
     /// Insert a break at the caret (batch 406):
@@ -10516,15 +10549,14 @@ impl DocumentView {
     /// does; a selected object keeps standing
     /// with the break in front of it (the
     /// engine's `insert_break`).
-    fn insert_break(&mut self, command: &str) -> Result<(), String> {
+    fn insert_break(&mut self, command: &str) -> Result<bool, String> {
         if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
             return Err(refusal);
         }
-        self.run(command, serde_json::json!({}))?;
-        Ok(())
+        self.run_landed(command)
     }
 
-    pub fn insert_line_break(&mut self) -> Result<(), String> {
+    pub fn insert_line_break(&mut self) -> Result<bool, String> {
         self.insert_break("text.lineBreak")
     }
 
@@ -10532,11 +10564,11 @@ impl DocumentView {
     /// for the print fixture; batch 406 wires
     /// Ctrl+Enter to the same act through the
     /// engine's keyboard command).
-    pub fn insert_page_break(&mut self) -> Result<(), String> {
+    pub fn insert_page_break(&mut self) -> Result<bool, String> {
         self.insert_break("text.pageBreak")
     }
 
-    pub fn insert_column_break(&mut self) -> Result<(), String> {
+    pub fn insert_column_break(&mut self) -> Result<bool, String> {
         self.insert_break("text.columnBreak")
     }
 

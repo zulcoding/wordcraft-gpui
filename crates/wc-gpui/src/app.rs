@@ -20473,12 +20473,21 @@ impl Shell {
                 // status and keeps the reading
                 // position.
                 "enter" if !ks.modifiers.alt => {
+                    // Reveal only when the break
+                    // landed (batch 407, Dot PR
+                    // #425 P3): the engine can
+                    // answer Ok without inserting
+                    // (a break inside a content
+                    // control that holds none), and
+                    // an unconditional reveal then
+                    // steals the panned reading
+                    // position for a no-op.
                     let result = if extend {
                         self.doc.borrow_mut().insert_column_break()
                     } else {
                         self.doc.borrow_mut().insert_page_break()
                     };
-                    self.apply_format(result, true);
+                    self.apply_format_changed(result);
                     self.caret_on.set(true);
                     cx.notify();
                     return;
@@ -20570,14 +20579,30 @@ impl Shell {
             // guard above blocks it likewise —
             // it never edits behind a draft.
             "enter" if extend && !cmd_mod && !ks.modifiers.alt => {
+                // Reveal only when the break
+                // landed (batch 407, Dot PR #425
+                // P3): inside a single-line
+                // content control (also a check
+                // box / list) the engine's
+                // `text.lineBreak` answers Ok
+                // without inserting, and the
+                // unconditional reveal jumped a
+                // panned viewport back to a caret
+                // that never moved.
                 let result = self.doc.borrow_mut().insert_line_break();
-                self.apply_format(result, true);
+                self.apply_format_changed(result);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "enter" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().new_paragraph().is_ok();
+                // Same landed-only reveal
+                // (batch 407): a new paragraph
+                // the engine answers Ok without
+                // making keeps the reading
+                // position; a refusal stays
+                // silent, as before.
+                let edited = self.doc.borrow_mut().new_paragraph().unwrap_or(false);
                 if edited {
                     self.scroll_to_caret();
                 }
@@ -71830,6 +71855,127 @@ mod tests {
                 "Shift+Enter keeps the panel"
             );
             assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+    }
+
+    /// Batch 407 (Dot PR #425 P3): a break
+    /// chord the engine answers Ok without
+    /// inserting — Shift+Enter inside a
+    /// single-line content control — keeps
+    /// the panned reading position; only a
+    /// break that lands reveals the caret.
+    /// The same landed-only gate covers
+    /// plain Enter and the Ctrl break chords.
+    #[gpui::test]
+    fn break_noop_in_content_control_keeps_scroll(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text(&"word\n".repeat(200)),
+                "batch407".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_form_control(FormControlKind::PlainText, "Name", "name", &[], None)
+                .unwrap();
+            doc.insert_text("Ada").unwrap();
+            doc.apply_form_properties(&FormProperties {
+                title: "Name".into(),
+                tag: "name".into(),
+                lock_delete: false,
+                lock_edit: false,
+                temporary: false,
+                placeholder: None,
+                multi_line: Some(false),
+                format: None,
+            })
+            .unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            let state = shell.doc.borrow_mut().forms_state();
+            let at = state.at_caret.expect("caret inside the control");
+            assert_eq!(at.kind, FormControlKind::PlainText);
+            assert_eq!(at.multi_line, Some(false), "single-line control");
+        });
+
+        // Pan far below the caret: the first
+        // page is off-screen before any chord.
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 1.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| shell.scroll_y);
+        assert!(standing > 0.0, "viewport panned away, scroll_y={standing}");
+
+        // Shift+Enter is a no-op inside the
+        // single-line control: body, revision,
+        // selection, and scroll stand exact.
+        let before = view.read_with(cx, |shell, _| {
+            (shell.caret_state(), shell.doc.borrow().body_text())
+        });
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.caret_state(), shell.doc.borrow().body_text()),
+                before,
+                "Shift+Enter inserts nothing in the control"
+            );
+            assert_eq!(shell.scroll_y, standing, "no-op break keeps scroll");
+        });
+
+        // Sibling chords under the same gate:
+        // whenever one lands nowhere, the
+        // reading position stands.
+        for chord in ["enter", "ctrl-enter", "ctrl-shift-enter"] {
+            let state = view.read_with(cx, |shell, _| shell.caret_state());
+            let scroll = view.read_with(cx, |shell, _| shell.scroll_y);
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                if shell.caret_state() == state {
+                    assert_eq!(shell.scroll_y, scroll, "{chord} no-op keeps scroll");
+                }
+            });
+        }
+
+        // A break that lands still reveals:
+        // caret at the document end, viewport
+        // back at the top, Shift+Enter inserts
+        // and the viewport follows.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let breaks = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().body_text().matches('\n').count()
+        });
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_text().matches('\n').count(),
+                breaks + 1,
+                "real line break landed"
+            );
+            assert!(shell.scroll_y > 0.0, "landed break reveals the caret");
         });
     }
 
