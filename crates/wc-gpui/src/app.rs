@@ -13479,23 +13479,47 @@ impl Shell {
         }
         let selected = self.doc.borrow_mut().fields_state().selected;
         let locked = !selected.is_empty() && selected.iter().all(|field| field.locked);
+        self.field_lock_set_click(!locked);
+    }
+
+    /// Lock or unlock the selected fields in the
+    /// named direction (batch 411: Word's Ctrl+F11 /
+    /// Ctrl+Shift+F11; the panel button toggles into
+    /// this same act). Re-applying the standing state
+    /// edits nothing the caret can see, so it keeps
+    /// the reading position instead of revealing.
+    fn field_lock_set_click(&mut self, locked: bool) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let changed = self
+            .doc
+            .borrow_mut()
+            .fields_state()
+            .selected
+            .iter()
+            .any(|field| field.locked != locked);
         let result = self
             .doc
             .borrow_mut()
-            .set_selected_fields_locked(!locked)
+            .set_selected_fields_locked(locked)
             .map(|n| {
                 format!(
                     "{} {n} field{} — {}",
-                    if locked { "Unlocked" } else { "Locked" },
+                    if locked { "Locked" } else { "Unlocked" },
                     if n == 1 { "" } else { "s" },
                     if locked {
-                        "updates refresh the result again"
-                    } else {
                         "updates keep the result as it stands"
+                    } else {
+                        "updates refresh the result again"
                     },
                 )
             });
-        self.apply_links(result, true, true, true);
+        if changed && result.is_ok() {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
     }
 
     /// Unlink the selected fields to plain text
@@ -17860,6 +17884,22 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Field lock keys (Word, batch 411) act in
+        // the panel too, like the F9 family above:
+        // Ctrl+F11 locks, Ctrl+Shift+F11 unlocks,
+        // Shift+F11 walks to the previous field.
+        // Locking is deliberate (a held repeat would
+        // stack undo steps); the walk repeats like
+        // Alt+F1. Plain F11 stays unbound.
+        if ks.key == "f11" && !ks.modifiers.alt {
+            if cmd_mod && !ev.is_held {
+                self.field_lock_set_click(!extend);
+            } else if extend && !cmd_mod {
+                self.field_go_click(false);
+            }
+            cx.notify();
+            return;
+        }
         // Batch 139: the panel's own Alt chords
         // above are exact; every other Alt-modified
         // key waits, as in the sibling panels.
@@ -19407,6 +19447,11 @@ impl Shell {
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
                 "f1" if ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform => {}
+                // Field lock keys (Word, batch 411):
+                // Ctrl+F11 / Ctrl+Shift+F11 lock and
+                // unlock, Shift+F11 walks back, like
+                // the F9 family above.
+                "f11" if !ks.modifiers.alt => {}
                 "f5" if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.modifiers.shift
                     && !ks.modifiers.alt => {}
@@ -19597,6 +19642,7 @@ impl Shell {
                             | "end"
                             | "f9"
                             | "f1"
+                            | "f11"
                     )
                     // F12 Save As (batch 399):
                     // exact alias of the routed
@@ -19640,6 +19686,7 @@ impl Shell {
                             | "p"
                             | "f5"
                             | "f9"
+                            | "f11"
                             | "s"
                             | "z"
                             | "y"
@@ -19670,6 +19717,7 @@ impl Shell {
                             | "end"
                             | "f9"
                             | "f1"
+                            | "f11"
                             | "f8"
                     )
                     // F12 Save As (batch 399):
@@ -19739,6 +19787,7 @@ impl Shell {
                         | "end"
                         | "f9"
                         | "f1"
+                        | "f11"
                 )
                 // F12 Save As (batch 399): exact
                 // alias of the routed Ctrl+Shift+S
@@ -19869,6 +19918,15 @@ impl Shell {
             // all, stole a panned reading position
             // for a key that navigated nowhere.
             self.field_go_click(!extend);
+            cx.notify();
+            return;
+        }
+        // Previous field (Word: Shift+F11, batch
+        // 411): Alt+Shift+F1's twin, pure
+        // navigation with the same reveal gate.
+        // Plain F11 stays unbound.
+        if ks.key == "f11" && extend && !cmd_mod && !ks.modifiers.alt {
+            self.field_go_click(false);
             cx.notify();
             return;
         }
@@ -20411,6 +20469,23 @@ impl Shell {
                 // Fields panel (Word: Ctrl+F9, batch 31).
                 "f9" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Fields, window, cx);
+                    return;
+                }
+                // Field lock (Word: Ctrl+F11 locks,
+                // Ctrl+Shift+F11 unlocks, batch 411):
+                // the selected fields keep their
+                // result across updates, or refresh
+                // again. Deliberate like the panel
+                // button; the panel guard makes both
+                // wait for Esc behind an open panel
+                // (the links panel's own handler acts
+                // on them, pin checked), and a
+                // refusal (no field selected,
+                // protected target) names itself in
+                // the status.
+                "f11" if !ks.modifiers.alt && !ev.is_held => {
+                    self.field_lock_set_click(!extend);
+                    cx.notify();
                     return;
                 }
                 // Spike (Word: Ctrl+F3 collects,
@@ -71903,6 +71978,151 @@ mod tests {
             Some(before + 2.0),
             "guarded point step never lands"
         );
+    }
+
+    /// Batch 411: field lock keys (Word) —
+    /// Ctrl+F11 locks the selected fields,
+    /// Ctrl+Shift+F11 unlocks them, Shift+F11
+    /// walks to the previous field. The engine
+    /// declares all three; the shell never wired
+    /// them, so they did nothing in the document.
+    /// Locking is deliberate, the walk repeats
+    /// like Alt+F1, plain/Alt F11 are not the
+    /// chords, and behind an open panel they wait
+    /// or route exactly like the F9 family.
+    #[gpui::test]
+    fn field_lock_f11_chords(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch411".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_field(FieldKind::Author).unwrap();
+            doc.insert_field(FieldKind::Page).unwrap();
+            doc.nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let fields = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let state = shell.doc.borrow_mut().fields_state();
+                (
+                    state.body_fields,
+                    state.body_locked,
+                    state
+                        .selected
+                        .iter()
+                        .map(|field| (field.instr.clone(), field.locked))
+                        .collect::<Vec<_>>(),
+                    shell.status.clone(),
+                    shell.doc.borrow().content_revision(),
+                )
+            })
+        };
+
+        // Shift+F11 from the document start wraps
+        // to the last field; again steps back to
+        // the first. Navigation bumps no revision.
+        let revision = fields(cx).4;
+        cx.simulate_keystrokes("shift-f11");
+        cx.run_until_parked();
+        assert_eq!(
+            fields(cx).2,
+            vec![("PAGE".to_string(), false)],
+            "shift-f11 wraps to the last field"
+        );
+        assert_eq!(fields(cx).3, "Previous field: { PAGE }");
+        cx.simulate_keystrokes("shift-f11");
+        cx.run_until_parked();
+        assert_eq!(
+            fields(cx).2,
+            vec![("AUTHOR".to_string(), false)],
+            "shift-f11 steps to the previous field"
+        );
+        assert_eq!(fields(cx).4, revision, "walk bumps no revision");
+
+        // Ctrl+F11 locks the selected field only;
+        // held repeat is inert; Ctrl+Shift+F11
+        // unlocks it again.
+        cx.simulate_keystrokes("ctrl-f11");
+        cx.run_until_parked();
+        assert_eq!(fields(cx).1, 1, "ctrl-f11 locks one field");
+        assert_eq!(
+            fields(cx).2,
+            vec![("AUTHOR".to_string(), true)],
+            "the selected field is the locked one"
+        );
+        assert!(
+            fields(cx).3.starts_with("Locked 1 field"),
+            "lock status names the act: {}",
+            fields(cx).3
+        );
+        let revision = fields(cx).4;
+        let keystroke = gpui::Keystroke::parse("ctrl-f11").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(fields(cx).4, revision, "held ctrl-f11 is inert");
+        cx.simulate_keystrokes("ctrl-shift-f11");
+        cx.run_until_parked();
+        assert_eq!(fields(cx).1, 0, "ctrl-shift-f11 unlocks");
+        assert!(
+            fields(cx).3.starts_with("Unlocked 1 field"),
+            "unlock status names the act: {}",
+            fields(cx).3
+        );
+
+        // Plain and Alt F11 are not the chords:
+        // selection, lock state, and revision stand.
+        let before = fields(cx);
+        for chord in ["f11", "alt-f11", "ctrl-alt-f11", "alt-shift-f11"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        let after = fields(cx);
+        assert_eq!(after.1, before.1, "inexact f11 locks nothing");
+        assert_eq!(after.2, before.2, "inexact f11 walks nowhere");
+        assert_eq!(after.4, before.4, "inexact f11 bumps no revision");
+
+        // Behind an open comments panel with the
+        // document focused, Ctrl+F11 waits for Esc
+        // like the other edit chords.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("ctrl-f11");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "ctrl-f11 waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        assert_eq!(fields(cx).1, 0, "guarded ctrl-f11 locks nothing");
     }
 
     /// Batch 402: Font-group character chords
