@@ -36560,13 +36560,22 @@ mod tests {
         base.extend(entry(1, 7, u32::MAX));
         base.extend(entry(4, 5, u32::MAX));
         base.extend(entry(32, 0, u32::MAX));
-        assert_eq!(super::expected_landed_acl(Some(base.clone()), 0o640), Some(None));
+        assert_eq!(
+            super::expected_landed_acl(Some(base.clone()), 0o640),
+            Some(None)
+        );
         let mut masked = base.clone();
         masked.extend(entry(16, 4, u32::MAX));
-        assert!(matches!(super::expected_landed_acl(Some(masked), 0o640), Some(Some(_))));
+        assert!(matches!(
+            super::expected_landed_acl(Some(masked), 0o640),
+            Some(Some(_))
+        ));
         let mut named = base;
         named.extend(entry(2, 4, 1000));
-        assert!(matches!(super::expected_landed_acl(Some(named), 0o640), Some(Some(_))));
+        assert!(matches!(
+            super::expected_landed_acl(Some(named), 0o640),
+            Some(Some(_))
+        ));
     }
 
     #[cfg(unix)]
