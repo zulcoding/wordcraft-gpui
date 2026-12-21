@@ -20442,24 +20442,26 @@ impl Shell {
                 // reading position (batch 229).
                 // Ctrl+Shift+Delete is unbound.
                 "backspace" if !ks.modifiers.alt => {
-                    let edited = if extend {
+                    // Batch 419 (Dot PR #437 P3): a
+                    // refusal (read-only document)
+                    // names itself in the status,
+                    // distinguishable from a
+                    // boundary Ok(false) no-op,
+                    // which stays silent; reveal
+                    // only when the delete landed.
+                    let result = if extend {
                         self.doc.borrow_mut().delete_sentence_back()
                     } else {
                         self.doc.borrow_mut().delete_word_back()
-                    }
-                    .unwrap_or(false);
-                    if edited {
-                        self.scroll_to_caret();
-                    }
+                    };
+                    self.apply_format_changed(result);
                     self.caret_on.set(true);
                     cx.notify();
                     return;
                 }
                 "delete" if !extend && !ks.modifiers.alt => {
-                    let edited = self.doc.borrow_mut().delete_word_forward().unwrap_or(false);
-                    if edited {
-                        self.scroll_to_caret();
-                    }
+                    let result = self.doc.borrow_mut().delete_word_forward();
+                    self.apply_format_changed(result);
                     self.caret_on.set(true);
                     cx.notify();
                     return;
@@ -21142,19 +21144,20 @@ impl Shell {
             // boundary key keeps the panned
             // reading position.
             "backspace" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().backspace().unwrap_or(false);
-                if edited {
-                    self.scroll_to_caret();
-                }
+                // Batch 419 sibling: plain
+                // Backspace/Delete refusals name
+                // themselves too, as the word
+                // deletes above; a boundary
+                // no-op stays silent.
+                let result = self.doc.borrow_mut().backspace();
+                self.apply_format_changed(result);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "delete" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().delete_forward().unwrap_or(false);
-                if edited {
-                    self.scroll_to_caret();
-                }
+                let result = self.doc.borrow_mut().delete_forward();
+                self.apply_format_changed(result);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -21168,19 +21171,15 @@ impl Shell {
             // focus swallows them in its own
             // handler, as before.
             "backspace" if !extend && !cmd_mod && ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().delete_word_back().unwrap_or(false);
-                if edited {
-                    self.scroll_to_caret();
-                }
+                let result = self.doc.borrow_mut().delete_word_back();
+                self.apply_format_changed(result);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "delete" if !extend && !cmd_mod && ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().delete_word_forward().unwrap_or(false);
-                if edited {
-                    self.scroll_to_caret();
-                }
+                let result = self.doc.borrow_mut().delete_word_forward();
+                self.apply_format_changed(result);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -72352,6 +72351,111 @@ mod tests {
                 "document behind the field stands exact"
             );
         });
+    }
+
+    /// Batch 419 (Dot PR #437 P3): a delete
+    /// refusal names itself. In a read-only
+    /// document every delete chord — word,
+    /// sentence, Alt aliases, plain
+    /// Backspace/Delete — used to discard
+    /// the engine error, leaving the old
+    /// status standing exactly like a
+    /// harmless boundary no-op. Now the
+    /// refusal is the status, nothing
+    /// scrolls or edits, and a boundary
+    /// Ok(false) stays silent.
+    #[gpui::test]
+    fn delete_refusal_names_itself_unlike_boundary_noop(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta gamma."),
+                "batch419".into(),
+            )));
+            shell
+                .doc
+                .borrow_mut()
+                .run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+                .expect("protect read-only");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in [
+            "ctrl-backspace",
+            "ctrl-delete",
+            "ctrl-shift-backspace",
+            "alt-backspace",
+            "alt-delete",
+            "backspace",
+            "delete",
+        ] {
+            view.update(cx, |shell, cx| {
+                shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 8);
+                shell.status = "sentinel".into();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let scroll = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_ne!(shell.status, "sentinel", "{chord} refusal names itself");
+                assert_eq!(
+                    shell.doc.borrow().body_text(),
+                    "alpha beta gamma.",
+                    "{chord} deletes nothing read-only"
+                );
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "{chord} refusal bumps no revision"
+                );
+                assert_eq!(
+                    (shell.scroll_x, shell.scroll_y),
+                    scroll,
+                    "{chord} refusal does not scroll"
+                );
+            });
+        }
+        // Boundary Ok(false) is not a refusal:
+        // unprotected, caret at the start/end,
+        // the sentinel status stands.
+        view.update(cx, |shell, cx| {
+            shell
+                .doc
+                .borrow_mut()
+                .run("review.restrict", serde_json::json!({ "stop": true }))
+                .expect("unprotect");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (chord, caret) in [("ctrl-backspace", 0usize), ("alt-delete", 17usize)] {
+            view.update(cx, |shell, cx| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(caret, caret);
+                shell.status = "sentinel".into();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{chord} boundary no-op is silent");
+                assert_eq!(shell.doc.borrow().body_text(), "alpha beta gamma.");
+            });
+        }
     }
 
     /// Batch 417: find-step chords — Ctrl+G /
