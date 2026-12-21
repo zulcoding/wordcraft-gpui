@@ -42,7 +42,8 @@ use wc_bridge::doc_view::{
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance, open_existing_lock_file,
     open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
-    recovery_file_matches_content_hash, save_preferences_owned, untitled_recovery_app_owned,
+    recovery_file_matches_content_hash, save_preferences_owned,
+    tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -5923,8 +5924,17 @@ impl RecoveryState {
         // claim for a copy that went
         // with the folder). Creation
         // stays on the invalid path.
-        if doc.path().is_none() && recovery.parent().is_some_and(|parent| parent.is_dir()) {
-            let _ = provision_untitled_recovery_dir_owned(&recovery, app_owned);
+        if doc.path().is_none() {
+            // Batch 355 (Dot PR #373
+            // note): tighten-only helper,
+            // never the provisioning one
+            // behind an `is_dir` check —
+            // a folder deleted between
+            // check and call must stay
+            // missing for the validity
+            // check below, not be
+            // recreated by this pass.
+            tighten_standing_untitled_recovery_dir(&recovery, app_owned);
         }
         // Batch 337: an untitled
         // document's recovery folder is
