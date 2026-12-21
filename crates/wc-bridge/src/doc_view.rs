@@ -10738,6 +10738,19 @@ impl DocumentView {
         if self.table_state().is_some() && !self.in_last_cell() {
             return self.navigate_table("text.tab");
         }
+        // Batch 423: refusal-first, as typing
+        // (batch 422) — a Tab that would edit
+        // (tab character, list demote, row added
+        // after the last cell) refused by a
+        // protected document must not clear the
+        // AutoCorrect continuation or the redo
+        // stack on its way to the guard. Pure
+        // cell navigation above never reaches
+        // here, so it still moves in a
+        // read-only table.
+        if let Some(refusal) = self.refusal_at("text.tab", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.run("text.tab", serde_json::json!({}))?;
         Ok(())
     }
@@ -10752,6 +10765,13 @@ impl DocumentView {
     pub fn back_tab(&mut self) -> Result<(), String> {
         if self.table_state().is_some() {
             return self.navigate_table("text.backTab");
+        }
+        // Batch 423: refusal-first, as Tab
+        // above — a refused list promote keeps
+        // the AutoCorrect continuation and the
+        // redo stack.
+        if let Some(refusal) = self.refusal_at("text.backTab", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run("text.backTab", serde_json::json!({}))?;
         Ok(())
@@ -19968,6 +19988,15 @@ impl DocumentView {
     /// Cut, as [`Self::copy_plain`]: plain text for the
     /// system clipboard, rich fragment retained.
     pub fn cut_plain(&mut self) -> Result<String, String> {
+        // Batch 423: refusal-first, as typing
+        // (batch 422) — a refused cut must not
+        // clear the AutoCorrect continuation or
+        // the redo stack, and must not replace
+        // the retained fragment with a copy the
+        // document never gave up.
+        if let Some(refusal) = self.refusal_at("edit.cut", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.run("edit.cut", serde_json::json!({}))?;
         Ok(self.session.clipboard_text.clone())
     }

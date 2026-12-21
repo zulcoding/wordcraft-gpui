@@ -822,3 +822,87 @@ fn refused_typing_and_paste_keep_autocap_continuation_and_redo() {
     v.paste_clipboard_text(".", false).unwrap();
     assert_eq!(v.paragraph_text(), "X!?.alpha beta");
 }
+
+#[test]
+fn refused_tab_backtab_cut_keep_autocap_continuation_and_redo() {
+    // Batch 423: Tab / Shift+Tab / Cut were
+    // the last keyboard edits dispatching
+    // straight into the protection guard
+    // after typing and paste (batch 422) —
+    // a refused Tab, list promote, or cut
+    // cleared the AutoCorrect continuation
+    // behind the auto-capitalised `I ` and
+    // the redo stack before the engine
+    // refused, and a refused cut could
+    // replace the retained fragment. The
+    // refusal is asked first now; pure
+    // table-cell navigation still moves
+    // (it never reaches the check).
+    type Act = fn(&mut DocumentView) -> Result<(), String>;
+    let acts: [(&str, Act); 3] = [
+        ("text.tab", |v| v.tab()),
+        ("text.backTab", |v| v.back_tab()),
+        ("edit.cut", |v| v.cut_plain().map(|_| ())),
+    ];
+    for (command, act) in acts {
+        let mut v = view("Tail");
+        v.insert_text("i").unwrap();
+        v.insert_text(" ").unwrap();
+        assert_eq!(v.paragraph_text(), "I Tail");
+        // Cut needs a selection; Tab acts at
+        // the caret behind `I `, where the
+        // reversal below can still reach it
+        // (selecting first would clear the
+        // continuation by itself).
+        if command == "edit.cut" {
+            v.select_all().unwrap();
+        }
+        let selection = v.paragraph_selection_bytes();
+        let revision = v.content_revision();
+        let dirty = v.dirty();
+        v.session.doc.settings.protection = Some("readOnly".into());
+        let err = act(&mut v).unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "refusal names {command} and the protection: {err}"
+        );
+        assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+        assert_eq!(v.dirty(), dirty);
+        v.session.doc.settings.protection = None;
+        if command != "edit.cut" {
+            v.backspace().unwrap();
+            assert_eq!(
+                v.paragraph_text(),
+                "iTail",
+                "the lowercase-i reversal survives the refused {command}"
+            );
+        }
+    }
+    // Seeded redo: a refused cut must not
+    // clear the stack it never edited.
+    let mut v = view("alpha beta");
+    v.insert_text("X").unwrap();
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded");
+    v.select_all().unwrap();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.cut_plain().unwrap_err();
+    assert!(
+        err.contains("edit.cut") && err.contains("protected"),
+        "refusal names the cut and the protection: {err}"
+    );
+    v.session.doc.settings.protection = None;
+    assert!(v.can_redo(), "refused cut keeps the redo stack");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), "Xalpha beta", "redo reapplies");
+    // Landed legs: Tab inserts, Cut cuts,
+    // once unprotected.
+    v.nav("caret.docEnd", false).unwrap();
+    v.tab().unwrap();
+    assert_eq!(v.paragraph_text(), "Xalpha beta\t", "tab lands");
+    v.select_all().unwrap();
+    assert_eq!(v.cut_plain().unwrap(), "Xalpha beta\t", "cut lands");
+    assert_eq!(v.paragraph_text(), "", "cut removes the selection");
+}
