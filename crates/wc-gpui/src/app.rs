@@ -8486,6 +8486,16 @@ struct Shell {
     /// strip its group/world bits. An
     /// override folder stands exactly.
     dictionary_app_owned: bool,
+    /// Whether the dictionary file
+    /// itself is this app's own
+    /// default (batch 350): separate
+    /// from the folder flag, which an
+    /// override sibling sharing the
+    /// folder clears (batch 349) —
+    /// the default dictionary file in
+    /// that shared folder still keeps
+    /// no group/world bits.
+    dictionary_file_app_owned: bool,
     /// Whether the preferences folder is
     /// this app's own default (batch
     /// 349), as above.
@@ -8634,6 +8644,12 @@ impl Shell {
         // path may chmod it.
         let (dictionary_app_owned, preferences_app_owned) =
             shared_folder_override_wins(&dictionary_resolved, &preferences_resolved);
+        // Batch 350 (Dot PR #369 R1): the
+        // file's own provenance survives
+        // the folder exception above.
+        let dictionary_file_app_owned = dictionary_resolved
+            .as_ref()
+            .is_some_and(|(_, owned)| *owned);
         let dictionary_path = dictionary_resolved.map(|(path, _)| path);
         let preferences_path = preferences_resolved.map(|(path, _)| path);
         // Load preferences once at startup
@@ -8735,9 +8751,13 @@ impl Shell {
             .as_ref()
             .filter(|path| pathname_stands(path))
             .and_then(|path| {
-                doc.wire_custom_dictionary_owned(path, dictionary_app_owned)
-                    .err()
-                    .map(|e| format!("Custom dictionary unavailable: {e}"))
+                doc.wire_custom_dictionary_provenance(
+                    path,
+                    dictionary_app_owned,
+                    dictionary_file_app_owned,
+                )
+                .err()
+                .map(|e| format!("Custom dictionary unavailable: {e}"))
             });
         // Crash recovery offers (#15): leftover recovery files
         // (possibly two after a second crash) are offered,
@@ -8980,6 +9000,7 @@ impl Shell {
             links_focus: cx.focus_handle(),
             dictionary_path,
             dictionary_app_owned,
+            dictionary_file_app_owned,
             preferences_app_owned,
             preferences,
             pending_lossy,
@@ -9495,10 +9516,11 @@ impl Shell {
     fn ensure_dictionary_wired(&mut self) -> bool {
         if let Some(path) = self.dictionary_path.clone()
             && self.doc.borrow().custom_dictionary_path() != Some(path.as_path())
-            && let Err(e) = self
-                .doc
-                .borrow_mut()
-                .wire_custom_dictionary_owned(&path, self.dictionary_app_owned)
+            && let Err(e) = self.doc.borrow_mut().wire_custom_dictionary_provenance(
+                &path,
+                self.dictionary_app_owned,
+                self.dictionary_file_app_owned,
+            )
         {
             self.status = format!("Custom dictionary unavailable: {e}");
             self.caret_on.set(true);
@@ -19896,7 +19918,11 @@ impl Shell {
         let mut dictionary_warning = None;
         if let Some(path) = self.dictionary_path.clone()
             && pathname_stands(&path)
-            && let Err(e) = doc.wire_custom_dictionary_owned(&path, self.dictionary_app_owned)
+            && let Err(e) = doc.wire_custom_dictionary_provenance(
+                &path,
+                self.dictionary_app_owned,
+                self.dictionary_file_app_owned,
+            )
         {
             let warning = format!("Custom dictionary unavailable: {e}");
             self.status = warning.clone();
@@ -64449,7 +64475,17 @@ mod tests {
             let base = fixture_temp_dir("mixed-provenance");
             let folder = base.join("collab").join("wordcraft-gpui");
             std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("custom-dictionary.txt"), "").unwrap();
+            std::fs::write(folder.join("custom-dictionary.txt"), "zxqmixedownzz\n").unwrap();
+            // Batch 350 (Dot PR #369 R1):
+            // the dictionary file stands
+            // widened; only the default
+            // dictionary file tightens,
+            // the folder never does.
+            std::fs::set_permissions(
+                folder.join("custom-dictionary.txt"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
             let (view, cx) = cx.add_window_view(|_, cx| {
                 Shell::new_launched(
@@ -64465,6 +64501,38 @@ mod tests {
                 mode_of(&folder),
                 0o775,
                 "{label}: startup wiring leaves the shared folder exact"
+            );
+            assert_eq!(
+                mode_of(&folder.join("custom-dictionary.txt")),
+                if dictionary_owned { 0o600 } else { 0o644 },
+                "{label}: default dictionary file tightens, override file stands"
+            );
+            // Re-widened while wired: the
+            // next act tightens the default
+            // file again, never the folder
+            // or an override file.
+            std::fs::set_permissions(
+                folder.join("custom-dictionary.txt"),
+                std::fs::Permissions::from_mode(0o666),
+            )
+            .unwrap();
+            view.update(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .remove_from_dictionary("zxqmixedownzz")
+                    .unwrap();
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                mode_of(&folder.join("custom-dictionary.txt")),
+                if dictionary_owned { 0o600 } else { 0o666 },
+                "{label}: act re-tightens only the default dictionary file"
+            );
+            assert_eq!(
+                mode_of(&folder),
+                0o775,
+                "{label}: act leaves the shared folder exact"
             );
             view.update(cx, |shell, _| {
                 let suffix = shell.persist_preferences("options");

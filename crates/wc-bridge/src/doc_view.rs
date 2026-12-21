@@ -7045,6 +7045,20 @@ pub struct DocumentView {
     /// its folder is called — is never
     /// chmodded (Dot PR #368 R1).
     custom_dictionary_app_owned: bool,
+    /// Whether the wired dictionary
+    /// file itself is this app's own
+    /// default (batch 350, Dot PR #369
+    /// R1): separate from the folder
+    /// flag above, because an override
+    /// sibling sharing the folder
+    /// clears the folder claim (batch
+    /// 349) while a default dictionary
+    /// standing in that shared folder
+    /// is still this app's file and
+    /// keeps no group/world bits. An
+    /// override dictionary file keeps
+    /// its standing mode exactly.
+    custom_dictionary_file_app_owned: bool,
     /// The wired dictionary file's words
     /// as last verified on disk (batch
     /// 49, Dot PR #66 P2): the baseline
@@ -7272,6 +7286,7 @@ impl DocumentView {
             find_content_revision: 0,
             custom_dictionary: None,
             custom_dictionary_app_owned: false,
+            custom_dictionary_file_app_owned: false,
             dictionary_disk_words: None,
             #[cfg(test)]
             dictionary_read_faults: 0,
@@ -17928,9 +17943,36 @@ impl DocumentView {
         path: &Path,
         app_owned: bool,
     ) -> Result<(), String> {
+        self.wire_custom_dictionary_provenance(path, app_owned, app_owned)
+    }
+
+    /// [`Self::wire_custom_dictionary_owned`]
+    /// with the file's provenance named
+    /// separately from the folder's
+    /// (batch 350, Dot PR #369 R1):
+    /// `folder_app_owned` alone may
+    /// strip the folder's group/world
+    /// bits (batch 349 — an override
+    /// sibling sharing the folder
+    /// clears it), while
+    /// `file_app_owned` alone may
+    /// strip the dictionary file's —
+    /// a default dictionary in that
+    /// shared folder is still this
+    /// app's file. An override
+    /// dictionary file keeps its
+    /// standing mode exactly.
+    pub fn wire_custom_dictionary_provenance(
+        &mut self,
+        path: &Path,
+        folder_app_owned: bool,
+        file_app_owned: bool,
+    ) -> Result<(), String> {
+        let app_owned = folder_app_owned;
         if self.custom_dictionary.as_deref() == Some(path) {
-            self.custom_dictionary_app_owned = app_owned;
-            if app_owned {
+            self.custom_dictionary_app_owned = folder_app_owned;
+            self.custom_dictionary_file_app_owned = file_app_owned;
+            if file_app_owned {
                 tighten_standing_dictionary_file(path);
             }
             return Ok(());
@@ -18007,8 +18049,9 @@ impl DocumentView {
             serde_json::json!({ "customDictionary": path_str }),
         )?;
         self.custom_dictionary = Some(path.to_path_buf());
-        self.custom_dictionary_app_owned = app_owned;
-        if app_owned {
+        self.custom_dictionary_app_owned = folder_app_owned;
+        self.custom_dictionary_file_app_owned = file_app_owned;
+        if file_app_owned {
             tighten_standing_dictionary_file(path);
         }
         self.dictionary_disk_words = Self::dictionary_disk_state(path);
@@ -24821,7 +24864,7 @@ impl DocumentView {
         // the wide mode (batch 334) — only
         // with app-owned provenance; an
         // override keeps its mode exactly.
-        if self.custom_dictionary_app_owned {
+        if self.custom_dictionary_file_app_owned {
             tighten_standing_dictionary_file(&path);
         }
         let Some(last) = self.dictionary_disk_words.clone() else {
