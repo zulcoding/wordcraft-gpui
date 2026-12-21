@@ -68472,6 +68472,32 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        // The swapped-in document is then edited dirty
+        // with an autosaved recovery copy standing
+        // (batch 380, Dot P3 on PR #398): a refusal
+        // that wrongly ran recovery cleanup would
+        // otherwise pass unnoticed on a clean document.
+        let recovery = view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.doc.borrow_mut().insert_text("DirtySwapped ").unwrap();
+            let target = shell
+                .recovery
+                .autosave_target(&mut shell.doc.borrow_mut())
+                .expect("recovery slot for the swapped-in document");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            cx.notify();
+            target
+        });
+        cx.run_until_parked();
+        let recovery_before = std::fs::read(&recovery).unwrap();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow().dirty(), "swapped-in edit is dirty");
+        });
         // The stale Save As landing writes nothing and
         // leaves the swapped-in document on its own path.
         view.update(cx, |shell, cx| {
@@ -68489,8 +68515,14 @@ mod tests {
             let doc = shell.doc.borrow();
             assert!(doc.body_text().contains("SwappedIn"));
             assert_eq!(doc.path(), Some(other_path.as_path()));
+            assert!(doc.dirty(), "refusal keeps the swapped-in edit dirty");
             assert!(shell.pending_lossy.is_none());
         });
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            recovery_before,
+            "refusal leaves the recovery copy byte-exact"
+        );
         // The stale lossy landings arm no warning either.
         view.update(cx, |shell, cx| {
             shell.request_save_as(picked_md.clone(), save_pin);
@@ -68507,7 +68539,16 @@ mod tests {
                 shell.status
             );
             assert!(shell.pending_lossy.is_none());
+            assert!(
+                shell.doc.borrow().dirty(),
+                "lossy refusals keep the edit dirty"
+            );
         });
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            recovery_before,
+            "lossy refusals leave the recovery copy byte-exact"
+        );
 
         // Edits to the same document while its picker
         // stood are the user's own: a fresh pin captured
@@ -68523,6 +68564,10 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(picked.exists(), "same-document edit still saves");
+        assert!(
+            !recovery.exists(),
+            "recovery cleared only by the real save, not the refusals"
+        );
         view.read_with(cx, |shell, _| {
             let doc = shell.doc.borrow();
             assert_eq!(doc.path(), Some(picked.as_path()));
