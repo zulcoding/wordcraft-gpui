@@ -42,7 +42,7 @@ use wc_bridge::doc_view::{
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance, open_existing_lock_file,
     open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
-    recovery_file_matches_content_hash, save_preferences_owned,
+    recovery_file_matches_content_hash, save_preferences_provenance,
     tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
 };
 
@@ -8556,6 +8556,17 @@ struct Shell {
     /// this app's own default (batch
     /// 349), as above.
     preferences_app_owned: bool,
+    /// Whether the preferences file
+    /// itself is this app's own
+    /// default (batch 351), separate
+    /// from the folder flag as with
+    /// the dictionary: a default file
+    /// in a shared folder still
+    /// republishes private, and an
+    /// override file keeps its
+    /// standing mode through a save
+    /// (batch 356).
+    preferences_file_app_owned: bool,
     /// Whether AutoCorrect changes persist
     /// (batch 42), loaded once at startup and
     /// carried across documents: the panel,
@@ -9074,6 +9085,7 @@ impl Shell {
             dictionary_app_owned,
             dictionary_file_app_owned,
             preferences_app_owned,
+            preferences_file_app_owned,
             preferences,
             pending_lossy,
             markdown_confirmed: None,
@@ -15278,7 +15290,12 @@ impl Shell {
             }
         };
         let snapshot = self.doc.borrow().preferences_snapshot();
-        match save_preferences_owned(&path, &snapshot, self.preferences_app_owned) {
+        match save_preferences_provenance(
+            &path,
+            &snapshot,
+            self.preferences_app_owned,
+            self.preferences_file_app_owned,
+        ) {
             Ok(()) => {
                 self.preferences = PreferencesPersistence::Active {
                     path,
@@ -34476,7 +34493,7 @@ pub fn run(args: Vec<std::ffi::OsString>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wc_bridge::doc_view::load_preferences;
+    use wc_bridge::doc_view::{load_preferences, save_preferences_owned};
 
     /// The custom dictionary is process-
     /// global and wiring a dictionary file
@@ -64674,6 +64691,17 @@ mod tests {
                 0o775,
                 "{label}: act leaves the shared folder exact"
             );
+            // Batch 356: re-widened to a
+            // shared 0640 before the save:
+            // the default file republishes
+            // private, the override file
+            // keeps 0640 — its sharing is
+            // the user's arrangement.
+            std::fs::set_permissions(
+                folder.join("preferences.json"),
+                std::fs::Permissions::from_mode(0o640),
+            )
+            .unwrap();
             view.update(cx, |shell, _| {
                 let suffix = shell.persist_preferences("options");
                 assert!(suffix.contains("saved"), "{label}: save lands: {suffix}");
@@ -64683,6 +64711,11 @@ mod tests {
                 mode_of(&folder),
                 0o775,
                 "{label}: preferences save leaves the shared folder exact"
+            );
+            assert_eq!(
+                mode_of(&folder.join("preferences.json")),
+                if preferences_owned { 0o600 } else { 0o640 },
+                "{label}: save republishes only the default file private"
             );
         }
     }
