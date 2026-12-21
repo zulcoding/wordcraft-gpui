@@ -19366,6 +19366,12 @@ impl Shell {
         let noncmd_panel_chord = !cmd_mod
             && match ks.key.as_str() {
                 "f7" => !ks.modifiers.alt,
+                // Shift+F3 change case (batch 394)
+                // edits, so it waits for Esc like
+                // the panel chords above; the find
+                // bar's own Shift+F3 (previous
+                // match) never reaches here.
+                "f3" => extend && !ks.modifiers.alt,
                 "f10" => extend && !ks.modifiers.alt,
                 "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
@@ -19708,6 +19714,24 @@ impl Shell {
             if !self.suggestions_menu {
                 self.toggle_suggestions_menu(window, cx);
             }
+            return;
+        }
+        // Change Case (Word: Shift+F3, batch 394):
+        // cycle the selection, or the word at a
+        // collapsed caret, lower → UPPER → Title
+        // → lower. One cycle per deliberate press
+        // (the batch-103 toggle rule): a held
+        // chord's key-repeat would leave the case
+        // to repeat-rate parity and stack undo
+        // steps. Plain F3 stays unbound in the
+        // document; in the find bar Shift+F3 is
+        // previous match and never reaches here.
+        if ks.key == "f3" && extend && !cmd_mod && !ks.modifiers.alt {
+            if !ev.is_held {
+                let result = self.doc.borrow_mut().change_case();
+                self.apply_format(result, true);
+            }
+            cx.notify();
             return;
         }
         // Ordinary typing inserts from the physical key_char
@@ -50801,9 +50825,12 @@ mod tests {
                 )
             })
         };
-        const CHORDS: [&str; 7] = [
+        const CHORDS: [&str; 8] = [
             "f7",
             "shift-f7",
+            // Shift+F3 change case (batch 394)
+            // edits, so it waits too.
+            "shift-f3",
             "shift-f10",
             "alt-shift-x",
             "alt-shift-i",
@@ -70625,6 +70652,126 @@ mod tests {
             );
             assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
         });
+    }
+
+    /// Batch 394: Shift+F3 change case (Word) —
+    /// the selection, or the word at a collapsed
+    /// caret, cycles lower → UPPER → Title →
+    /// lower through the engine command. One
+    /// cycle per deliberate press; inexact
+    /// variants are not the chord; the find
+    /// bar's Shift+F3 stays previous match.
+    #[gpui::test]
+    fn shift_f3_cycles_case_of_selection_and_caret_word(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta alpha"),
+                "batch394".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+
+        // The selection cycles, and stays selected
+        // over the converted text each time.
+        for expected in ["ALPHA beta alpha", "Alpha beta alpha", "alpha beta alpha"] {
+            cx.simulate_keystrokes("shift-f3");
+            cx.run_until_parked();
+            assert_eq!(body(cx), expected);
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            });
+        }
+
+        // A collapsed caret cycles the word it
+        // stands in, nothing else; one undo
+        // restores it.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 8);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("shift-f3");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha BETA alpha");
+        view.read_with(cx, |shell, _| {
+            // The engine leaves the caret at the
+            // end of the cycled word.
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (10, 10));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha beta alpha", "one undo restores the case");
+
+        // A held repeat cycles nothing (the
+        // batch-103 deliberate-press rule), and
+        // inexact variants are not the chord:
+        // body and revision stand exact.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let keystroke = gpui::Keystroke::parse("shift-f3").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        for chord in ["f3", "ctrl-shift-f3", "alt-shift-f3"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(body(cx), "alpha beta alpha", "{chord} changes no case");
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "held and inexact chords bump no revision"
+            );
+        });
+
+        // In the find bar Shift+F3 is still
+        // previous match, never change case.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("a l p h a");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+        });
+        cx.simulate_keystrokes("shift-f3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                (11, 16),
+                "find-bar Shift+F3 steps to the previous match"
+            );
+        });
+        assert_eq!(
+            body(cx),
+            "alpha beta alpha",
+            "find-bar Shift+F3 edits nothing"
+        );
     }
 
     /// Batch 391: copying exactly one picture puts
