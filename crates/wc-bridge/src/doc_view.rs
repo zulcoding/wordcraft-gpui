@@ -35,6 +35,10 @@ pub struct FormatState {
     pub caps: bool,
     pub small_caps: bool,
     pub strike: bool,
+    /// Batch 410: hidden text, reported by
+    /// the same `format.state` run, carried
+    /// for its Ctrl+Shift+H chord.
+    pub hidden: bool,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -20041,6 +20045,7 @@ impl DocumentView {
             caps: get("caps"),
             small_caps: get("smallCaps"),
             strike: get("strike"),
+            hidden: get("hidden"),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20207,6 +20212,16 @@ impl DocumentView {
     }
     pub fn toggle_strikethrough(&mut self) -> Result<(), String> {
         self.run_formatting("format.strikethrough", serde_json::json!({}))
+    }
+
+    /// Hidden text (batch 410): Word's
+    /// Ctrl+Shift+H, engine `format.hidden`,
+    /// through the same refusal-first route.
+    /// The text stays in the document; the
+    /// marks preference decides whether it
+    /// paints.
+    pub fn toggle_hidden(&mut self) -> Result<(), String> {
+        self.run_formatting("format.hidden", serde_json::json!({}))
     }
 
     /// Underline variants (batch 402): Word's
@@ -29835,6 +29850,24 @@ impl DocumentView {
     /// `format.shrinkFont`), per run like [`Self::grow_font`].
     pub fn shrink_font(&mut self) -> Result<bool, String> {
         self.run_formatting_changed("format.shrinkFont", serde_json::json!({}))
+    }
+
+    /// Grow the font size by one point
+    /// (batch 410: Word's Ctrl+], engine
+    /// `format.growFont1`), per run like
+    /// [`Self::grow_font`] but a flat point
+    /// instead of the size list, clamped by
+    /// the engine at the 1638pt ceiling.
+    pub fn grow_font_1(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("format.growFont1", serde_json::json!({}))
+    }
+
+    /// Shrink the font size by one point
+    /// (batch 410: Word's Ctrl+[, engine
+    /// `format.shrinkFont1`), clamped by
+    /// the engine at the 1pt floor.
+    pub fn shrink_font_1(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("format.shrinkFont1", serde_json::json!({}))
     }
 
     /// Set the font color (engine `format.color`): `Auto`
