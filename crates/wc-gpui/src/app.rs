@@ -579,6 +579,23 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
     })
 }
 
+/// Save As (Word: F12, batch 398): the exact
+/// unmodified chord, shared by the document and
+/// every panel/find handler that already takes
+/// Ctrl+Shift+S, so the two Save As chords can
+/// never drift apart. Shift/Alt/Ctrl variants are
+/// other chords (Ctrl+F12 Open, Ctrl+Shift+F12
+/// Print) or unbound.
+fn is_save_as_f12(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    ks.key == "f12"
+        && !ks.modifiers.shift
+        && !ks.modifiers.control
+        && !ks.modifiers.platform
+        && !ks.modifiers.alt
+        && !ks.modifiers.function
+}
+
 /// The clipboard entries a document copy/cut writes
 /// (batch 391): the tagged plain text always, plus —
 /// only when `export_picture` — the copied picture's
@@ -8814,6 +8831,7 @@ struct Shell {
     /// Save As prompt requests (batch 107 test seam:
     /// held Ctrl+Shift+S must request none).
     save_as_prompts: usize,
+    open_prompts: usize,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     /// Focus before each press (batch 143/144):
@@ -9336,6 +9354,7 @@ impl Shell {
             pending_lossy,
             markdown_confirmed: None,
             save_as_prompts: 0,
+            open_prompts: 0,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             press_focus_restore: Vec::new(),
@@ -10467,6 +10486,14 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.page_setup_panel_key(&ev, window, cx);
         }
+        // Batch 398: F12 is Save As here exactly as
+        // Ctrl+Shift+S below; deliberate, held inert.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -10645,6 +10672,14 @@ impl Shell {
         // exactly as their Ctrl+C/X/V twins here.
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.picture_panel_key(&ev, window, cx);
+        }
+        // Batch 398: F12 is Save As here exactly as
+        // Ctrl+Shift+S below; deliberate, held inert.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
         }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
@@ -11260,6 +11295,14 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.comments_panel_key(&ev, window, cx);
         }
+        // Batch 398: F12 is Save As here exactly as
+        // Ctrl+Shift+S below; deliberate, held inert.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -11644,6 +11687,14 @@ impl Shell {
         // exactly as their Ctrl+C/X/V twins here.
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.changes_panel_key(&ev, window, cx);
+        }
+        // Batch 398: F12 is Save As here exactly as
+        // Ctrl+Shift+S below; deliberate, held inert.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
         }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
@@ -17672,6 +17723,14 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.links_panel_key(&ev, window, cx);
         }
+        // Batch 398: F12 is Save As here exactly as
+        // Ctrl+Shift+S below; deliberate, held inert.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
+        }
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
@@ -18902,6 +18961,14 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.find_bar_key(&ev, window, cx);
         }
+        // Batch 398: F12 is Save As here exactly as
+        // Ctrl+Shift+S below; deliberate, held inert.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -19382,13 +19449,17 @@ impl Shell {
                 // last mutating command, so it waits
                 // for Esc like the chords above.
                 "f4" => !extend && !ks.modifiers.alt,
+                // F12 Save As (batch 398) waits for Esc
+                // behind a draft panel like Ctrl+Shift+S;
+                // the changes panel keeps its Save extra.
+                "f12" => !extend && !ks.modifiers.alt,
                 "f10" => extend && !ks.modifiers.alt,
                 "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
                 _ => false,
             };
         if noncmd_panel_chord {
-            let panel_status = if self.changes_panel.is_some() {
+            let panel_status = if self.changes_panel.is_some() && ks.key != "f12" {
                 Some("Changes panel open — Esc closes it, then edit")
             } else if self.links_panel.is_some() {
                 Some("Links panel open — Esc closes it, then edit")
@@ -19787,6 +19858,15 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Save As (Word: F12, batch 398): the same
+        // dialog as Ctrl+Shift+S, deliberate — a held
+        // repeat would stack Save As dialogs.
+        if is_save_as_f12(ev) {
+            if !ev.is_held {
+                self.save_as_dialog(cx);
+            }
+            return;
+        }
         // Ordinary typing inserts from the physical key_char
         // below; composition is disabled at the boundary (#11).
         if cmd_mod {
@@ -20110,6 +20190,26 @@ impl Shell {
                 // Print panel (Word: Ctrl+P, batch 30):
                 // print to PDF, no printer wired yet.
                 "p" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.open_links_panel(LinksMode::Print, window, cx);
+                    return;
+                }
+                // Open (Word: Ctrl+O and Ctrl+F12,
+                // batch 398): the toolbar Open act,
+                // discard guard and picker pin
+                // included. Deliberate — a held repeat
+                // would stack pickers (or arm and then
+                // confirm the discard by itself).
+                "o" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.open_dialog(cx);
+                    return;
+                }
+                "f12" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.open_dialog(cx);
+                    return;
+                }
+                // Print panel (Word: Ctrl+Shift+F12,
+                // batch 398): Ctrl+P's panel likewise.
+                "f12" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Print, window, cx);
                     return;
                 }
@@ -20897,6 +20997,7 @@ impl Shell {
             }
         }
         *self.confirm_discard.borrow_mut() = None;
+        self.open_prompts += 1;
         // Batch 377: pin what this picker may replace. The
         // discard consent above covered the document as it
         // stands now; the picked path lands later.
@@ -72249,5 +72350,122 @@ mod tests {
         assert!(status.contains("trailing spaces"), "{status}");
         assert!(status.contains("nothing changed"), "{status}");
         assert_eq!(std::fs::read(&path).unwrap(), file_before);
+    }
+
+    /// Batch 398: Open / Save As / Print chords
+    /// (Word: Ctrl+O, F12, Ctrl+F12,
+    /// Ctrl+Shift+F12) — previously unbound, so
+    /// the toolbar acts had no keyboard route.
+    /// Deliberate presses only; the discard guard
+    /// and panel guard stand exactly as for the
+    /// toolbar and Ctrl+Shift+S.
+    #[gpui::test]
+    fn open_saveas_print_chords(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| (shell.save_as_prompts, shell.open_prompts))
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // F12 is Save As; held and inexact variants
+        // request nothing.
+        cx.simulate_keystrokes("f12");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (1, 0), "F12 requests one Save As prompt");
+        held(cx, "f12");
+        for chord in ["alt-f12", "shift-f12"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(counts(cx), (1, 0), "held/inexact F12 requests nothing");
+
+        // Ctrl+O and Ctrl+F12 are Open on the clean
+        // document; held/inexact variants inert.
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (1, 1), "Ctrl+O requests one Open prompt");
+        held(cx, "ctrl-o");
+        for chord in ["ctrl-alt-o", "ctrl-shift-o"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(counts(cx), (1, 1), "held/inexact Ctrl+O requests nothing");
+        cx.simulate_keystrokes("ctrl-f12");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (1, 2), "Ctrl+F12 requests one Open prompt");
+
+        // Ctrl+Shift+F12 opens the print panel,
+        // Ctrl+P's panel.
+        cx.simulate_keystrokes("ctrl-shift-f12");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.links_panel.as_ref().map(|panel| panel.mode),
+                Some(LinksMode::Print),
+                "Ctrl+Shift+F12 opens the print panel"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Behind the links panel F12 still saves as
+        // (as Ctrl+Shift+S does), while Ctrl+O
+        // waits — Open would discard the draft.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f12");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 2), "F12 in the panel requests Save As");
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 2), "Ctrl+O behind the panel waits");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Dirty document: Ctrl+O arms the discard
+        // confirmation instead of prompting; an
+        // edit after arming re-arms; only the
+        // confirming press prompts.
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 2), "dirty Ctrl+O arms, never prompts");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("Unsaved changes"),
+                "discard guard named: {:?}",
+                shell.status
+            );
+        });
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 2), "edit after arming re-arms");
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 3), "confirming Ctrl+O prompts once");
     }
 }
