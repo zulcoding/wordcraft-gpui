@@ -400,6 +400,36 @@ fn formatting_marks_paint_live() {
 }
 
 #[test]
+fn show_hide_marks_paints_all_and_edits_nothing() {
+    // Batch 415: Show/Hide ¶ (engine
+    // `view.marks`) over the always-show
+    // preferences, which stand off here:
+    // every mark paints while it stands on
+    // and leaves when it goes off, and the
+    // document itself never moves.
+    let mut v = view("One two three");
+    let plain = painted(&mut v);
+    let revision = v.content_revision();
+    let paint = v.paint_generation();
+    assert!(!v.formatting_marks(), "marks stand off");
+    assert!(v.set_formatting_marks(true).unwrap());
+    assert!(v.formatting_marks(), "marks stand on");
+    assert!(painted(&mut v) > plain, "all marks painted");
+    assert_eq!(v.content_revision(), revision, "no content revision");
+    assert!(!v.dirty(), "no dirty flag");
+    assert!(!v.can_undo(), "no undo step");
+    assert!(v.paint_generation() > paint, "paint moved");
+    // Setting the standing value is a no-op:
+    // no generation bump, scenes stand.
+    let paint = v.paint_generation();
+    assert!(v.set_formatting_marks(true).unwrap());
+    assert_eq!(v.paint_generation(), paint, "no-op bumps nothing");
+    assert!(!v.set_formatting_marks(false).unwrap());
+    assert_eq!(painted(&mut v), plain, "marks cleared again");
+    assert_eq!(v.content_revision(), revision);
+}
+
+#[test]
 fn protected_document_lists_and_view_choices_still_change() {
     // Pinned as the engine classifies the
     // commands: pure, the user's session

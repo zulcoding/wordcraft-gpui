@@ -13557,6 +13557,27 @@ impl Shell {
         self.apply_links_keep(result, true, true, true);
     }
 
+    /// Show/Hide ¶ (batch 415, Word's
+    /// Ctrl+Shift+8 / Ctrl+8): every formatting
+    /// mark paints while it stands on, over the
+    /// always-show mark preferences. A view
+    /// toggle like zoom — it edits nothing and
+    /// moves no caret, so the reading position
+    /// stands and no panel draft is touched.
+    fn toggle_formatting_marks_click(&mut self) {
+        let want = !self.doc.borrow().formatting_marks();
+        match self.doc.borrow_mut().set_formatting_marks(want) {
+            Ok(now) => {
+                self.status = if now {
+                    "Formatting marks shown (Ctrl+Shift+8)".to_string()
+                } else {
+                    "Formatting marks hidden (Ctrl+Shift+8)".to_string()
+                };
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     /// Lock the selected fields, or unlock them when
     /// every one already stands locked (batch 31):
     /// the button label names the direction, and the
@@ -19527,6 +19548,11 @@ impl Shell {
                 "0" if (ks.modifiers.control || ks.modifiers.platform)
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
+                // Show/Hide ¶ (batch 415) is a view
+                // toggle like zoom, either Shift
+                // state: it falls through from a
+                // focused control.
+                "8" if (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt => {}
                 // F7 next issue / Shift+F10 suggestions
                 // (batch 18) are panel keys, not edits.
                 "f7" if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {}
@@ -20181,6 +20207,11 @@ impl Shell {
             let panel_allowed = match ks.key.as_str() {
                 "f" | "0" => !extend && !ks.modifiers.alt,
                 "=" | "+" => !ks.modifiers.alt,
+                // Show/Hide ¶ (batch 415) is a view
+                // toggle like zoom, either Shift
+                // state, no Alt: it edits nothing
+                // behind the panel.
+                "8" => !ks.modifiers.alt,
                 // Ctrl+Shift+- edits since batch
                 // 409 (nonbreaking hyphen), so
                 // only the plain zoom chord is
@@ -20253,6 +20284,22 @@ impl Shell {
                 "0" if !extend && !ks.modifiers.alt => {
                     self.zoom_fit();
                     self.status = "Zoom fit page width".into();
+                    cx.notify();
+                    return;
+                }
+                // Show/Hide ¶ (batch 415, Word's
+                // Ctrl+Shift+8 / Ctrl+8): the engine
+                // declares view.marks on both, but
+                // the shell never wired them, so
+                // they did nothing in the document
+                // — the always-show mark preferences
+                // were the only route. A toggle, so
+                // once per deliberate press like
+                // B/I/U; Alt variants act on
+                // nothing. View-only: the reading
+                // position stands.
+                "8" if !ks.modifiers.alt && !ev.is_held => {
+                    self.toggle_formatting_marks_click();
                     cx.notify();
                     return;
                 }
@@ -75268,5 +75315,113 @@ mod tests {
         });
         assert_eq!(state(cx).0, 3, "guarded chord inserts nothing");
         assert_eq!(state(cx).2, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 415: Ctrl+Shift+8 / Ctrl+8 toggle
+    /// Show/Hide ¶ (Word; the engine declares
+    /// view.marks on both). One flip per
+    /// deliberate press, Alt variants inert,
+    /// the document never moves, and behind an
+    /// open panel it acts like zoom — a view
+    /// toggle edits nothing there.
+    #[gpui::test]
+    fn ctrl_shift_8_toggles_formatting_marks(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch415".into(),
+            )));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.formatting_marks(),
+                    shell.status.clone(),
+                    doc.content_revision(),
+                    doc.paint_generation(),
+                    doc.body_text(),
+                )
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Both chords flip the same flag, status
+        // naming it; paint moves, content does
+        // not.
+        let (_, _, revision, paint, body) = state(cx);
+        cx.simulate_keystrokes("ctrl-shift-8");
+        cx.run_until_parked();
+        let (marks, status, rev, generation, text) = state(cx);
+        assert!(marks, "ctrl-shift-8 shows the marks");
+        assert_eq!(status, "Formatting marks shown (Ctrl+Shift+8)");
+        assert_eq!(rev, revision, "toggle bumps no revision");
+        assert!(generation > paint, "toggle moves paint");
+        assert_eq!(text, body, "toggle edits no text");
+        cx.simulate_keystrokes("ctrl-8");
+        cx.run_until_parked();
+        let (marks, status, rev, _, _) = state(cx);
+        assert!(!marks, "ctrl-8 hides the marks again");
+        assert_eq!(status, "Formatting marks hidden (Ctrl+Shift+8)");
+        assert_eq!(rev, revision, "toggle back bumps no revision");
+
+        // Held repeat and Alt variants flip
+        // nothing.
+        held(cx, "ctrl-shift-8");
+        held(cx, "ctrl-8");
+        for chord in ["ctrl-alt-8", "ctrl-alt-shift-8", "alt-shift-8"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        let (marks, _, rev, _, _) = state(cx);
+        assert!(!marks, "held/inexact flip nothing");
+        assert_eq!(rev, revision, "held/inexact bump no revision");
+
+        // Behind an open comments panel with the
+        // document focused, the toggle acts like
+        // zoom: panel stands, nothing edits.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-8");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Formatting marks shown (Ctrl+Shift+8)",
+                "toggle acts behind the panel"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        let (marks, _, rev, _, text) = state(cx);
+        assert!(marks, "marks shown behind the panel");
+        assert_eq!(rev, revision, "panel toggle bumps no revision");
+        assert_eq!(text, body, "panel toggle edits no text");
     }
 }
