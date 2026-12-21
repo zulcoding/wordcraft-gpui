@@ -3729,12 +3729,55 @@ fn tighten_standing_app_file(path: &Path) {
 /// the standing mode is not restored
 /// under the wrong group. Words are
 /// never touched by the access repair.
+/// Batch 364 R2 (Dot PR #383 P2):
+/// the captured standing access,
+/// bound to the source object. The
+/// engine writer replaces the
+/// pathname inode chunk by chunk,
+/// so a permission change by
+/// another authorized owner/admin
+/// during the save must abort the
+/// restore instead of being
+/// overwritten by the captured
+/// access. The kept source handle
+/// sees changes to the original
+/// inode even after it is replaced;
+/// the expected landed baseline
+/// (private mode, creator/setgid
+/// group, default-ACL inheritance
+/// masked private) sees changes to
+/// the landed inode between chunks
+/// and before the restore.
+#[cfg(unix)]
+struct DictionaryStandingAccess {
+    gid: u32,
+    mode: u32,
+    acl: StandingAcl,
+    source: std::fs::File,
+    source_gid: u32,
+    source_dev: u64,
+    source_ino: u64,
+    tightened_mode: u32,
+    tightened_acl: StandingAcl,
+    landed_gid: u32,
+    /// Expected ACL of the engine's
+    /// fresh inode: `None` outer =
+    /// unknown (unparseable default
+    /// ACL), inner = the exact bytes
+    /// or absence the private publish
+    /// produces.
+    landed_acl: Option<StandingAcl>,
+}
+
+#[cfg(not(unix))]
+struct DictionaryStandingAccess;
+
 #[cfg(unix)]
 fn dictionary_standing_access_with(
     path: &Path,
     egid: u32,
     tighten: impl FnOnce(&Path, u32) -> std::io::Result<()>,
-) -> Result<Option<(u32, u32)>, String> {
+) -> Result<Option<DictionaryStandingAccess>, String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(None);
@@ -3742,7 +3785,42 @@ fn dictionary_standing_access_with(
     if !meta.is_file() {
         return Ok(None);
     }
-    let access = (meta.gid(), meta.permissions().mode() & 0o7777);
+    // Batch 364: capture the standing
+    // POSIX ACL before the tightening
+    // chmod rewrites its mask — the
+    // engine replacement inode would
+    // otherwise lose every named
+    // user/group entry while mode and
+    // group stand (batches 334/362).
+    // R2: keep a handle on the source
+    // object so a concurrent access
+    // change is seen at validation
+    // even after the engine replaces
+    // the pathname inode.
+    let source = std::fs::File::open(path).map_err(|e| {
+        format!(
+            "dictionary {} cannot be inspected before saving ({e}) — \
+             nothing was written",
+            path.display()
+        )
+    })?;
+    let source_meta = source.metadata().map_err(|e| {
+        format!(
+            "dictionary {} cannot be inspected before saving ({e}) — \
+             nothing was written",
+            path.display()
+        )
+    })?;
+    if !source_meta.is_file() || source_meta.dev() != meta.dev() || source_meta.ino() != meta.ino()
+    {
+        return Err(format!(
+            "dictionary {} changed while being inspected — nothing was written",
+            path.display()
+        ));
+    }
+    let acl = capture_standing_acl_file(&source)?;
+    let mode = meta.permissions().mode() & 0o7777;
+    let tightened_mode = mode & !0o077;
     // Dot PR #381 R3 P2: standing gid
     // == egid does not prove the
     // replacement inode's group — a
@@ -3752,8 +3830,7 @@ fn dictionary_standing_access_with(
     // publication whenever the standing
     // mode grants group/world access,
     // whatever the standing group.
-    let _ = egid;
-    if access.1 & 0o077 != 0 {
+    if mode & 0o077 != 0 {
         // Dot PR #381 R2 P2: private
         // publication is a precondition,
         // not best effort. A grouped
@@ -3765,7 +3842,7 @@ fn dictionary_standing_access_with(
         // intact, rather than publish
         // group-readable under the wrong
         // group.
-        tighten(path, access.1 & !0o077).map_err(|e| {
+        tighten(path, tightened_mode).map_err(|e| {
             format!(
                 "dictionary {} cannot be made private before saving ({e}) — \
                  nothing was written",
@@ -3773,11 +3850,47 @@ fn dictionary_standing_access_with(
             )
         })?;
     }
-    Ok(Some(access))
+    let tightened_acl = capture_standing_acl_file(&source)?;
+    // Expected landed baseline: the
+    // engine's fresh inode takes the
+    // setgid folder's group or the
+    // creator's, publishes at the
+    // tightened mode, and inherits
+    // the folder default ACL masked
+    // to that private mode (or no
+    // ACL without a default ACL).
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let (landed_gid, landed_acl) = match parent.and_then(|p| std::fs::metadata(p).ok()) {
+        Some(parent_meta) => {
+            let landed_gid = if parent_meta.permissions().mode() & 0o2000 != 0 {
+                parent_meta.gid()
+            } else {
+                egid
+            };
+            let landed_acl = parent
+                .and_then(|p| capture_default_acl(p).ok())
+                .and_then(|default| expected_landed_acl(default, tightened_mode));
+            (landed_gid, landed_acl)
+        }
+        None => (egid, None),
+    };
+    Ok(Some(DictionaryStandingAccess {
+        gid: meta.gid(),
+        mode,
+        acl,
+        source,
+        source_gid: meta.gid(),
+        source_dev: meta.dev(),
+        source_ino: meta.ino(),
+        tightened_mode,
+        tightened_acl,
+        landed_gid,
+        landed_acl,
+    }))
 }
 
 #[cfg(unix)]
-fn dictionary_standing_access(path: &Path) -> Result<Option<(u32, u32)>, String> {
+fn dictionary_standing_access(path: &Path) -> Result<Option<DictionaryStandingAccess>, String> {
     let egid = unsafe { libc::getegid() };
     dictionary_standing_access_with(path, egid, |path, mode| {
         use std::os::unix::fs::PermissionsExt;
@@ -3785,53 +3898,144 @@ fn dictionary_standing_access(path: &Path) -> Result<Option<(u32, u32)>, String>
     })
 }
 
+/// Dot PR #383 R2 P2: refuse to
+/// restore captured access over a
+/// permission change made during
+/// the save. The source object
+/// must still stand exactly as
+/// tightened, and a landed
+/// replacement inode must still
+/// stand at the private baseline
+/// the engine publish produces;
+/// anything else is a newer access
+/// decision that stands as made.
+#[cfg(unix)]
+fn validate_dictionary_access(
+    path: &Path,
+    standing: Option<&DictionaryStandingAccess>,
+) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(standing) = standing else {
+        return Ok(());
+    };
+    let changed = || {
+        format!(
+            "dictionary {} access changed while saving — the newer \
+             access stands and the captured access was not restored",
+            path.display()
+        )
+    };
+    let source_meta = standing.source.metadata().map_err(|_| changed())?;
+    if source_meta.gid() != standing.source_gid
+        || source_meta.permissions().mode() & 0o7777 != standing.tightened_mode
+        || capture_standing_acl_file(&standing.source).map_err(|_| changed())?
+            != standing.tightened_acl
+    {
+        return Err(changed());
+    }
+    let Ok(landed) = std::fs::metadata(path) else {
+        // Missing landed file: the
+        // caller's persistence check
+        // reports the save; there is
+        // no access to overwrite.
+        return Ok(());
+    };
+    if landed.dev() == standing.source_dev && landed.ino() == standing.source_ino {
+        return Ok(());
+    }
+    if !landed.is_file()
+        || landed.gid() != standing.landed_gid
+        || landed.permissions().mode() & 0o7777 != standing.tightened_mode
+    {
+        return Err(changed());
+    }
+    if let Some(expected_acl) = &standing.landed_acl
+        && capture_standing_acl(path).map_err(|_| changed())? != *expected_acl
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn validate_dictionary_access(
+    _path: &Path,
+    _standing: Option<&DictionaryStandingAccess>,
+) -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(unix)]
 fn restore_dictionary_access_with(
     path: &Path,
-    standing: Option<(u32, u32)>,
+    standing: Option<DictionaryStandingAccess>,
     chown: impl FnOnce(&std::fs::File, u32) -> bool,
-) {
+) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let Some((standing_gid, standing_mode)) = standing else {
-        return;
+    let Some(standing) = standing else {
+        return Ok(());
     };
+    // Dot PR #383 R2 P2: a newer
+    // access decision made during
+    // the save aborts the restore;
+    // the captured access never
+    // overwrites it.
+    validate_dictionary_access(path, Some(&standing))?;
     let Ok(file) = std::fs::File::open(path) else {
-        return;
+        return Ok(());
     };
     let Ok(meta) = file.metadata() else {
-        return;
+        return Ok(());
     };
     if !meta.is_file() {
-        return;
+        return Ok(());
     }
     // Dot PR #381 R1: a failed group
     // repair must not widen the mode
     // back under the wrong group; the
     // file stays private instead.
-    let group_standing = meta.gid() == standing_gid || chown(&file, standing_gid);
-    if group_standing && meta.permissions().mode() & 0o7777 != standing_mode {
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(standing_mode));
+    let group_standing = meta.gid() == standing.gid || chown(&file, standing.gid);
+    // Batch 364: group first, then the
+    // standing ACL (or removal of an
+    // inherited default ACL the
+    // standing file never had), then
+    // the mode — chmod last sets the
+    // ACL mask to the standing group
+    // bits. A failed ACL repair keeps
+    // the file private, exactly as a
+    // failed group repair does.
+    if group_standing && apply_standing_acl(&file, &standing.acl).is_ok() {
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(standing.mode));
     }
+    Ok(())
 }
 
 #[cfg(unix)]
-fn restore_dictionary_access(path: &Path, standing: Option<(u32, u32)>) {
+fn restore_dictionary_access(
+    path: &Path,
+    standing: Option<DictionaryStandingAccess>,
+) -> Result<(), String> {
     restore_dictionary_access_with(path, standing, |file, gid| {
         use std::os::unix::io::AsRawFd;
         // SAFETY: fchown on the kept
         // handle; uid (uid_t)-1 leaves
         // the owner unchanged.
         (unsafe { libc::fchown(file.as_raw_fd(), !0, gid) }) == 0
-    });
+    })
 }
 
 #[cfg(not(unix))]
-fn dictionary_standing_access(_path: &Path) -> Result<Option<(u32, u32)>, String> {
+fn dictionary_standing_access(_path: &Path) -> Result<Option<DictionaryStandingAccess>, String> {
     Ok(None)
 }
 
 #[cfg(not(unix))]
-fn restore_dictionary_access(_path: &Path, _standing: Option<(u32, u32)>) {}
+fn restore_dictionary_access(
+    _path: &Path,
+    _standing: Option<DictionaryStandingAccess>,
+) -> Result<(), String> {
+    Ok(())
+}
 
 /// The file a save must replace (batch 42):
 /// `path` itself, or — when `path` is a
@@ -4105,6 +4309,353 @@ fn write_preferences_temp(
     }
 }
 
+/// The standing POSIX access ACL
+/// (batch 364): raw
+/// `system.posix_acl_access` bytes
+/// on Linux, `None` when the file
+/// carries no ACL (or the platform
+/// has no such xattr — macOS ACLs
+/// stay unqualified, as disclosed).
+/// Mode and group preservation
+/// (batches 326/356/358/362) kept
+/// 0640 under the standing group
+/// while every named user/group
+/// entry a collaboration ACL
+/// granted silently vanished with
+/// the replaced inode — and a tmp
+/// created under a default ACL
+/// could inherit named entries the
+/// standing file never had, made
+/// effective when the standing
+/// mode widened it at publish.
+type StandingAcl = Option<Vec<u8>>;
+
+#[cfg(target_os = "linux")]
+const ACL_XATTR: &[u8] = b"system.posix_acl_access\0";
+
+#[cfg(target_os = "linux")]
+const ACL_DEFAULT_XATTR: &[u8] = b"system.posix_acl_default\0";
+
+#[cfg(target_os = "linux")]
+fn acl_absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(code) if code == libc::ENODATA || code == libc::ENOTSUP
+    )
+}
+
+/// Capture the ACL standing at
+/// `path` (following a symlink to
+/// the referent whose access the
+/// replacement inherits, as mode
+/// and group do). An unreadable
+/// ACL refuses: publishing without
+/// it would silently revoke the
+/// named entries.
+#[cfg(unix)]
+fn capture_standing_acl(path: &Path) -> Result<StandingAcl, String> {
+    capture_acl_xattr(path, ACL_XATTR_NAME)
+}
+
+/// The folder default ACL a fresh
+/// inode inherits (batch 364 R2),
+/// captured so the dictionary
+/// landed baseline can be told
+/// apart from a concurrent access
+/// change.
+#[cfg(unix)]
+fn capture_default_acl(path: &Path) -> Result<StandingAcl, String> {
+    capture_acl_xattr(path, ACL_DEFAULT_XATTR_NAME)
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+const ACL_XATTR_NAME: &[u8] = ACL_XATTR;
+#[cfg(all(unix, not(target_os = "linux")))]
+const ACL_XATTR_NAME: &[u8] = b"";
+#[cfg(all(unix, target_os = "linux"))]
+const ACL_DEFAULT_XATTR_NAME: &[u8] = ACL_DEFAULT_XATTR;
+#[cfg(all(unix, not(target_os = "linux")))]
+const ACL_DEFAULT_XATTR_NAME: &[u8] = b"";
+
+#[cfg(unix)]
+fn capture_acl_xattr(path: &Path, name: &[u8]) -> Result<StandingAcl, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            format!(
+                "file {} cannot be inspected for its ACL — nothing was overwritten",
+                path.display()
+            )
+        })?;
+        // SAFETY: getxattr on the
+        // NUL-terminated path and name;
+        // a null buffer queries the size.
+        let size = unsafe {
+            libc::getxattr(
+                c_path.as_ptr(),
+                name.as_ptr() as *const libc::c_char,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if size < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(None);
+            }
+            return Err(format!(
+                "file {} cannot be inspected for its ACL: {error} — nothing was overwritten",
+                path.display()
+            ));
+        }
+        if size == 0 {
+            return Ok(None);
+        }
+        if size > 65536 {
+            return Err(format!(
+                "file {} carries an implausibly large ACL — nothing was overwritten",
+                path.display()
+            ));
+        }
+        let mut bytes = vec![0u8; size as usize];
+        // SAFETY: the buffer holds
+        // `size` bytes, as queried.
+        let read = unsafe {
+            libc::getxattr(
+                c_path.as_ptr(),
+                name.as_ptr() as *const libc::c_char,
+                bytes.as_mut_ptr() as *mut libc::c_void,
+                bytes.len(),
+            )
+        };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(None);
+            }
+            return Err(format!(
+                "file {} cannot be inspected for its ACL: {error} — nothing was overwritten",
+                path.display()
+            ));
+        }
+        bytes.truncate(read as usize);
+        Ok(Some(bytes))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, name);
+        Ok(None)
+    }
+}
+
+/// The access ACL a fresh inode
+/// published at `publish_mode`
+/// carries when it inherits
+/// `default_acl` (batch 364 R2):
+/// named entries stand, while
+/// user_obj/mask/other take the
+/// publish mode bits. `None`
+/// outer = the default ACL bytes
+/// do not parse, so no baseline
+/// can be claimed.
+#[cfg(unix)]
+fn expected_landed_acl(default_acl: StandingAcl, publish_mode: u32) -> Option<StandingAcl> {
+    let Some(bytes) = default_acl else {
+        return Some(None);
+    };
+    if bytes.len() < 4 || (bytes.len() - 4) % 8 != 0 {
+        return None;
+    }
+    // Dot PR #383 R2 P2: a default
+    // ACL carrying only the base
+    // owner/group/other entries is
+    // mode-equivalent, and the
+    // kernel omits the inherited
+    // access xattr entirely
+    // (posix_acl_create) — predict
+    // absence, not bytes, or an
+    // uncontended save in such a
+    // folder aborts as a phantom
+    // access change. A mask or any
+    // named entry keeps the xattr.
+    let has_extended = bytes[4..]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .any(|entry| matches!(u16::from_le_bytes([entry[0], entry[1]]), 2 | 8 | 16));
+    if !has_extended {
+        return Some(None);
+    }
+    let mut expected = bytes.clone();
+    for entry in expected[4..].as_chunks_mut::<8>().0 {
+        let tag = u16::from_le_bytes([entry[0], entry[1]]);
+        let perm = match tag {
+            1 => (publish_mode >> 6) & 0o7,
+            16 => (publish_mode >> 3) & 0o7,
+            32 => publish_mode & 0o7,
+            _ => continue,
+        };
+        entry[2..4].copy_from_slice(&(perm as u16).to_le_bytes());
+    }
+    Some(Some(expected))
+}
+
+/// Capture the ACL of an opened
+/// file (the backup source, batch
+/// 364), bound to the object the
+/// copy actually reads.
+#[cfg(unix)]
+fn capture_standing_acl_file(file: &std::fs::File) -> Result<StandingAcl, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: fgetxattr on the kept
+        // handle; a null buffer queries
+        // the size.
+        let size = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                ACL_XATTR.as_ptr() as *const libc::c_char,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if size < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(None);
+            }
+            return Err(format!(
+                "backup source cannot be inspected for its ACL: {error} — nothing was overwritten"
+            ));
+        }
+        if size == 0 {
+            return Ok(None);
+        }
+        if size > 65536 {
+            return Err(
+                "backup source carries an implausibly large ACL — nothing was overwritten".into(),
+            );
+        }
+        let mut bytes = vec![0u8; size as usize];
+        // SAFETY: the buffer holds
+        // `size` bytes, as queried.
+        let read = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                ACL_XATTR.as_ptr() as *const libc::c_char,
+                bytes.as_mut_ptr() as *mut libc::c_void,
+                bytes.len(),
+            )
+        };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(None);
+            }
+            return Err(format!(
+                "backup source cannot be inspected for its ACL: {error} — nothing was overwritten"
+            ));
+        }
+        bytes.truncate(read as usize);
+        Ok(Some(bytes))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        Ok(None)
+    }
+}
+
+/// Make the tmp carry exactly the
+/// standing ACL (batch 364): set
+/// the captured bytes, or remove
+/// any default ACL the tmp
+/// inherited from its folder when
+/// the standing file had none —
+/// inherited named entries would
+/// turn effective when the
+/// standing mode widens the tmp at
+/// publish. Applied while the tmp
+/// still stands private, before
+/// the mode; failure refuses
+/// before the rename.
+#[cfg(unix)]
+fn apply_standing_acl(file: &std::fs::File, acl: &StandingAcl) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = match acl {
+            Some(bytes) => unsafe {
+                // SAFETY: fsetxattr on the
+                // kept tmp handle with the
+                // captured byte slice.
+                libc::fsetxattr(
+                    file.as_raw_fd(),
+                    ACL_XATTR.as_ptr() as *const libc::c_char,
+                    bytes.as_ptr() as *const libc::c_void,
+                    bytes.len(),
+                    0,
+                )
+            },
+            None => unsafe {
+                // SAFETY: fremovexattr on
+                // the kept tmp handle.
+                libc::fremovexattr(file.as_raw_fd(), ACL_XATTR.as_ptr() as *const libc::c_char)
+            },
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if acl.is_none() && acl_absent(&error) {
+            return Ok(());
+        }
+        Err(format!(
+            "file cannot keep its ACL while saving: {error} — nothing was overwritten"
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, acl);
+        Ok(())
+    }
+}
+
+/// Apply the standing group, then
+/// the standing ACL, then the
+/// standing mode to the filled tmp
+/// (batch 364): group first so
+/// bytes never stand wider under
+/// another group, ACL while still
+/// private, mode last so chmod
+/// sets the ACL mask to the
+/// standing group bits. Any
+/// failure refuses before the
+/// rename, standing file
+/// untouched.
+#[cfg(unix)]
+fn apply_standing_access(
+    path: &Path,
+    tmp_file: &std::fs::File,
+    standing_gid: u32,
+    standing_mode: u32,
+    standing_acl: &StandingAcl,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    apply_standing_group(path, tmp_file, standing_gid)?;
+    apply_standing_acl(tmp_file, standing_acl).map_err(|e| {
+        format!(
+            "file {} cannot keep its ACL while saving — nothing was overwritten ({e})",
+            path.display()
+        )
+    })?;
+    tmp_file
+        .set_permissions(std::fs::Permissions::from_mode(standing_mode))
+        .map_err(|e| format!("file {} cannot be written: {e}", path.display()))
+}
+
 /// Apply an override file's standing
 /// group, then its standing mode, to
 /// the filled tmp through its kept
@@ -4125,7 +4676,7 @@ fn write_preferences_temp(
 /// process belongs to one group only
 /// and a real differing-group fixture
 /// cannot stand.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn apply_standing_group_and_mode_with(
     path: &Path,
     tmp_file: &std::fs::File,
@@ -4133,7 +4684,21 @@ fn apply_standing_group_and_mode_with(
     standing_mode: u32,
     chown: impl FnOnce(&std::fs::File, u32) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
+    apply_standing_group_with(path, tmp_file, standing_gid, chown)?;
+    tmp_file
+        .set_permissions(std::fs::Permissions::from_mode(standing_mode))
+        .map_err(|e| format!("file {} cannot be written: {e}", path.display()))
+}
+
+#[cfg(unix)]
+fn apply_standing_group_with(
+    path: &Path,
+    tmp_file: &std::fs::File,
+    standing_gid: u32,
+    chown: impl FnOnce(&std::fs::File, u32) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
     let tmp_gid = tmp_file.metadata().map(|meta| meta.gid()).ok();
     if tmp_gid != Some(standing_gid) {
         chown(tmp_file, standing_gid).map_err(|e| {
@@ -4144,21 +4709,16 @@ fn apply_standing_group_and_mode_with(
             )
         })?;
     }
-    tmp_file
-        .set_permissions(std::fs::Permissions::from_mode(standing_mode))
-        .map_err(|e| format!("file {} cannot be written: {e}", path.display()))
+    Ok(())
 }
 
-/// [`apply_standing_group_and_mode_with`]
-/// with the real `fchown` (batch 357).
 #[cfg(unix)]
-fn apply_standing_group_and_mode(
+fn apply_standing_group(
     path: &Path,
     tmp_file: &std::fs::File,
     standing_gid: u32,
-    standing_mode: u32,
 ) -> Result<(), String> {
-    apply_standing_group_and_mode_with(path, tmp_file, standing_gid, standing_mode, |file, gid| {
+    apply_standing_group_with(path, tmp_file, standing_gid, |file, gid| {
         use std::os::unix::io::AsRawFd;
         // SAFETY: fchown on the kept tmp
         // handle; uid (uid_t)-1 leaves
@@ -4331,6 +4891,17 @@ pub fn save_preferences_provenance(
         if target_identity(&target) != identity || !link_stands(&target) {
             continue;
         }
+        // Batch 364: an override file's
+        // standing ACL stands with its
+        // mode and group; capture it
+        // with the identity it belongs
+        // to and recheck before publish.
+        #[cfg(unix)]
+        let standing_acl = if !file_app_owned && identity.is_some() {
+            capture_standing_acl(&target)?
+        } else {
+            None
+        };
         let merged = match &standing {
             Some(record) => merge_standing_preferences(path, record, &cleaned)?,
             None => match serde_json::to_value(&cleaned) {
@@ -4389,18 +4960,44 @@ pub fn save_preferences_provenance(
         // under the tmp name.
         #[cfg(unix)]
         if !file_app_owned && let Some(standing) = identity {
-            // Group, then mode, through
-            // the kept handle (batch 356
-            // round 2); any failure
-            // refuses here, before the
-            // rename, with the standing
-            // file untouched.
+            // An ACL change under the save
+            // is a change like any other:
+            // start over against what
+            // stands now instead of
+            // publishing the stale ACL.
+            match capture_standing_acl(&target) {
+                Ok(now) if now == standing_acl => {}
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    continue;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
+            }
+            // Group, then ACL, then mode,
+            // through the kept handle
+            // (batches 356/364); any
+            // failure refuses here, before
+            // the rename, with the
+            // standing file untouched.
             if let Err(e) =
-                apply_standing_group_and_mode(path, &tmp_file, standing.gid, standing.mode)
+                apply_standing_access(path, &tmp_file, standing.gid, standing.mode, &standing_acl)
             {
                 let _ = std::fs::remove_file(&tmp_path);
                 return Err(e);
             }
+        }
+        // Batch 364: the app-owned file
+        // republishes private; strip
+        // any default ACL the tmp
+        // inherited so named entries do
+        // not ride along under the mask.
+        #[cfg(unix)]
+        if file_app_owned && let Err(e) = apply_standing_acl(&tmp_file, &None) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
         }
         #[cfg(not(unix))]
         let _ = file_app_owned;
@@ -18803,10 +19400,12 @@ impl DocumentView {
             "review.addToDictionary",
             serde_json::json!({ "word": issue.text }),
         );
-        if let Some(path) = self.custom_dictionary.clone() {
-            restore_dictionary_access(&path, standing_access);
-        }
+        let restore_result = match self.custom_dictionary.clone() {
+            Some(path) => restore_dictionary_access(&path, standing_access),
+            None => Ok(()),
+        };
         run_result?;
+        restore_result?;
         self.refresh_proofing_paint();
         // The engine swallows dictionary save failures
         // (word kept in memory, command still Ok), so
@@ -25453,6 +26052,12 @@ impl DocumentView {
         let standing_access = dictionary_standing_access(&path)?;
         let sync_result = (|| -> Result<(), String> {
             for chunk in remove.chunks(1000) {
+                // Dot PR #383 R2 P2: an
+                // access change between
+                // chunks aborts before the
+                // next engine publish can
+                // replace the newer access.
+                validate_dictionary_access(&path, standing_access.as_ref())?;
                 let value =
                     self.run("file.options", serde_json::json!({ "removeWords": chunk }))?;
                 Self::verified_options_answer(&value, &before)?;
@@ -25461,6 +26066,7 @@ impl DocumentView {
                 }
             }
             for chunk in add.chunks(1000) {
+                validate_dictionary_access(&path, standing_access.as_ref())?;
                 let value = self.run("file.options", serde_json::json!({ "addWords": chunk }))?;
                 Self::verified_options_answer(&value, &before)?;
                 for word in chunk {
@@ -25469,8 +26075,9 @@ impl DocumentView {
             }
             Ok(())
         })();
-        restore_dictionary_access(&path, standing_access);
+        let restore_result = restore_dictionary_access(&path, standing_access);
         sync_result?;
+        restore_result?;
         // Reconcile pending intent once,
         // after every intermediate save
         // (Dot PR #66 P2): a sync command
@@ -25607,10 +26214,12 @@ impl DocumentView {
                 serde_json::json!({ "removeWords": [word] })
             },
         );
-        if let Some(path) = self.custom_dictionary.clone() {
-            restore_dictionary_access(&path, standing_access);
-        }
+        let restore_result = match self.custom_dictionary.clone() {
+            Some(path) => restore_dictionary_access(&path, standing_access),
+            None => Ok(()),
+        };
         let value = run_result?;
+        restore_result?;
         Self::verified_options_answer(&value, &before)?;
         Self::verified_dictionary_answer(&value, &word, add)?;
         if self.options_state()? != before {
@@ -32594,8 +33203,17 @@ fn write_backup_copy(
     bak: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
     expected: Option<StandingTarget>,
+    expected_acl: Option<&StandingAcl>,
 ) -> Result<(), String> {
-    write_backup_copy_observed(target, bak, candidates, expected, |_, _| {}, |_, _| {})
+    write_backup_copy_observed(
+        target,
+        bak,
+        candidates,
+        expected,
+        expected_acl,
+        |_, _| {},
+        |_, _| {},
+    )
 }
 
 /// The production backup copy, with a
@@ -32613,6 +33231,7 @@ fn write_backup_copy_observed(
     bak: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
     expected: Option<StandingTarget>,
+    expected_acl: Option<&StandingAcl>,
     before_copy: impl FnOnce(&Path, &std::fs::File),
     before_publish: impl FnOnce(&Path, &std::fs::File),
 ) -> Result<(), String> {
@@ -32674,6 +33293,24 @@ fn write_backup_copy_observed(
     }
     #[cfg(not(unix))]
     let _ = expected;
+    // Batch 364: the backup keeps the
+    // source ACL with its group and
+    // mode, bound to the snapshot the
+    // save captured — an ACL widened
+    // after capture must not publish
+    // on the `.bak` even when the
+    // save itself then refuses.
+    #[cfg(unix)]
+    let source_acl = capture_standing_acl_file(&source)?;
+    #[cfg(unix)]
+    if expected_acl.is_some_and(|expected| &source_acl != expected) {
+        return Err(format!(
+            "{} changed while saving — it was not overwritten; save again",
+            target.display()
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = expected_acl;
     let permissions = metadata.permissions();
     // Created private (0600) before the
     // first byte lands, whatever the
@@ -32721,7 +33358,19 @@ fn write_backup_copy_observed(
                         ));
                     }
                 }
-                apply_standing_group_and_mode(bak, &tmp_file, metadata.gid(), permissions.mode())
+                if capture_standing_acl_file(&source)? != source_acl {
+                    return Err(format!(
+                        "{} changed while saving — it was not overwritten; save again",
+                        target.display()
+                    ));
+                }
+                apply_standing_access(
+                    bak,
+                    &tmp_file,
+                    metadata.gid(),
+                    permissions.mode(),
+                    &source_acl,
+                )
             })
     };
     #[cfg(not(unix))]
@@ -33058,6 +33707,8 @@ fn atomic_write_format_hooked(
     // (batch 330).
     #[cfg(unix)]
     let mut standing: Option<StandingTarget> = None;
+    #[cfg(unix)]
+    let mut standing_acl: StandingAcl = None;
     // Batch 330 round 2 (Dot PR #348
     // P2): a bound private write
     // refuses when the standing state
@@ -33095,6 +33746,11 @@ fn atomic_write_format_hooked(
                 }) {
                     return Err(changed());
                 }
+                // Batch 364: capture the
+                // standing ACL with the
+                // identity it belongs to;
+                // rechecked before publish.
+                standing_acl = capture_standing_acl(target)?;
             }
             #[cfg(not(unix))]
             {
@@ -33219,6 +33875,10 @@ fn atomic_write_format_hooked(
         let expected_backup = standing;
         #[cfg(not(unix))]
         let expected_backup = None;
+        #[cfg(unix)]
+        let expected_backup_acl = Some(&standing_acl);
+        #[cfg(not(unix))]
+        let expected_backup_acl = None;
         let backed_up = write_backup_copy(
             target,
             &bak,
@@ -33230,6 +33890,7 @@ fn atomic_write_format_hooked(
                 ))
             }),
             expected_backup,
+            expected_backup_acl,
         );
         if let Err(e) = backed_up {
             #[cfg(unix)]
@@ -33303,6 +33964,33 @@ fn atomic_write_format_hooked(
         // A private recovery copy is
         // 0600 whoever its group is, so
         // it keeps the create group.
+        // Batch 364: an ACL change
+        // under the save refuses like a
+        // mode change — publishing the
+        // captured ACL would undo a
+        // concurrent tightening, and
+        // publishing none would revoke
+        // a concurrent grant. A private
+        // recovery copy is exempt: it
+        // publishes private with no ACL
+        // whatever stands.
+        if !private && standing.is_some() {
+            match capture_standing_acl(target) {
+                Ok(now) if now == standing_acl => {}
+                Ok(_) => {
+                    if tmp_still_ours(&tmp, &tmp_file) {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    return Err(changed());
+                }
+                Err(e) => {
+                    if tmp_still_ours(&tmp, &tmp_file) {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    return Err(e);
+                }
+            }
+        }
         let publish = if private {
             Some((None, 0o600))
         } else {
@@ -33311,10 +33999,15 @@ fn atomic_write_format_hooked(
         if let Some((gid, mode)) = publish {
             use std::os::unix::fs::PermissionsExt;
             let applied = match gid {
-                Some(gid) => apply_standing_group_and_mode(target, &tmp_file, gid, mode),
-                None => tmp_file
-                    .set_permissions(std::fs::Permissions::from_mode(mode))
-                    .map_err(|e| e.to_string()),
+                Some(gid) => apply_standing_access(target, &tmp_file, gid, mode, &standing_acl),
+                // Private recovery: strip
+                // any inherited default ACL
+                // before the 0600 publish.
+                None => apply_standing_acl(&tmp_file, &None).and_then(|()| {
+                    tmp_file
+                        .set_permissions(std::fs::Permissions::from_mode(mode))
+                        .map_err(|e| e.to_string())
+                }),
             };
             if let Err(e) = applied {
                 if tmp_still_ours(&tmp, &tmp_file) {
@@ -35784,6 +36477,107 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn atomic_write_keeps_standing_acl() {
+        // Batch 364: mode and group
+        // stand across the rename
+        // (batches 326/358), but the
+        // fresh tmp inode dropped every
+        // named ACL entry — a document
+        // shared with a colleague by
+        // ACL silently unshared on
+        // save, backup included. And a
+        // tmp created under a default
+        // ACL inherited named entries
+        // the standing file never had,
+        // made effective by the
+        // standing mode at publish.
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = super::test_support::temp_dir("atomic-acl");
+        let target = dir.join("shared.docx");
+        std::fs::write(&target, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let acl = super::test_support::set_named_user_acl(&target);
+        atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap();
+        assert_eq!(
+            super::test_support::acl_of(&target),
+            Some(acl.clone()),
+            "named ACL entries stand across the save"
+        );
+        assert_eq!(mode_of(&target), 0o640, "mode stands with the ACL");
+        assert_eq!(
+            super::test_support::acl_of(&dir.join("shared.docx.bak")),
+            Some(acl),
+            "backup keeps the source ACL"
+        );
+
+        // Standing file with no ACL in
+        // a folder that gains a default
+        // ACL: the tmp inherits named
+        // entries at creation, and the
+        // publish must not make them
+        // effective on the document.
+        let plain = dir.join("plain.docx");
+        std::fs::write(&plain, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(super::test_support::acl_of(&plain), None);
+        super::test_support::set_default_acl(&dir);
+        let probe = dir.join("probe.docx");
+        std::fs::write(&probe, b"PK\x03\x04probe").unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(
+            super::test_support::acl_of(&probe).is_some(),
+            "control: a fresh file here really inherits the default ACL"
+        );
+        atomic_write_docx(&plain, b"PK\x03\x04new", false).unwrap();
+        assert_eq!(
+            super::test_support::acl_of(&plain),
+            None,
+            "inherited default ACL removed, standing access exact"
+        );
+        assert_eq!(mode_of(&plain), 0o640, "plain mode stands");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expected_landed_acl_mode_equivalent_default_is_absent() {
+        // Dot PR #383 R2 P2: legal
+        // 3-entry owner/group/other
+        // default ACL is mode-equivalent;
+        // kernel omits access xattr, so
+        // expected landed ACL is absent.
+        // Mask/named entries keep bytes.
+        let entry = |tag: u16, perm: u16, id: u32| {
+            let mut e = Vec::new();
+            e.extend(tag.to_le_bytes());
+            e.extend(perm.to_le_bytes());
+            e.extend(id.to_le_bytes());
+            e
+        };
+        let mut base = 2u32.to_le_bytes().to_vec();
+        base.extend(entry(1, 7, u32::MAX));
+        base.extend(entry(4, 5, u32::MAX));
+        base.extend(entry(32, 0, u32::MAX));
+        assert_eq!(
+            super::expected_landed_acl(Some(base.clone()), 0o640),
+            Some(None)
+        );
+        let mut masked = base.clone();
+        masked.extend(entry(16, 4, u32::MAX));
+        assert!(matches!(
+            super::expected_landed_acl(Some(masked), 0o640),
+            Some(Some(_))
+        ));
+        let mut named = base;
+        named.extend(entry(2, 4, 1000));
+        assert!(matches!(
+            super::expected_landed_acl(Some(named), 0o640),
+            Some(Some(_))
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn standing_target_revalidation_refuses_concurrent_change() {
@@ -36085,6 +36879,7 @@ mod tests {
             &bak,
             [taken.clone(), free.clone()],
             None,
+            None,
             move |path, file| {
                 hook_calls_in_hook.set(hook_calls_in_hook.get() + 1);
                 assert_eq!(path, free_in_hook, "next candidate is used");
@@ -36122,6 +36917,7 @@ mod tests {
             &bak,
             [dir.join(".wc-tmp-stale")],
             Some(captured),
+            None,
             |_, _| panic!("stale backup must refuse before the tmp is created"),
             |_, _| panic!("stale backup must refuse before publish"),
         )
@@ -36153,6 +36949,7 @@ mod tests {
             &bak,
             [dir.join(".wc-tmp-during")],
             Some(captured),
+            None,
             move |_, _| {
                 std::fs::set_permissions(&target_in_hook, std::fs::Permissions::from_mode(0o600))
                     .unwrap();
