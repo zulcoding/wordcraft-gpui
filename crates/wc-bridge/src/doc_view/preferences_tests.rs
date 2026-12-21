@@ -554,11 +554,11 @@ fn fresh_config_creation_installs_private_modes() {
                 // same-group equality
                 // cannot read as a
                 // differing-group proof.
-                assert!(
-                    out.contains("WC_PREFS_GID_BRANCH alternate-group")
-                        || out.contains("WC_PREFS_GID_BRANCH same-group"),
-                    "mode child {TEST} did not name its gid branch; stdout:\n{out}"
-                );
+                // Batch 361: surface the
+                // selected branch in the
+                // hosted log, not just
+                // assert it existed.
+                super::test_support::record_gid_branch("WC_PREFS_GID_BRANCH", &out);
                 break;
             }
             None if std::time::Instant::now() >= deadline => {

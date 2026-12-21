@@ -449,6 +449,55 @@ pub(super) fn make_file_unreadable(file: &Path) -> bool {
 /// themselves are pinned deterministically
 /// in preferences_tests
 /// (`standing_group_applied_before_mode_and_failure_refuses`).
+/// Batch 361 (Dot PR #379 P3): naming
+/// the branch inside the child is not
+/// enough — the parent consumed the
+/// child's stdout and returned, so the
+/// hosted log showed only the wrapper
+/// `ok`, never which branch the runner
+/// actually took. Surface the selected
+/// branch: echo it, and when
+/// `WC_GID_BRANCH_LOG` names a file
+/// (CI sets it), append the branch line
+/// there so a logged CI step can print
+/// it. Append-mode small writes from
+/// parallel tests do not interleave in
+/// practice. Returns the branch taken.
+#[cfg(unix)]
+pub(super) fn record_gid_branch(marker: &str, child_stdout: &str) -> &'static str {
+    let log = std::env::var_os("WC_GID_BRANCH_LOG").map(std::path::PathBuf::from);
+    record_gid_branch_to(marker, child_stdout, log.as_deref())
+}
+
+#[cfg(unix)]
+fn record_gid_branch_to(
+    marker: &str,
+    child_stdout: &str,
+    log: Option<&std::path::Path>,
+) -> &'static str {
+    let branch = if child_stdout.contains(&format!("{marker} alternate-group")) {
+        "alternate-group"
+    } else {
+        assert!(
+            child_stdout.contains(&format!("{marker} same-group")),
+            "gid child did not name its gid branch; stdout:\n{child_stdout}"
+        );
+        "same-group"
+    };
+    eprintln!("{marker} {branch}");
+    if let Some(path) = log {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{marker} {branch}");
+        }
+    }
+    branch
+}
+
 #[cfg(unix)]
 pub(super) fn gid_branch_named_in_child(test: &str, marker: &str) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -487,11 +536,7 @@ pub(super) fn gid_branch_named_in_child(test: &str, marker: &str) {
                     "gid child {test} did not report exactly \
                      one passed test; stdout:\n{out}"
                 );
-                assert!(
-                    out.contains(&format!("{marker} alternate-group"))
-                        || out.contains(&format!("{marker} same-group")),
-                    "gid child {test} did not name its gid branch; stdout:\n{out}"
-                );
+                record_gid_branch(marker, &out);
                 return;
             }
             None if std::time::Instant::now() >= deadline => {
@@ -507,6 +552,44 @@ pub(super) fn gid_branch_named_in_child(test: &str, marker: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn record_gid_branch_surfaces_selected_branch() {
+        // Batch 361: the selected branch
+        // must reach the log file CI
+        // prints, for both branches, and
+        // a missing marker must refuse.
+        // No env mutation: parallel
+        // recorders read WC_GID_BRANCH_LOG
+        // concurrently, and removing it
+        // mid-run silently dropped a
+        // sibling branch line in CI.
+        let dir = temp_dir("batch361-gid-branch-log");
+        let log = dir.as_ref().join("branches.log");
+        assert_eq!(
+            record_gid_branch_to(
+                "WC_TEST_GID_BRANCH",
+                "x WC_TEST_GID_BRANCH same-group y",
+                Some(&log)
+            ),
+            "same-group"
+        );
+        assert_eq!(
+            record_gid_branch_to(
+                "WC_TEST_GID_BRANCH",
+                "x WC_TEST_GID_BRANCH alternate-group y",
+                Some(&log)
+            ),
+            "alternate-group"
+        );
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("WC_TEST_GID_BRANCH same-group"), "{logged}");
+        assert!(
+            logged.contains("WC_TEST_GID_BRANCH alternate-group"),
+            "{logged}"
+        );
+    }
 
     #[test]
     fn temp_dir_unique_private_and_cleaned_up_on_drop() {
