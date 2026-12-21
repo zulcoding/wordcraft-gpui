@@ -69617,6 +69617,151 @@ mod tests {
         });
     }
 
+    /// Batch 388: close the Dot PR #406 P3. Batch
+    /// 387 tagged document cut as well as copy, but
+    /// its fixture drove only Ctrl+C, so a cut that
+    /// stopped tagging while still deleting the
+    /// selection would have passed. Ctrl+X must
+    /// remove the source and still paste the rich
+    /// fragment back: bold text stays bold and a
+    /// sole picture (empty plain text) returns as a
+    /// picture. Undo then walks paste and cut back
+    /// as separate steps.
+    #[gpui::test]
+    fn cut_own_selection_pastes_rich_and_undoes_in_steps(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let image = fixture_image().expect("fixture bmp");
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Bold plain tail"),
+                "batch388".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(0, 4);
+            doc.toggle_bold().unwrap();
+            doc.set_paragraph_selection_bytes(0, 4);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Cut the bold word: the source is gone and
+        // the clipboard entry is tagged like a copy.
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), " plain tail");
+        });
+        let cut = cx.read_from_clipboard().expect("clipboard filled");
+        assert_eq!(cut.text().as_deref(), Some("Bold"));
+        assert!(
+            matches!(
+                cut.entries(),
+                [ClipboardEntry::String(string)] if string.metadata.is_some()
+            ),
+            "own cut is tagged: {:?}",
+            cut.entries()
+        );
+
+        // Paste it at the end: the rich fragment
+        // lands, still bold, not plain text.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), " plain tailBold");
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(end - 4, end);
+            assert!(doc.format_state().bold, "cut paste keeps bold");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Cut a sole picture: empty plain text, but
+        // the tag makes the cut pasteable as the
+        // picture itself.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_image(&image).unwrap();
+            let at = doc
+                .body_text_with_picture_markers()
+                .find('\u{fffc}')
+                .expect("picture placed");
+            doc.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert_eq!(doc.body_picture_alts(), Vec::<String>::new());
+            assert!(
+                !doc.body_text_with_picture_markers().contains('\u{fffc}'),
+                "cut removes the picture"
+            );
+        });
+        let picture_cut = cx.read_from_clipboard().expect("picture cut filled");
+        assert_eq!(picture_cut.text(), None);
+        assert!(
+            matches!(
+                picture_cut.entries(),
+                [ClipboardEntry::String(string)] if string.metadata.is_some()
+            ),
+            "picture cut is tagged: {:?}",
+            picture_cut.entries()
+        );
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp"],
+                "cut paste restores the picture"
+            );
+        });
+
+        // Undo walks the two edits back separately:
+        // first the paste, then the cut itself.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                Vec::<String>::new(),
+                "first undo removes only the pasted picture"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp"],
+                "second undo restores the cut picture"
+            );
+        });
+    }
+
     /// Batch 312: a launch document that fails
     /// to open fell back to the sample with the
     /// reason only on stderr — a windowed
