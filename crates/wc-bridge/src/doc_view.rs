@@ -10506,6 +10506,49 @@ impl DocumentView {
         self.delete_key("text.delete")
     }
 
+    /// Delete the word before the caret
+    /// (batch 418, Word's Ctrl+Backspace /
+    /// Alt+Backspace): the engine declares
+    /// `text.deleteWordBack` on both chords,
+    /// but the shell never wired them in the
+    /// document — only panel fields deleted
+    /// by word. A selection goes whole, as
+    /// with plain Backspace; at a paragraph
+    /// start the engine falls back to plain
+    /// Backspace, so the join still happens.
+    /// Landed oracle as in `backspace`: a
+    /// boundary no-op bumps no revision and
+    /// keeps the reading position.
+    pub fn delete_word_back(&mut self) -> Result<bool, String> {
+        self.delete_key("text.deleteWordBack")
+    }
+
+    /// Delete the word after the caret
+    /// (batch 418, Word's Ctrl+Delete /
+    /// Alt+Delete): `text.deleteWordForward`,
+    /// the forward twin of
+    /// [`Self::delete_word_back`] — a
+    /// selection goes whole, and at a
+    /// paragraph end the engine falls back
+    /// to plain Delete, join included.
+    pub fn delete_word_forward(&mut self) -> Result<bool, String> {
+        self.delete_key("text.deleteWordForward")
+    }
+
+    /// Delete to the start of the current
+    /// sentence (batch 418, Word's
+    /// Ctrl+Shift+Backspace):
+    /// `text.deleteSentenceBack`. A
+    /// selection goes whole; at a paragraph
+    /// start the engine answers Ok without
+    /// deleting — it never removes a
+    /// paragraph boundary — so the landed
+    /// oracle keeps the reading position
+    /// and no revision bumps.
+    pub fn delete_sentence_back(&mut self) -> Result<bool, String> {
+        self.delete_key("text.deleteSentenceBack")
+    }
+
     fn delete_key(&mut self, id: &str) -> Result<bool, String> {
         let undo_mark_before = self.session.undo_mark();
         let sel_before = self.session.sel.clone();

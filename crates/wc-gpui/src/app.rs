@@ -4974,8 +4974,17 @@ impl TextField {
 /// whether the field text changed.
 fn field_word_key(field: &mut TextField, key: &str, extend: bool) -> bool {
     match key {
-        "backspace" => field.backspace_word(),
-        "delete" => field.delete_word(),
+        // Ctrl+Shift+Backspace is the
+        // document's delete-sentence chord
+        // since batch 418, and
+        // Ctrl+Shift+Delete is unbound:
+        // neither is a field word delete, so
+        // both act nowhere in a field (the
+        // batch-141 exact-modifier rule for
+        // Shift+Backspace/Delete, one
+        // modifier up).
+        "backspace" if !extend => field.backspace_word(),
+        "delete" if !extend => field.delete_word(),
         "left" => {
             field.move_word_left(extend);
             false
@@ -19768,6 +19777,13 @@ impl Shell {
                 // chords below.
                 "d" | "t" | "p" | "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
+                // Alt+Backspace / Alt+Delete
+                // delete by word since batch
+                // 418: edits, so they wait for
+                // Esc like the chords above
+                // instead of routing into the
+                // open panel's field handler.
+                "backspace" | "delete" => !extend && ks.modifiers.alt,
                 _ => false,
             };
         if noncmd_panel_chord {
@@ -19819,11 +19835,14 @@ impl Shell {
                 !ks.modifiers.alt
                     // Ctrl+Shift+A/X are document
                     // format chords since batch 402
-                    // (all caps / strikethrough),
+                    // (all caps / strikethrough) and
+                    // Ctrl+Shift+Backspace deletes a
+                    // sentence since batch 418
+                    // (Ctrl+Shift+Delete unbound),
                     // not field chords: they fall
                     // to the guard below and wait
                     // for Esc like Ctrl+B.
-                    && !(extend && matches!(ks.key.as_str(), "a" | "x"))
+                    && !(extend && matches!(ks.key.as_str(), "a" | "x" | "backspace" | "delete"))
                     && matches!(
                         ks.key.as_str(),
                         "a" | "c"
@@ -19889,11 +19908,17 @@ impl Shell {
                     // Ctrl+Shift+A/X/K are document
                     // format chords since batch 402
                     // (all caps / strikethrough /
-                    // small caps), not field or
+                    // small caps) and Ctrl+Shift+
+                    // Backspace deletes a sentence
+                    // since batch 418, not field or
                     // panel chords: they fall to
                     // the guard below and wait for
                     // Esc like Ctrl+B.
-                    && !(extend && matches!(ks.key.as_str(), "a" | "x" | "k"))
+                    && !(extend
+                        && matches!(
+                            ks.key.as_str(),
+                            "a" | "x" | "k" | "backspace" | "delete"
+                        ))
                     && matches!(
                         ks.key.as_str(),
                         "a" | "c"
@@ -19965,10 +19990,11 @@ impl Shell {
         // meet the exact-modifier guard below.
         let field_panel_key = if cmd_mod {
             !ks.modifiers.alt
-                // Batch 402: Ctrl+Shift+A/X wait
-                // for Esc, as in the comments
-                // routing above.
-                && !(extend && matches!(ks.key.as_str(), "a" | "x"))
+                // Batch 402/418: Ctrl+Shift+A/X
+                // and Ctrl+Shift+Backspace/Delete
+                // wait for Esc, as in the
+                // comments routing above.
+                && !(extend && matches!(ks.key.as_str(), "a" | "x" | "backspace" | "delete"))
                 && matches!(
                     ks.key.as_str(),
                     "a" | "c"
@@ -20395,6 +20421,46 @@ impl Shell {
                 // position stands.
                 "8" if !ks.modifiers.alt && !ev.is_held => {
                     self.toggle_formatting_marks_click();
+                    cx.notify();
+                    return;
+                }
+                // Word/sentence delete (batch
+                // 418): Ctrl+Backspace deletes
+                // the word before the caret,
+                // Ctrl+Shift+Backspace to the
+                // sentence start, Ctrl+Delete
+                // the word after — the engine
+                // declares all three, but the
+                // shell never wired them in the
+                // document, so they did nothing
+                // (panel fields alone deleted by
+                // word). Repeat-by-design like
+                // plain Backspace; the panel
+                // guard above makes them wait
+                // for Esc behind an open panel,
+                // and a boundary no-op keeps the
+                // reading position (batch 229).
+                // Ctrl+Shift+Delete is unbound.
+                "backspace" if !ks.modifiers.alt => {
+                    let edited = if extend {
+                        self.doc.borrow_mut().delete_sentence_back()
+                    } else {
+                        self.doc.borrow_mut().delete_word_back()
+                    }
+                    .unwrap_or(false);
+                    if edited {
+                        self.scroll_to_caret();
+                    }
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
+                "delete" if !extend && !ks.modifiers.alt => {
+                    let edited = self.doc.borrow_mut().delete_word_forward().unwrap_or(false);
+                    if edited {
+                        self.scroll_to_caret();
+                    }
+                    self.caret_on.set(true);
                     cx.notify();
                     return;
                 }
@@ -21086,6 +21152,32 @@ impl Shell {
             }
             "delete" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let edited = self.doc.borrow_mut().delete_forward().unwrap_or(false);
+                if edited {
+                    self.scroll_to_caret();
+                }
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            // Alt+Backspace / Alt+Delete
+            // (batch 418): the engine's alias
+            // chords for the Ctrl word deletes
+            // above. Behind an open panel the
+            // non-command guard makes them
+            // wait for Esc; a panel holding
+            // focus swallows them in its own
+            // handler, as before.
+            "backspace" if !extend && !cmd_mod && ks.modifiers.alt => {
+                let edited = self.doc.borrow_mut().delete_word_back().unwrap_or(false);
+                if edited {
+                    self.scroll_to_caret();
+                }
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "delete" if !extend && !cmd_mod && ks.modifiers.alt => {
+                let edited = self.doc.borrow_mut().delete_word_forward().unwrap_or(false);
                 if edited {
                     self.scroll_to_caret();
                 }
@@ -58310,16 +58402,18 @@ mod tests {
         // --- Document editing named keys. ---
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         let before = doc_state(cx);
+        // Ctrl/Alt+Backspace and Ctrl/Alt+Delete
+        // left this list in batch 418: they
+        // delete by word in the document now
+        // (Cmd is Mod, so cmd-backspace too).
         for key in [
-            "ctrl-backspace",
-            "alt-backspace",
             "shift-backspace",
-            "ctrl-delete",
-            "alt-delete",
+            "ctrl-shift-delete",
+            "ctrl-alt-backspace",
+            "ctrl-alt-delete",
             "alt-enter",
             "ctrl-tab",
             "alt-tab",
-            "cmd-backspace",
             "cmd-tab",
         ] {
             cx.simulate_keystrokes(key);
@@ -71981,6 +72075,283 @@ mod tests {
             "Spike inserts into the next document"
         );
         assert!(!spiked(cx), "and empties there");
+    }
+
+    /// Batch 418: word/sentence delete chords
+    /// — Ctrl+Backspace / Alt+Backspace delete
+    /// the word before the caret, Ctrl+Delete /
+    /// Alt+Delete the word after,
+    /// Ctrl+Shift+Backspace to the sentence
+    /// start (the engine declares all five;
+    /// the shell never wired them in the
+    /// document, so they did nothing there —
+    /// panel fields alone deleted by word).
+    /// Repeat-by-design like plain Backspace;
+    /// a selection goes whole; boundary
+    /// no-ops bump no revision; inexact
+    /// variants act on nothing; behind an
+    /// open panel all wait for Esc, and in a
+    /// focused panel field Ctrl+Shift+
+    /// Backspace is not a word delete.
+    #[gpui::test]
+    fn word_sentence_delete_chords(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        let reset = |cx: &mut gpui::VisualTestContext, text: &str, sel: (usize, usize)| {
+            view.update(cx, |shell, cx| {
+                shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                    Document::from_text(text),
+                    "batch418".into(),
+                )));
+                shell
+                    .doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(sel.0, sel.1);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+        let sel = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.doc.borrow().paragraph_selection_bytes()
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Word back: each press takes one word,
+        // held repeat included, caret exact.
+        reset(cx, "alpha beta gamma", (16, 16));
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha beta ", "Ctrl+Backspace takes gamma");
+        assert_eq!(sel(cx), (11, 11), "caret at the deletion");
+        held(cx, "ctrl-backspace");
+        assert_eq!(body(cx), "alpha ", "held Ctrl+Backspace takes beta");
+        cx.simulate_keystrokes("alt-backspace");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "", "Alt+Backspace takes the last word");
+        assert_eq!(sel(cx), (0, 0), "caret home");
+        // Boundary no-op: revision stands.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "", "Ctrl+Backspace at the start deletes nothing");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "boundary no-op bumps no revision"
+            );
+        });
+        // Undo steps back one delete at a time.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha ", "one undo restores one word delete");
+
+        // Word forward + selection goes whole.
+        reset(cx, "alpha beta gamma", (6, 11));
+        cx.simulate_keystrokes("ctrl-delete");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "alpha gamma",
+            "Ctrl+Delete takes the selection whole"
+        );
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 6);
+        });
+        cx.simulate_keystrokes("ctrl-delete");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha ", "Ctrl+Delete takes gamma forward");
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("alt-delete");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha ", "Alt+Delete at the end deletes nothing");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "forward boundary no-op bumps no revision"
+            );
+        });
+
+        // Sentence back: to the sentence start,
+        // never across the paragraph boundary.
+        reset(cx, "Alpha one. Beta two.", (20, 20));
+        cx.simulate_keystrokes("ctrl-shift-backspace");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "Alpha one. ",
+            "Ctrl+Shift+Backspace takes the sentence"
+        );
+        assert_eq!(sel(cx), (11, 11), "caret at the sentence start");
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "Alpha one. Beta two.",
+            "one undo restores the sentence"
+        );
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+        });
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("ctrl-shift-backspace");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "Alpha one. Beta two.",
+            "sentence delete at the start is a no-op"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "sentence boundary no-op bumps no revision"
+            );
+        });
+
+        // Inexact variants act on nothing.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(20, 20);
+        });
+        for chord in [
+            "ctrl-alt-backspace",
+            "ctrl-alt-delete",
+            "ctrl-shift-delete",
+            "shift-backspace",
+        ] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(body(cx), "Alpha one. Beta two.", "{chord} deletes nothing");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{chord} acts on nothing");
+            });
+        }
+
+        // Behind an open panel with the
+        // document focused, all five wait for
+        // Esc, document exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        // Ctrl+Backspace/Delete are field
+        // chords: routed to the draft field
+        // like Ctrl+X, document exact. The
+        // Alt aliases and the sentence chord
+        // are not field chords, so they wait
+        // for Esc.
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 10;
+            panel.field.anchor = None;
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "Alpha one. Beta two.",
+            "routed Ctrl+Backspace edits no document"
+        );
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("comments open");
+            assert_eq!(
+                panel.field.text, "alpha ",
+                "routed Ctrl+Backspace deletes a draft word"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-delete");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "Alpha one. Beta two.",
+            "routed Ctrl+Delete edits no document"
+        );
+        for chord in ["alt-backspace", "alt-delete", "ctrl-shift-backspace"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                body(cx),
+                "Alpha one. Beta two.",
+                "{chord} deletes nothing behind a panel"
+            );
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+
+        // In the focused panel field,
+        // Ctrl+Shift+Backspace is not a word
+        // delete; Ctrl+Backspace still is, and
+        // the document behind stands exact.
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+        cx.update(|window, cx| window.focus(&comments_focus, cx));
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 10;
+            panel.field.anchor = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("comments open");
+            assert_eq!(
+                panel.field.text, "alpha beta",
+                "field sentence chord deletes nothing"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("comments open");
+            assert_eq!(
+                panel.field.text, "alpha ",
+                "field Ctrl+Backspace still deletes a word"
+            );
+            assert_eq!(
+                shell.doc.borrow().body_text(),
+                "Alpha one. Beta two.",
+                "document behind the field stands exact"
+            );
+        });
     }
 
     /// Batch 417: find-step chords — Ctrl+G /
