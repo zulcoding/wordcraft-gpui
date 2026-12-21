@@ -5008,6 +5008,37 @@ fn discard_allowed(doc: &DocumentView, confirm: &DiscardConfirm, action: Discard
     true
 }
 
+/// What an Open picker may replace (batch 377): the exact
+/// document and content revision standing when the picker
+/// opened. The discard confirmation is checked before the
+/// picker, but the picked path lands asynchronously — every
+/// other picker in the shell pins its landing (picture,
+/// recipients, template, compare, print, merge finish), and
+/// Open is the destructive one: edits made while the picker
+/// stood (or a document swapped in meanwhile) were silently
+/// discarded by the landed path, under consent given for
+/// their predecessor — or, for a document clean when the
+/// picker opened, under no consent at all. A caret move
+/// alone changes no content and does not stale the pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenPickerPin {
+    doc_id: u64,
+    content_revision: u64,
+}
+
+impl OpenPickerPin {
+    fn capture(doc: &DocumentView) -> Self {
+        Self {
+            doc_id: doc.id(),
+            content_revision: doc.content_revision(),
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.doc_id == doc.id() && self.content_revision == doc.content_revision()
+    }
+}
+
 /// Close guard reads the ACTIVE document slot, which is updated
 /// on every Open/Recover — never a document captured when the
 /// callback was installed.
@@ -20495,6 +20526,10 @@ impl Shell {
             }
         }
         *self.confirm_discard.borrow_mut() = None;
+        // Batch 377: pin what this picker may replace. The
+        // discard consent above covered the document as it
+        // stands now; the picked path lands later.
+        let pin = OpenPickerPin::capture(&self.doc.borrow());
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -20509,7 +20544,7 @@ impl Shell {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.open_document_path(&path, cx);
+                    shell.open_document_path(&path, &pin, cx);
                     cx.notify();
                 });
             }
@@ -20520,8 +20555,16 @@ impl Shell {
     /// Batch 311: the Open dialog's landed-path act,
     /// extracted so the status composition is drivable
     /// without the native picker (Dot #328 P3: the Open
-    /// branch's combine was unpinned).
-    fn open_document_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+    /// branch's combine was unpinned). Batch 377: the
+    /// landing is pinned — a document edited or replaced
+    /// while the picker stood is never discarded by it.
+    fn open_document_path(&mut self, path: &Path, pin: &OpenPickerPin, cx: &mut Context<Self>) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Nothing opened: the document changed while the picker was \
+                           open — your edits stand; try again"
+                .into();
+            return;
+        }
         match DocumentView::open_path(path) {
             Ok(mut doc) => {
                 let opened = if doc.format() == Some(DocFormat::Markdown) {
@@ -68134,7 +68177,8 @@ mod tests {
             cx.run_until_parked();
             view.update(cx, |shell, cx| {
                 shell.status = "before open".into();
-                shell.open_document_path(&b_path, cx);
+                let pin = OpenPickerPin::capture(&shell.doc.borrow());
+                shell.open_document_path(&b_path, &pin, cx);
                 cx.notify();
             });
             cx.run_until_parked();
@@ -68159,6 +68203,81 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// Batch 377: the Open picker was the one unpinned
+    /// landing — discard consent was checked when the
+    /// picker opened, then the picked path replaced the
+    /// document unconditionally, so edits made while the
+    /// picker stood were discarded under consent given
+    /// for their predecessor (or, clean at open, under
+    /// none). The landed act now refuses on a stale pin:
+    /// edits stand dirty, status names the change, and a
+    /// fresh pin over the edited document opens.
+    #[gpui::test]
+    fn open_landing_refuses_edits_made_while_picker_stood(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch377-open-picker-pin");
+        let b_path = dir.join("b.docx");
+        let mut opened = DocumentView::sample();
+        opened.nav("caret.docStart", false).unwrap();
+        opened.insert_text("PickedMarker ").unwrap();
+        opened.save_to(&b_path).unwrap();
+        drop(opened);
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Pin as open_dialog captures it, then the user
+        // edits while the picker stands.
+        let pin = view.update(cx, |shell, cx| {
+            let pin = OpenPickerPin::capture(&shell.doc.borrow());
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell
+                .doc
+                .borrow_mut()
+                .insert_text("WhilePickerStood ")
+                .unwrap();
+            cx.notify();
+            pin
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.open_document_path(&b_path, &pin, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Nothing opened"),
+                "status: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.body_text().contains("WhilePickerStood"),
+                "edits made while the picker stood survive the landing"
+            );
+            assert!(
+                !doc.body_text().contains("PickedMarker"),
+                "picked document not swapped in under stale consent"
+            );
+            assert!(doc.dirty(), "edits still dirty, not silently discarded");
+        });
+
+        // A fresh pin over the edited document — the user
+        // asking again, knowing the edits — opens.
+        view.update(cx, |shell, cx| {
+            let pin = OpenPickerPin::capture(&shell.doc.borrow());
+            shell.open_document_path(&b_path, &pin, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Opened b.docx");
+            assert!(
+                shell.doc.borrow().body_text().contains("PickedMarker"),
+                "fresh pin opens the picked document"
+            );
+        });
     }
 
     /// Batch 312: a launch document that fails
