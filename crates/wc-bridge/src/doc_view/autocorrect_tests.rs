@@ -912,6 +912,48 @@ fn toggle_unicode_converts_code_and_character_and_refusal_keeps_state() {
 }
 
 #[test]
+fn toggle_unicode_adjacent_hex_needs_exact_selection() {
+    // Batch 426, Dot PR #444 P3: Alt+X is
+    // not reversible at a bare caret when
+    // the character follows a hex letter.
+    // That is Word's own documented trap,
+    // not an engine defect: Microsoft's
+    // Unicode-code instructions say that
+    // when placing a character immediately
+    // after another character, select just
+    // the code before pressing Alt+X,
+    // because the backward scan can take
+    // the adjacent hex letter as part of
+    // the code. Pin both halves so a
+    // future engine or bridge change to
+    // either is a deliberate decision.
+    let mut v = view("café");
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(v.toggle_unicode().unwrap(), "character becomes code");
+    assert_eq!(v.paragraph_text(), "caf00E9");
+    // Unselected, the longest hex suffix
+    // wins: `F00E9`, consuming the `f`.
+    assert!(v.toggle_unicode().unwrap(), "longest suffix converts");
+    assert_eq!(v.paragraph_text(), "ca\u{f00e9}");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "caf00E9", "one undo restores the code");
+    // Microsoft's remedy: selecting
+    // exactly the code restores the
+    // character, `f` standing.
+    v.set_paragraph_selection_bytes(3, 7);
+    assert!(v.toggle_unicode().unwrap(), "selected code converts");
+    assert_eq!(v.paragraph_text(), "café");
+    // And the round trip from the start,
+    // selection first both ways, is exact.
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(v.toggle_unicode().unwrap());
+    assert_eq!(v.paragraph_text(), "caf00E9");
+    v.set_paragraph_selection_bytes(3, 7);
+    assert!(v.toggle_unicode().unwrap());
+    assert_eq!(v.paragraph_text(), "café");
+}
+
+#[test]
 fn refused_tab_backtab_cut_keep_autocap_continuation_and_redo() {
     // Batch 423: Tab / Shift+Tab / Cut were
     // the last keyboard edits dispatching
