@@ -1295,3 +1295,146 @@ fn finish_group_branch_is_named_in_child() {
         "WC_MERGE_GID_BRANCH",
     );
 }
+
+/// Batch 374: mail-merge finish approves
+/// the explicit target as it stands when
+/// the act starts; a version landing
+/// while the engine generates the merged
+/// document refuses at publication
+/// instead of being overwritten sight
+/// unseen. Unix-only: the snapshot
+/// binding is Unix-only (Dot PR #391 P3).
+#[cfg(unix)]
+#[test]
+fn finish_refuses_change_landing_during_generation() {
+    let dir = temp_dir("finish-window");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+    let target = dir.join("merged.docx");
+    std::fs::write(&target, b"PK\x03\x04standing").unwrap();
+    let landed = target.clone();
+    v.save_serialize_hook = Some(Box::new(move || {
+        std::fs::write(&landed, b"PK\x03\x04landed-during-generation").unwrap();
+    }));
+    let err = v.finish_mail_merge(&target, false).unwrap_err();
+    assert!(err.contains("changed while saving"), "{err}");
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"PK\x03\x04landed-during-generation",
+        "landed bytes stand"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".wordcraft-merge-"))
+        .collect();
+    assert!(leftovers.is_empty(), "staging cleaned up: {leftovers:?}");
+}
+
+/// Batch 374 round 2 (Dot PR #393 P2):
+/// the snapshot binds the referent, so a
+/// picked link retargeted during
+/// generation (current.docx A -> B) must
+/// refuse before publication — A and B
+/// both stand, no success is reported
+/// for output at the unpicked location,
+/// and staging is cleaned up.
+#[cfg(unix)]
+#[test]
+fn finish_refuses_link_retargeted_during_generation() {
+    let dir = temp_dir("finish-retarget");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+    let a = dir.join("a.docx");
+    let b = dir.join("b.docx");
+    std::fs::write(&a, b"PK\x03\x04standing-a").unwrap();
+    std::fs::write(&b, b"PK\x03\x04standing-b").unwrap();
+    let current = dir.join("current.docx");
+    std::os::unix::fs::symlink(&a, &current).unwrap();
+    let link = current.clone();
+    let target_b = b.clone();
+    v.save_serialize_hook = Some(Box::new(move || {
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target_b, &link).unwrap();
+    }));
+    let err = v.finish_mail_merge(&current, false).unwrap_err();
+    assert!(err.contains("changed while saving"), "{err}");
+    assert_eq!(
+        std::fs::read(&a).unwrap(),
+        b"PK\x03\x04standing-a",
+        "A stands"
+    );
+    assert_eq!(
+        std::fs::read(&b).unwrap(),
+        b"PK\x03\x04standing-b",
+        "B stands"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".wordcraft-merge-"))
+        .collect();
+    assert!(leftovers.is_empty(), "staging cleaned up: {leftovers:?}");
+}
+
+/// Batch 374 round 3 (Dot PR #393 R2
+/// P2): the link check must also run
+/// inside the writer, after the tmp is
+/// written and synced — a retarget
+/// landing in that I/O window refuses
+/// before the rename, A and B stand, and
+/// tmp + staging are cleaned up. The
+/// before-revalidate seam lands the
+/// retarget at exactly that point.
+#[cfg(unix)]
+#[test]
+fn finish_refuses_link_retargeted_during_writer() {
+    let dir = temp_dir("finish-retarget-writer");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+    let a = dir.join("a.docx");
+    let b = dir.join("b.docx");
+    std::fs::write(&a, b"PK\x03\x04standing-a").unwrap();
+    std::fs::write(&b, b"PK\x03\x04standing-b").unwrap();
+    let current = dir.join("current.docx");
+    std::os::unix::fs::symlink(&a, &current).unwrap();
+    let link = current.clone();
+    let target_b = b.clone();
+    v.finish_revalidate_hook = Some(Box::new(move || {
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target_b, &link).unwrap();
+    }));
+    let err = v.finish_mail_merge(&current, false).unwrap_err();
+    assert!(err.contains("changed while saving"), "{err}");
+    assert_eq!(
+        std::fs::read(&a).unwrap(),
+        b"PK\x03\x04standing-a",
+        "A stands"
+    );
+    assert_eq!(
+        std::fs::read(&b).unwrap(),
+        b"PK\x03\x04standing-b",
+        "B stands"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".wordcraft-merge-") || name.starts_with(".wc-tmp-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "staging and tmp cleaned up: {leftovers:?}"
+    );
+}

@@ -8937,17 +8937,31 @@ pub struct DocumentView {
     default_location_calls: usize,
     /// Test-only serialization seam (batch
     /// 372, Dot PR #390 R2 P3): when armed,
-    /// `save_to` runs it once after the
-    /// standing version is approved and
-    /// before serialization, so a change
+    /// an explicit-target write runs it
+    /// once after the standing version is
+    /// approved and before generation, so a change
     /// landing in that window is proven
     /// against the real save path — a
     /// `save_to` that dropped the approved
     /// expectation would clobber it and
-    /// fail the fixture. One shot. Never
+    /// fail the fixture (batch 374 extends
+    /// it to Save As, Export/Print PDF, and
+    /// mail-merge finish). One shot. Never
     /// compiled into the shipped bridge.
     #[cfg(test)]
     save_serialize_hook: Option<Box<dyn FnOnce()>>,
+    /// Test-only writer seam (batch 374
+    /// round 3, Dot PR #393 R2 P2): when
+    /// armed, mail-merge finish passes it
+    /// as the atomic writer's
+    /// before-revalidate hook, so a link
+    /// retarget landing after the tmp is
+    /// written and synced is proven
+    /// against the real publication path.
+    /// Never compiled into the shipped
+    /// bridge.
+    #[cfg(test)]
+    finish_revalidate_hook: Option<Box<dyn Fn()>>,
     /// Test-only fault injection (batch 95, Dot
     /// PR #112 P3): when armed with a count field
     /// name, the next replace act runs for real in
@@ -9159,6 +9173,8 @@ impl DocumentView {
             default_location_calls: 0,
             #[cfg(test)]
             save_serialize_hook: None,
+            #[cfg(test)]
+            finish_revalidate_hook: None,
             #[cfg(any(test, feature = "test-support"))]
             replace_reply_fault: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -16631,6 +16647,18 @@ impl DocumentView {
         } else {
             path.to_path_buf()
         };
+        // Batch 374: bind the explicit
+        // target before the engine generates
+        // the merged document. A version
+        // landing during generation refuses
+        // at publication instead of becoming
+        // the writer's baseline and being
+        // overwritten sight unseen.
+        let expected = standing_snapshot(&write_target);
+        #[cfg(test)]
+        if let Some(hook) = self.save_serialize_hook.take() {
+            hook();
+        }
         // Batch 359: the engine's safe save
         // preserves a standing target's mode
         // (batch 333) but its fresh tmp inode
@@ -16729,7 +16757,39 @@ impl DocumentView {
                             path.display()
                         )
                     })?;
-                    atomic_write_docx(&write_target, &bytes, false)?;
+                    // Batch 374 round 2 (Dot PR
+                    // #393 P2): the snapshot binds
+                    // the referent, not the link
+                    // the user picked. A link
+                    // retargeted during generation
+                    // (current.docx A -> B) would
+                    // still match A's snapshot and
+                    // overwrite A while the success
+                    // check reads B. Re-resolve the
+                    // picked path before
+                    // publication: it must still
+                    // name the approved referent.
+                    if write_target != path
+                        && std::fs::canonicalize(path).ok().as_deref() != Some(&write_target)
+                    {
+                        return Err(format!(
+                            "{} changed while saving — it was not overwritten; save again",
+                            path.display()
+                        ));
+                    }
+                    #[cfg(test)]
+                    let revalidate_hook = self.finish_revalidate_hook.take();
+                    #[cfg(not(test))]
+                    let revalidate_hook: Option<Box<dyn Fn()>> = None;
+                    atomic_write_format_guarded(
+                        &write_target,
+                        &bytes,
+                        DocFormat::Docx,
+                        false,
+                        expected,
+                        (write_target != path).then_some((path, write_target.as_path())),
+                        revalidate_hook.as_deref(),
+                    )?;
                     Ok(records)
                 });
                 // Remove only the regular file
@@ -30714,14 +30774,22 @@ impl DocumentView {
     /// bound so a swap to a regular file
     /// during serialization refuses too.
     /// Save As to a different target is
-    /// the explicit overwrite choice and
-    /// returns no expectation.
+    /// the explicit overwrite choice for
+    /// the version standing when the act
+    /// starts (batch 374): that snapshot
+    /// binds the writer, so a version
+    /// landing during serialization
+    /// refuses instead of being replaced
+    /// sight unseen. The same binding
+    /// covers an own path with no recorded
+    /// identity (a recovery original that
+    /// stood absent or non-regular).
     fn approved_standing(&self, target: &Path) -> Result<Option<ExpectedStanding>, String> {
         if self.path.as_deref() != Some(target) {
-            return Ok(None);
+            return Ok(standing_snapshot(target));
         }
         let Some(recorded) = self.disk_identity else {
-            return Ok(None);
+            return Ok(standing_snapshot(target));
         };
         match std::fs::metadata(target) {
             Ok(meta) if meta.is_file() => {
@@ -30856,13 +30924,22 @@ impl DocumentView {
         if self.protected_recovery.iter().any(|p| p == target) || is_recovery_file_name(&name) {
             return Err("cannot export onto a recovery copy — choose another name".into());
         }
+        // Batch 374: the explicit target
+        // is approved as it stands before
+        // generation, exactly as Save As.
+        let expected = standing_snapshot(target);
+        #[cfg(test)]
+        if let Some(hook) = self.save_serialize_hook.take() {
+            hook();
+        }
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         let overwriting = target.exists();
-        atomic_write_format(
+        atomic_write_format_expected(
             target,
             &bytes,
             DocFormat::Pdf,
             !self.backed_up.contains(target),
+            expected,
         )?;
         if overwriting {
             self.backed_up.insert(target.to_path_buf());
@@ -31030,6 +31107,14 @@ impl DocumentView {
         if self.protected_recovery.iter().any(|p| p == target) || is_recovery_file_name(&name) {
             return Err("cannot print onto a recovery copy — choose another name".into());
         }
+        // Batch 374: bind the explicit
+        // print target before the engine
+        // plans and renders the job.
+        let expected = standing_snapshot(target);
+        #[cfg(test)]
+        if let Some(hook) = self.save_serialize_hook.take() {
+            hook();
+        }
         let mut params = serde_json::json!({
             "range": settings.range.value(),
             "parity": settings.parity.value(),
@@ -31062,11 +31147,12 @@ impl DocumentView {
         }
         let (bytes, plan) = self.session.print_pdf(&params).map_err(|e| e.to_string())?;
         let overwriting = target.exists();
-        atomic_write_format(
+        atomic_write_format_expected(
             target,
             &bytes,
             DocFormat::Pdf,
             !self.backed_up.contains(target),
+            expected,
         )?;
         if overwriting {
             self.backed_up.insert(target.to_path_buf());
@@ -34436,6 +34522,36 @@ fn write_backup_copy_observed(
 /// publish is the one just verified.
 type StandingTarget = (u64, u64, u64, i64, i64, i64, i64, u32, u32, u32);
 
+/// The standing state an explicit
+/// target write is approved against
+/// (batch 374): the regular file as it
+/// stands, expected absence, or some
+/// other object the writer must refuse
+/// by name. Captured before generation
+/// and handed to the writer, so a
+/// version landing while bytes are
+/// produced refuses instead of becoming
+/// the baseline. Unix-only, like the
+/// standing-target revalidation it
+/// feeds; off Unix there is no snapshot
+/// and the writer behaves as before.
+fn standing_snapshot(target: &Path) -> Option<ExpectedStanding> {
+    #[cfg(unix)]
+    {
+        match std::fs::metadata(target) {
+            Ok(meta) if meta.is_file() => Some(ExpectedStanding::Standing(standing_target(&meta))),
+            Ok(_) => Some(ExpectedStanding::Other),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(ExpectedStanding::Absent),
+            Err(_) => Some(ExpectedStanding::Other),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        None
+    }
+}
+
 /// The standing state a private
 /// recovery write was authorized
 /// against (batch 330 round 2, Dot
@@ -34581,6 +34697,46 @@ fn atomic_write_format_expected(
     )
 }
 
+/// [`atomic_write_format_expected`] with
+/// a picked-link guard (batch 374 round
+/// 3, Dot PR #393 R2 P2): mail-merge
+/// finish resolves a picked symlink to
+/// its referent and binds the referent
+/// snapshot, but the writer then spends
+/// real I/O time writing and syncing the
+/// tmp — a link retargeted in that
+/// window would still overwrite the old
+/// referent while the success check
+/// reads the new one. The guard carries
+/// (picked path, approved referent) into
+/// the writer, which re-resolves the
+/// picked path after the tmp write, as
+/// close to the rename as the refuse /
+/// cleanup path allows.
+fn atomic_write_format_guarded(
+    target: &Path,
+    bytes: &[u8],
+    format: DocFormat,
+    backup: bool,
+    expected: Option<ExpectedStanding>,
+    link_guard: Option<(&Path, &Path)>,
+    before_revalidate: Option<&dyn Fn()>,
+) -> Result<(), String> {
+    atomic_write_format_hooked(
+        target,
+        bytes,
+        format,
+        backup,
+        false,
+        expected,
+        AtomicHooks {
+            before_revalidate,
+            link_guard,
+            ..AtomicHooks::default()
+        },
+    )
+}
+
 /// Write an app-owned recovery copy
 /// atomically and privately (batch
 /// 330): unlike a user-named save or
@@ -34651,6 +34807,12 @@ struct AtomicHooks<'a> {
     before_revalidate: Option<&'a dyn Fn()>,
     after_chmod: Option<&'a dyn Fn()>,
     before_write: BeforeWriteHook<'a>,
+    /// Picked link and its approved
+    /// referent (batch 374 round 3): the
+    /// picked path must still resolve to
+    /// the referent immediately before
+    /// the rename.
+    link_guard: Option<(&'a Path, &'a Path)>,
 }
 
 fn atomic_write_format_hooked(
@@ -34666,6 +34828,7 @@ fn atomic_write_format_hooked(
         before_revalidate,
         after_chmod: _after_chmod,
         before_write,
+        link_guard,
     } = hooks;
     match format {
         DocFormat::Docx => {
@@ -35101,6 +35264,31 @@ fn atomic_write_format_hooked(
                 target.display()
             ));
         }
+    }
+    // Batch 374 round 3 (Dot PR #393 R2
+    // P2): the picked link must still
+    // resolve to the approved referent
+    // after the tmp write and sync, as
+    // close to the rename as the refuse /
+    // cleanup path allows — a retarget
+    // landing in the writer's I/O window
+    // refuses here instead of overwriting
+    // the old referent. The remaining
+    // check-to-rename gap is the pathname
+    // atomicity limit, not claimed away.
+    if let Some((picked, referent)) = link_guard
+        && std::fs::canonicalize(picked).ok().as_deref() != Some(referent)
+    {
+        #[cfg(unix)]
+        if tmp_still_ours(&tmp, &tmp_file) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        #[cfg(not(unix))]
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "{} changed while saving — it was not overwritten; save again",
+            picked.display()
+        ));
     }
     std::fs::rename(&tmp, target).map_err(|e| {
         #[cfg(unix)]
@@ -39403,6 +39591,95 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
             "landed during serialization, longer\n"
+        );
+        assert!(v.dirty());
+    }
+
+    // Unix-only: the explicit-target
+    // snapshot binding is Unix-only, as
+    // the fixtures above (Dot PR #391 P3).
+    #[cfg(unix)]
+    #[test]
+    fn explicit_targets_refuse_change_landing_during_generation() {
+        // Batch 374: Save As to a different
+        // target, Export PDF, and Print PDF
+        // approve the standing version when
+        // the act starts. A version landing
+        // while bytes are generated must
+        // refuse, not become the writer's
+        // baseline and be overwritten sight
+        // unseen — the batch 371 window on
+        // the explicit-target siblings.
+        let dir = super::test_support::temp_dir("explicit-window");
+        let source = dir.join("notes.md");
+        std::fs::write(&source, "opened version\n").unwrap();
+        let mut v = DocumentView::open_path(&source).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("mine ").unwrap();
+
+        // Save As onto a standing target.
+        let other = dir.join("other.md");
+        std::fs::write(&other, "standing other\n").unwrap();
+        let landed = other.clone();
+        v.save_serialize_hook = Some(Box::new(move || {
+            std::fs::write(&landed, "landed during serialization, longer\n").unwrap();
+        }));
+        let err = v.save_to(&other).unwrap_err();
+        assert!(err.contains("changed while saving"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "landed during serialization, longer\n",
+            "landed Save As bytes stand"
+        );
+        assert_eq!(v.path(), Some(source.as_path()), "path unchanged");
+        assert!(v.dirty(), "refused Save As stays dirty");
+
+        // Export PDF onto a standing target.
+        let pdf = dir.join("out.pdf");
+        std::fs::write(&pdf, "%PDF-standing").unwrap();
+        let landed = pdf.clone();
+        v.save_serialize_hook = Some(Box::new(move || {
+            std::fs::write(&landed, "%PDF-landed-during-generation").unwrap();
+        }));
+        let err = v.export_pdf(&pdf).unwrap_err();
+        assert!(err.contains("changed while saving"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&pdf).unwrap(),
+            "%PDF-landed-during-generation",
+            "landed export bytes stand"
+        );
+
+        // Print PDF onto a standing target.
+        let printed = dir.join("printed.pdf");
+        std::fs::write(&printed, "%PDF-standing").unwrap();
+        let landed = printed.clone();
+        v.save_serialize_hook = Some(Box::new(move || {
+            std::fs::write(&landed, "%PDF-landed-during-print").unwrap();
+        }));
+        let err = v
+            .print_to_pdf(&PrintSettings::default(), &printed)
+            .unwrap_err();
+        assert!(err.contains("changed while saving"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&printed).unwrap(),
+            "%PDF-landed-during-print",
+            "landed print bytes stand"
+        );
+
+        // An absent explicit target that
+        // appears during generation is not
+        // overwritten either: it was never
+        // approved for replacement.
+        let appeared = dir.join("appeared.md");
+        let landed = appeared.clone();
+        v.save_serialize_hook = Some(Box::new(move || {
+            std::fs::write(&landed, "appeared during serialization\n").unwrap();
+        }));
+        let err = v.save_to(&appeared).unwrap_err();
+        assert!(err.contains("changed while saving"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&appeared).unwrap(),
+            "appeared during serialization\n"
         );
         assert!(v.dirty());
     }
