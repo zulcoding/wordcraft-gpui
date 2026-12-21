@@ -20025,6 +20025,29 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Repeat (batch 396, Word F4): run the
+    /// engine's last mutating command again at
+    /// the standing selection (`edit.repeat`).
+    /// The repeated command's own refusal is
+    /// asked first, at this selection, so a
+    /// protected target refuses before the run
+    /// can clear the AutoCorrect continuation
+    /// or a seeded redo stack (the batch-85
+    /// rule); with nothing recorded the engine
+    /// refuses and nothing changes. Undo and
+    /// redo never become the recorded command,
+    /// so F4 after them still repeats the act
+    /// they moved through history.
+    pub fn repeat_last(&mut self) -> Result<(), String> {
+        if let Some((command, _)) = self.session.last_command.clone()
+            && let Some(refusal) = self.refusal_at(&command, self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
+        self.run("edit.repeat", serde_json::json!({}))?;
+        Ok(())
+    }
+
     /// Rich font state (batch 12) from the same engine
     /// `format.state` the B/I/U toggles read: mixed values
     /// come back `null` and stay `None` here, the East
