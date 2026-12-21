@@ -465,6 +465,76 @@ fn dictionary_add_remove_preserve_standing_mode() {
     }
 }
 
+/// Batch 350: this app's own default
+/// dictionary standing widened
+/// (legacy permissive umask or
+/// external chmod) is tightened back
+/// to private at wiring and again on
+/// a coordinated act after a fresh
+/// widening, words intact — the
+/// engine saver preserves the
+/// standing mode (batch 334), so
+/// without this the wide mode stood
+/// forever wherever the folder could
+/// not be tightened. A dictionary
+/// wired without ownership (the
+/// user's override) keeps its
+/// standing mode exactly.
+#[cfg(unix)]
+#[test]
+fn widened_app_dictionary_tightened_override_preserved() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = dictionary_wire_guard();
+    let dir = super::test_support::temp_dir("dict-tighten");
+    let dict = dir.join("custom-dictionary.txt");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+    // App-owned: widened standing file
+    // tightens at wiring, word intact.
+    std::fs::write(&dict, "zxqdictownazz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(mode_of(&dict), 0o644, "fixture stands widened");
+    let mut v = view("A zxqdictownbzz word.");
+    v.wire_custom_dictionary_owned(&dict, true).unwrap();
+    assert_eq!(mode_of(&dict), 0o600, "wiring tightens the app dictionary");
+    assert!(
+        std::fs::read_to_string(&dict)
+            .unwrap()
+            .contains("zxqdictownazz"),
+        "standing word intact"
+    );
+
+    // Widened again while wired: the
+    // next act tightens before the
+    // engine save can preserve 0666.
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o666)).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    let (added, persisted) = v.add_to_dictionary("zxqdictownbzz").unwrap();
+    assert_eq!(added, "zxqdictownbzz");
+    assert_eq!(persisted, DictionaryPersistence::SavedToFile);
+    assert_eq!(mode_of(&dict), 0o600, "act tightens the widened dictionary");
+    let text = std::fs::read_to_string(&dict).unwrap();
+    assert!(text.contains("zxqdictownazz") && text.contains("zxqdictownbzz"));
+
+    // Override control: no ownership
+    // claimed, standing 0640 survives
+    // wiring and the act exactly.
+    let shared = dir.join("shared-dictionary.txt");
+    std::fs::write(&shared, "zxqdictownczz\n").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let mut w = view("A zxqdictowndzz word.");
+    w.wire_custom_dictionary(&shared).unwrap();
+    assert_eq!(mode_of(&shared), 0o640, "override mode stands at wiring");
+    w.set_paragraph_selection_bytes(3, 3);
+    w.add_to_dictionary("zxqdictowndzz").unwrap();
+    assert_eq!(
+        mode_of(&shared),
+        0o640,
+        "override mode preserved across the act"
+    );
+}
+
 /// Batch 335: a dictionary deleted
 /// externally while wired is an
 /// external reset the next act
