@@ -518,8 +518,28 @@ enum FontMenu {
     Color,
 }
 
-/// Size as the toolbar shows it: `12`, `10.5` — no trailing
-/// `.0`, half points kept.
+/// Whether this backend offers a mixed string+image
+/// clipboard item to other programs (batch 391):
+/// Windows in the pinned GPUI; macOS drops image
+/// entries from a mixed item and Linux X11/Wayland
+/// offer text (and the app's own cache) only.
+const PICTURE_CLIPBOARD_EXPORT: bool = cfg!(target_os = "windows");
+
+/// Fetch the copied picture's bytes only when they
+/// will actually be exported (batch 392, Dot PR
+/// #410 P3): `copied_picture` clones the full
+/// original, so on a backend that drops the image
+/// entry the copy/cut handlers must not pay that
+/// clone just for the entry builder to discard it.
+/// The retained rich fragment is untouched either
+/// way, so in-app paste is unaffected.
+fn picture_for_clipboard_export(
+    export_picture: bool,
+    fetch: impl FnOnce() -> Option<(Vec<u8>, &'static str)>,
+) -> Option<(Vec<u8>, &'static str)> {
+    if export_picture { fetch() } else { None }
+}
+
 /// The clipboard entries a document copy/cut writes
 /// (batch 391): the tagged plain text always, plus —
 /// only when `export_picture` — the copied picture's
@@ -568,6 +588,8 @@ fn document_clipboard_entries(
     entries
 }
 
+/// Size as the toolbar shows it: `12`, `10.5` — no trailing
+/// `.0`, half points kept.
 fn font_size_label(size: f32) -> String {
     if size.fract() == 0.0 {
         format!("{}", size as i64)
@@ -19745,7 +19767,13 @@ impl Shell {
                 "c" if !extend && !ks.modifiers.alt => {
                     let copied = {
                         let mut doc = self.doc.borrow_mut();
-                        doc.copy_plain().map(|text| (text, doc.copied_picture()))
+                        doc.copy_plain().map(|text| {
+                            let picture =
+                                picture_for_clipboard_export(PICTURE_CLIPBOARD_EXPORT, || {
+                                    doc.copied_picture()
+                                });
+                            (text, picture)
+                        })
                     };
                     if let Ok((text, picture)) = copied {
                         self.write_document_clipboard(text, picture, cx);
@@ -19755,7 +19783,13 @@ impl Shell {
                 "x" if !extend && !ks.modifiers.alt => {
                     let cut = {
                         let mut doc = self.doc.borrow_mut();
-                        doc.cut_plain().map(|text| (text, doc.copied_picture()))
+                        doc.cut_plain().map(|text| {
+                            let picture =
+                                picture_for_clipboard_export(PICTURE_CLIPBOARD_EXPORT, || {
+                                    doc.copied_picture()
+                                });
+                            (text, picture)
+                        })
                     };
                     if let Ok((text, picture)) = cut {
                         self.write_document_clipboard(text, picture, cx);
@@ -20957,7 +20991,7 @@ impl Shell {
             token,
             picture,
             self.clipboard_copy_seq,
-            cfg!(target_os = "windows"),
+            PICTURE_CLIPBOARD_EXPORT,
         );
         cx.write_to_clipboard(ClipboardItem { entries });
     }
@@ -70403,6 +70437,25 @@ mod tests {
             false,
         );
         assert_eq!(scoped.len(), 1, "no export, tagged text alone");
+
+        // The fetch itself is lazy (batch 392, Dot
+        // PR #410 P3): with export off the handlers
+        // never clone the picture's bytes at all —
+        // the fetch closure must not even run — and
+        // with export on it runs exactly for the
+        // bytes that get written.
+        assert_eq!(
+            picture_for_clipboard_export(false, || {
+                panic!("no-export copy must not fetch/clone picture bytes")
+            }),
+            None,
+            "export off fetches nothing"
+        );
+        assert_eq!(
+            picture_for_clipboard_export(true, || Some((bytes.clone(), "bmp"))),
+            Some((bytes.clone(), "bmp")),
+            "export on fetches the picture bytes"
+        );
 
         cx.simulate_keystrokes("ctrl-c");
         cx.run_until_parked();
