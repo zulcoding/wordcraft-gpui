@@ -68280,6 +68280,102 @@ mod tests {
         });
     }
 
+    /// Batch 378 (Dot PR #396 P3): the batch 377 fixture
+    /// only moved the revision on the same document, so a
+    /// revision-only pin mutant still passed — yet two
+    /// pickers standing at once land in sequence, and the
+    /// second one's pin predates the document the first
+    /// one opened. A freshly opened document starts at
+    /// the same content revision as the sample it
+    /// replaced, so only the doc id tells them apart:
+    /// the stale second landing must refuse and leave
+    /// the just-opened document standing. A caret move
+    /// alone, by contrast, changes no content and must
+    /// not stale a pin.
+    #[gpui::test]
+    fn open_landing_refuses_second_picker_after_first_landed(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch378-open-picker-doc-id");
+        let b_path = dir.join("b.docx");
+        let c_path = dir.join("c.docx");
+        for (path, marker) in [(&b_path, "FirstPicked "), (&c_path, "SecondPicked ")] {
+            let mut opened = DocumentView::sample();
+            opened.nav("caret.docStart", false).unwrap();
+            opened.insert_text(marker).unwrap();
+            opened.save_to(path).unwrap();
+        }
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Two pickers stand over the same sample document;
+        // both pins capture it before either lands.
+        let (first_pin, second_pin) = view.update(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (OpenPickerPin::capture(&doc), OpenPickerPin::capture(&doc))
+        });
+        assert_eq!(first_pin, second_pin, "both pickers pinned the sample");
+        // The first picker lands and swaps the document.
+        view.update(cx, |shell, cx| {
+            shell.open_document_path(&b_path, &first_pin, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Opened b.docx");
+            let doc = shell.doc.borrow();
+            assert!(doc.body_text().contains("FirstPicked"));
+            // The trap for a revision-only mutant: the
+            // just-opened document carries the very
+            // revision the stale pin recorded, under a
+            // different doc id.
+            assert_eq!(
+                doc.content_revision(),
+                second_pin.content_revision,
+                "opened document revision matches the stale pin"
+            );
+            assert_ne!(doc.id(), second_pin.doc_id, "but it is another document");
+        });
+        // The second picker lands late with its stale pin:
+        // it must not replace the just-opened document.
+        view.update(cx, |shell, cx| {
+            shell.open_document_path(&c_path, &second_pin, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Nothing opened"),
+                "status: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.body_text().contains("FirstPicked"),
+                "just-opened document survives the stale second landing"
+            );
+            assert!(
+                !doc.body_text().contains("SecondPicked"),
+                "second pick not swapped in under the first document's pin"
+            );
+        });
+
+        // Caret-only movement while a picker stands does
+        // not stale its pin: the landing still opens.
+        view.update(cx, |shell, cx| {
+            let pin = OpenPickerPin::capture(&shell.doc.borrow());
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            shell.open_document_path(&c_path, &pin, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Opened c.docx");
+            assert!(
+                shell.doc.borrow().body_text().contains("SecondPicked"),
+                "caret-only move leaves the pin current and the landing opens"
+            );
+        });
+    }
+
     /// Batch 312: a launch document that fails
     /// to open fell back to the sample with the
     /// reason only on stderr — a windowed
