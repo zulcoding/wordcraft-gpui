@@ -1485,4 +1485,56 @@ fn widened_app_preferences_tightened_at_load_override_preserved() {
     ));
     assert_eq!(mode_of(&path), 0o600, "unusable default tightens at load");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+    // Batch 353: the standing folder
+    // tightens at load too — neither a
+    // preferences save nor dictionary
+    // wiring runs at every launch, so a
+    // widened default folder otherwise
+    // stood wide with folder write
+    // letting another user replace the
+    // 0600 file inside. The shared-
+    // folder exception (folder flag
+    // cleared, file flag standing)
+    // keeps the folder exact while the
+    // file still tightens; a missing
+    // folder is not created by loading.
+    let folder = path.parent().unwrap().to_path_buf();
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(matches!(
+        load_preferences_provenance(&path, false, true),
+        PreferencesLoad::Loaded(_)
+    ));
+    assert_eq!(mode_of(&folder), 0o775, "shared folder stands exact");
+    assert_eq!(mode_of(&path), 0o600, "default file still tightens");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        load_preferences_provenance(&path, true, true),
+        PreferencesLoad::Loaded(_)
+    ));
+    assert_eq!(mode_of(&folder), 0o700, "default folder tightens at load");
+    assert_eq!(mode_of(&path), 0o600, "default file tightens at load");
+    let missing = dir.0.join("absent").join("preferences.json");
+    assert!(matches!(
+        load_preferences_provenance(&missing, true, true),
+        PreferencesLoad::Missing(_)
+    ));
+    assert!(
+        !missing.parent().unwrap().exists(),
+        "loading creates no folder"
+    );
+    // A symlinked folder is the user's
+    // arrangement: target stands exact.
+    let real = dir.0.join("real-folder");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("preferences.json"), "{}").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let linked = dir.0.join("linked-folder");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    assert!(matches!(
+        load_preferences_provenance(&linked.join("preferences.json"), true, true),
+        PreferencesLoad::Loaded(_)
+    ));
+    assert_eq!(mode_of(&real), 0o775, "symlinked folder target stands");
 }

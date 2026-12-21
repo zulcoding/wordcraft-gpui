@@ -40,7 +40,7 @@ use wc_bridge::doc_view::{
     ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_file_owned, open_existing_lock_file,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance, open_existing_lock_file,
     open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
     recovery_file_matches_content_hash, save_preferences_owned, untitled_recovery_app_owned,
 };
@@ -8702,7 +8702,11 @@ impl Shell {
                     None,
                 ),
                 Some(path) => {
-                    match load_preferences_file_owned(&path, preferences_file_app_owned) {
+                    match load_preferences_provenance(
+                        &path,
+                        preferences_app_owned,
+                        preferences_file_app_owned,
+                    ) {
                         // A loaded record is the last
                         // verified saved snapshot; a
                         // missing file has verified
@@ -64462,6 +64466,20 @@ mod tests {
         assert!(app_owned, "default folder is app-owned");
         save_preferences_owned(&path, &Preferences::default(), app_owned).unwrap();
         assert_eq!(mode_of(&app_dir), 0o700, "default folder restored private");
+        // Batch 353: the startup load
+        // restores it too — no save or
+        // dictionary wiring need run.
+        std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            load_preferences_provenance(&path, app_owned, app_owned),
+            PreferencesLoad::Loaded(_)
+        ));
+        assert_eq!(mode_of(&app_dir), 0o700, "default folder tightens at load");
+        assert!(matches!(
+            load_preferences_provenance(&override_file, false, false),
+            PreferencesLoad::Loaded(_)
+        ));
+        assert_eq!(mode_of(&collab), 0o775, "override folder stands at load");
     }
 
     #[cfg(unix)]
