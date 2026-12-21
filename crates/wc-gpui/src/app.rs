@@ -540,6 +540,45 @@ fn picture_for_clipboard_export(
     if export_picture { fetch() } else { None }
 }
 
+/// The classic clipboard chords (batch 393, Word /
+/// CUA): Ctrl+Insert copies, Shift+Insert pastes,
+/// Shift+Delete cuts. Each handler normalizes the
+/// exact chord to its Ctrl+C / Ctrl+V / Ctrl+X twin
+/// before any routing, so panel guards, field
+/// paste shaping, collapsed copy/cut refusal, the
+/// rich-copy tag, and held-repeat behavior are the
+/// twin's by construction, never a parallel path
+/// that can drift. Inexact variants (Alt, platform,
+/// or the other modifier added) are not clipboard
+/// chords and keep their existing routes: plain
+/// Insert stays overtype, plain Delete stays
+/// delete-forward.
+fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
+    let ks = &ev.keystroke;
+    let m = ks.modifiers;
+    if m.alt || m.platform || m.function {
+        return None;
+    }
+    let key = match (ks.key.as_str(), m.control, m.shift) {
+        ("insert", true, false) => "c",
+        ("insert", false, true) => "v",
+        ("delete", false, true) => "x",
+        _ => return None,
+    };
+    Some(KeyDownEvent {
+        keystroke: gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: None,
+        },
+        is_held: ev.is_held,
+        prefer_character_input: false,
+    })
+}
+
 /// The clipboard entries a document copy/cut writes
 /// (batch 391): the tagged plain text always, plus —
 /// only when `export_picture` — the copied picture's
@@ -10423,6 +10462,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.page_setup_panel_key(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -10597,6 +10641,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.picture_panel_key(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -11206,6 +11255,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.comments_panel_key(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -11586,6 +11640,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.changes_panel_key(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -17608,6 +17667,11 @@ impl Shell {
     /// comments panel (an undo makes the pin stale,
     /// which the heading then says).
     fn links_panel_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.links_panel_key(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
@@ -18833,6 +18897,11 @@ impl Shell {
     /// saves, Ctrl+Z/Y undo/redo the document (e.g. a
     /// replace) with the bar staying open.
     fn find_bar_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.find_bar_key(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         if alt_modified_panel_key(ks) {
             cx.notify();
@@ -19077,6 +19146,11 @@ impl Shell {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Batch 393: classic clipboard chords act
+        // exactly as their Ctrl+C/X/V twins here.
+        if let Some(ev) = classic_clipboard_key(ev) {
+            return self.on_key_down(&ev, window, cx);
+        }
         let ks = &ev.keystroke;
         // Batch 15 keyboard focus model: F6 moves focus from
         // the document into the toolbar (Shift+F6 backwards),
@@ -57153,14 +57227,15 @@ mod tests {
     /// edited the document as the plain key,
     /// Ctrl/Alt+Tab inserted a tab or table step,
     /// Shift+Escape closed every panel and the
-    /// find bar, Shift+Backspace/Delete edited
+    /// find bar, Shift+Backspace edited
     /// panel fields, and document navigation took
     /// unassigned modifiers (Alt+Home/End/Page,
     /// Ctrl+Alt+arrows, Cmd+arrows) as plain or
     /// word/paragraph movement. Named keys now
     /// carry exact modifiers everywhere; assigned
     /// Shift keys (Tab cycle, selection extend,
-    /// word chords) and plain keys still act.
+    /// word chords, and since batch 393
+    /// Shift+Delete cut) and plain keys still act.
     #[gpui::test]
     fn gpui_dispatch_named_keys_exact_modifiers(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -57202,7 +57277,6 @@ mod tests {
             "shift-backspace",
             "ctrl-delete",
             "alt-delete",
-            "shift-delete",
             "ctrl-enter",
             "alt-enter",
             "shift-enter",
@@ -57301,7 +57375,7 @@ mod tests {
         });
         cx.run_until_parked();
         let before = doc_state(cx);
-        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+        for key in ["shift-backspace", "shift-escape"] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -57350,7 +57424,7 @@ mod tests {
         });
         cx.run_until_parked();
         let before = doc_state(cx);
-        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+        for key in ["shift-backspace", "shift-escape"] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -57392,7 +57466,7 @@ mod tests {
         });
         cx.run_until_parked();
         let before = doc_state(cx);
-        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+        for key in ["shift-backspace", "shift-escape"] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -57442,7 +57516,7 @@ mod tests {
         });
         cx.run_until_parked();
         let before = doc_state(cx);
-        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+        for key in ["shift-backspace", "shift-escape"] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -57504,7 +57578,7 @@ mod tests {
         });
         cx.run_until_parked();
         let before = doc_state(cx);
-        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+        for key in ["shift-backspace", "shift-escape"] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -70342,6 +70416,212 @@ mod tests {
                 bar.query.text.contains("querywords"),
                 "find query takes plain paste: {:?}",
                 bar.query.text
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
+        });
+    }
+
+    /// Batch 393: the classic clipboard chords
+    /// (Word / CUA) — Ctrl+Insert copies,
+    /// Shift+Insert pastes, Shift+Delete cuts —
+    /// normalized to their Ctrl+C/V/X twins at
+    /// every handler's door, so the rich-copy tag,
+    /// collapsed refusal, panel guards, and field
+    /// shaping are the twins' exactly. Inexact
+    /// variants are not clipboard chords.
+    #[gpui::test]
+    fn classic_clipboard_chords_copy_cut_paste(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta gamma"),
+                "batch393".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(0, 5);
+            doc.toggle_bold().unwrap();
+            doc.set_paragraph_selection_bytes(0, 5);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let clipboard_text = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        };
+
+        // Ctrl+Insert copies like Ctrl+C, tag and
+        // all: Shift+Insert at the end pastes the
+        // copy rich, bold intact.
+        cx.simulate_keystrokes("ctrl-insert");
+        cx.run_until_parked();
+        assert_eq!(clipboard_text(cx).as_deref(), Some("alpha"));
+        assert!(
+            cx.read_from_clipboard()
+                .is_some_and(|item| item.entries().iter().any(|entry| matches!(
+                    entry,
+                    ClipboardEntry::String(string) if string.metadata.is_some()
+                ))),
+            "classic copy carries the rich-copy tag"
+        );
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("shift-insert");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "alpha beta gammaalpha");
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(end - 5, end);
+            assert!(doc.format_state().bold, "classic paste is rich");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Shift+Delete cuts like Ctrl+X, and
+        // Shift+Insert pastes the cut back.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("shift-delete");
+        cx.run_until_parked();
+        assert_eq!(clipboard_text(cx).as_deref(), Some("beta"));
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), "alpha  gammaalpha");
+        });
+        cx.simulate_keystrokes("shift-insert");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_text(),
+                "alpha beta gammaalpha",
+                "classic paste restores the cut"
+            );
+        });
+
+        // Collapsed classic copy/cut refuse like
+        // their twins: an external sentinel and
+        // the document stand exact.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 8);
+            cx.notify();
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
+        for chord in ["ctrl-insert", "shift-delete"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                clipboard_text(cx).as_deref(),
+                Some("EXTERNAL"),
+                "collapsed {chord} keeps the clipboard"
+            );
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.doc.borrow().body_text(), "alpha beta gammaalpha");
+                assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (8, 8));
+            });
+        }
+
+        // Inexact variants are not clipboard
+        // chords: with a selection standing and a
+        // sentinel on the clipboard, none of them
+        // copies, cuts, or pastes.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        for chord in [
+            "ctrl-shift-insert",
+            "ctrl-alt-insert",
+            "shift-alt-insert",
+            "ctrl-shift-delete",
+            "shift-alt-delete",
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                clipboard_text(cx).as_deref(),
+                Some("EXTERNAL"),
+                "{chord} is not a clipboard chord"
+            );
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.doc.borrow().body_text(), "alpha beta gammaalpha");
+                assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            });
+        }
+
+        // The plain fields take the classic chords
+        // exactly as Ctrl+C/X/V: the find query
+        // pastes, copies, cuts, and pastes back,
+        // the document behind it unchanged.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().revision());
+        cx.write_to_clipboard(ClipboardItem::new_string("querywords".into()));
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-insert");
+        cx.run_until_parked();
+        let query = view.read_with(cx, |shell, _| {
+            shell
+                .find_bar
+                .as_ref()
+                .expect("find open")
+                .query
+                .text
+                .clone()
+        });
+        assert!(query.contains("querywords"), "find query pastes: {query:?}");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("ctrl-insert");
+        cx.run_until_parked();
+        assert_eq!(clipboard_text(cx).as_deref(), Some(query.as_str()));
+        cx.simulate_keystrokes("shift-delete");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.find_bar.as_ref().expect("find open").query.text,
+                "",
+                "find query cut"
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
+        });
+        assert_eq!(clipboard_text(cx).as_deref(), Some(query.as_str()));
+        cx.simulate_keystrokes("shift-insert");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.find_bar.as_ref().expect("find open").query.text,
+                query,
+                "find query pasted back"
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // A comment draft likewise: Shift+Insert
+        // pastes into the field, not the document.
+        cx.write_to_clipboard(ClipboardItem::new_string("draft words".into()));
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-insert");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("comments open");
+            assert!(
+                panel.field.text.contains("draft words"),
+                "comment draft pastes: {:?}",
+                panel.field.text
             );
             assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
         });
