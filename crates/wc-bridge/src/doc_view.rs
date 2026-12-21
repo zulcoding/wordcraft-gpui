@@ -20013,6 +20013,18 @@ impl DocumentView {
         self.run_formatting("format.changeCase", serde_json::json!({}))
     }
 
+    /// Go Back (batch 395, Word Shift+F5): move
+    /// the caret to the last edit location;
+    /// repeated presses cycle the engine's edit
+    /// marks. Pure navigation — the document,
+    /// its revision, and the undo history stand
+    /// exact. With nothing edited yet the
+    /// engine refuses and nothing moves.
+    pub fn go_back(&mut self) -> Result<(), String> {
+        self.run("edit.goBack", serde_json::json!({}))?;
+        Ok(())
+    }
+
     /// Rich font state (batch 12) from the same engine
     /// `format.state` the B/I/U toggles read: mixed values
     /// come back `null` and stay `None` here, the East
