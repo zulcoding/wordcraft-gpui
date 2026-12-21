@@ -10716,6 +10716,29 @@ impl DocumentView {
         )
     }
 
+    /// Toggle Unicode character (batch 425,
+    /// Word's Alt+X on Windows/Linux; the
+    /// engine declares no macOS chord, where
+    /// Option+X types a character): the hex
+    /// code before the caret (up to six
+    /// digits, `U+` optional) or the selected
+    /// code becomes its character, and a
+    /// character becomes its code (`é` ↔
+    /// `00E9`), formatting kept, one undo
+    /// step. The refusal is asked first (the
+    /// batch-85 rule), so a protected target
+    /// refuses before the run can clear the
+    /// AutoCorrect continuation or the redo
+    /// stack; a caret with no code or
+    /// character before it refuses by name
+    /// from the engine and edits nothing.
+    pub fn toggle_unicode(&mut self) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("text.toggleUnicode", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run_landed("text.toggleUnicode")
+    }
+
     /// Tab (engine `text.tab`): in a table, move to the
     /// next cell and select its content, adding a row after
     /// the last cell (Word behavior, one undo step for the
