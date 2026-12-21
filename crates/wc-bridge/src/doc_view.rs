@@ -30606,6 +30606,42 @@ impl DocumentView {
             .join("\n")
     }
 
+    /// Batch 383: every body paragraph's plain
+    /// text with each inline picture kept in
+    /// sequence as U+FFFC, so placement snapshots
+    /// can tell a picture inserted at the caret
+    /// from one appended elsewhere. Other inline
+    /// objects contribute their plain text, as in
+    /// [`Self::body_text`].
+    pub fn body_text_with_picture_markers(&self) -> String {
+        use wordcraft_engine::doc::InlineObject;
+        self.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| self.session.doc.para(StoryRef::Body, path))
+            .map(|para| {
+                let mut out = String::with_capacity(para.text.len());
+                let mut objects = para.objects.iter();
+                for c in para.text.chars() {
+                    if c != wordcraft_engine::doc::para::OBJ {
+                        out.push(c);
+                        continue;
+                    }
+                    match objects.next() {
+                        Some(InlineObject::Image { .. }) => {
+                            out.push(wordcraft_engine::doc::para::OBJ);
+                        }
+                        Some(object) => out.push_str(object.plain_text()),
+                        None => {}
+                    }
+                }
+                out
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// Batch 207: every body field instruction,
     /// so a generated-list settings change that
     /// leaves the result text standing (index

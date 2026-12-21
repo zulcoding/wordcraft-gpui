@@ -68802,6 +68802,11 @@ mod tests {
     /// magic bytes with nothing changed, an uppercase
     /// extension still routes, and a multi-file drop
     /// refuses whole without inserting either file.
+    /// Batch 383 (Dot PR #401 P3): the caret stands
+    /// between two distinct markers and the inserted
+    /// picture node itself is asserted between them,
+    /// so an append-elsewhere mutant cannot pass on
+    /// picture count and surviving text alone.
     #[gpui::test]
     fn drop_picture_inserts_without_the_discard_guard(cx: &mut gpui::TestAppContext) {
         let dir = fixture_temp_dir("batch382-drop-picture");
@@ -68829,11 +68834,17 @@ mod tests {
         assert_eq!(images(cx), 0, "sample starts picture-free");
 
         // Dirty document: the drop inserts on the
-        // first attempt, edits standing dirty.
+        // first attempt, edits standing dirty, and
+        // the picture node lands at the caret —
+        // between the two markers, not appended at
+        // the end of the document.
         view.update(cx, |shell, cx| {
             let mut doc = shell.doc.borrow_mut();
             doc.nav("caret.docStart", false).unwrap();
-            doc.insert_text("UnsavedDropPictureEdit ").unwrap();
+            doc.insert_text("BeforeDropPictureMarker AfterDropPictureMarker ")
+                .unwrap();
+            let caret = "BeforeDropPictureMarker ".len();
+            doc.set_paragraph_selection_bytes(caret, caret);
             drop(doc);
             shell.drop_paths(std::slice::from_ref(&image.path), cx);
             assert!(
@@ -68844,8 +68855,10 @@ mod tests {
             let doc = shell.doc.borrow();
             assert!(doc.dirty(), "insert keeps the document dirty");
             assert!(
-                doc.body_text().contains("UnsavedDropPictureEdit"),
-                "dirty edit not discarded by picture drop"
+                doc.body_text_with_picture_markers()
+                    .contains("BeforeDropPictureMarker \u{fffc}AfterDropPictureMarker"),
+                "picture node between the markers: {:?}",
+                doc.body_text_with_picture_markers()
             );
             cx.notify();
         });
