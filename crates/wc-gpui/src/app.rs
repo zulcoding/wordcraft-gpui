@@ -41,8 +41,8 @@ use wc_bridge::doc_view::{
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_existing_lock_file,
-    open_lock_file, provision_untitled_recovery_dir, recovery_file_content_hash,
-    recovery_file_matches_content_hash, save_preferences,
+    open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
+    recovery_file_matches_content_hash, save_preferences_owned, untitled_recovery_app_owned,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -2143,18 +2143,38 @@ fn config_home_environment() -> [(&'static str, Option<std::ffi::OsString>); 2] 
     ]
 }
 
-fn custom_dictionary_path() -> Option<PathBuf> {
-    custom_dictionary_path_from(
+/// [`custom_dictionary_resolved`] with the
+/// folder's provenance (batch 349, Dot
+/// PR #368 R1): `true` only for the
+/// resolver-derived default folder,
+/// never for a `WC_CUSTOM_DICTIONARY`
+/// override the user named.
+fn custom_dictionary_resolved() -> Option<(PathBuf, bool)> {
+    custom_dictionary_resolved_from(
         std::env::var_os("WC_CUSTOM_DICTIONARY"),
         std::env::var_os("XDG_CONFIG_HOME"),
         config_home_environment(),
     )
 }
 
-/// [`custom_dictionary_path`] with the
+fn custom_dictionary_resolved_from(
+    override_path: Option<std::ffi::OsString>,
+    xdg_config_home: Option<std::ffi::OsString>,
+    homes: [(&str, Option<std::ffi::OsString>); 2],
+) -> Option<(PathBuf, bool)> {
+    config_file_resolved(
+        override_path,
+        xdg_config_home,
+        homes,
+        "custom-dictionary.txt",
+    )
+}
+
+/// [`custom_dictionary_resolved`] with the
 /// environment given, sharing the config
 /// resolution with preferences so the two
 /// files cannot drift apart (batch 316).
+#[cfg(test)]
 fn custom_dictionary_path_from(
     override_path: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
@@ -2178,19 +2198,35 @@ fn custom_dictionary_path_from(
 /// dictionary. `None` when no home/config
 /// folder is known: options then live in
 /// this session only and the panel says so.
-fn preferences_path() -> Option<PathBuf> {
-    preferences_path_from(
+/// [`preferences_resolved`] with the
+/// folder's provenance (batch 349, Dot
+/// PR #368 R1): `true` only for the
+/// resolver-derived default folder,
+/// never for a `WC_PREFERENCES`
+/// override the user named — even one
+/// called `wordcraft-gpui`.
+fn preferences_resolved() -> Option<(PathBuf, bool)> {
+    preferences_resolved_from(
         std::env::var_os("WC_PREFERENCES"),
         std::env::var_os("XDG_CONFIG_HOME"),
         config_home_environment(),
     )
 }
 
-/// [`preferences_path`] with the environment
+fn preferences_resolved_from(
+    override_path: Option<std::ffi::OsString>,
+    xdg_config_home: Option<std::ffi::OsString>,
+    homes: [(&str, Option<std::ffi::OsString>); 2],
+) -> Option<(PathBuf, bool)> {
+    config_file_resolved(override_path, xdg_config_home, homes, "preferences.json")
+}
+
+/// [`preferences_resolved`] with the environment
 /// given, so the choice is testable without
 /// touching the process environment. Empty
 /// values count as unset, as for the custom
 /// dictionary.
+#[cfg(test)]
 fn preferences_path_from(
     override_path: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
@@ -2232,14 +2268,32 @@ fn preferences_path_from(
 /// distinct `USERPROFILE` would orphan
 /// saved settings and start a parallel
 /// profile beside them.
+#[cfg(test)]
 fn config_file_path(
     override_path: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
     homes: [(&str, Option<std::ffi::OsString>); 2],
     file_name: &str,
 ) -> Option<PathBuf> {
+    config_file_resolved(override_path, xdg_config_home, homes, file_name).map(|(path, _)| path)
+}
+
+/// [`config_file_path`] with the
+/// folder's provenance (batch 349, Dot
+/// PR #368 R1): an explicit override
+/// is the user's own arrangement and
+/// is never app-owned, whatever its
+/// folder is called; only the
+/// environment-derived default
+/// `wordcraft-gpui` folder is.
+fn config_file_resolved(
+    override_path: Option<std::ffi::OsString>,
+    xdg_config_home: Option<std::ffi::OsString>,
+    homes: [(&str, Option<std::ffi::OsString>); 2],
+    file_name: &str,
+) -> Option<(PathBuf, bool)> {
     if let Some(path) = override_path.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(path));
+        return Some((PathBuf::from(path), false));
     }
     let absolute = |value: Option<std::ffi::OsString>| {
         value
@@ -2270,7 +2324,61 @@ fn config_file_path(
                 .map(|(_, home)| home.join(".config"))
         })
     })?;
-    Some(config.join("wordcraft-gpui").join(file_name))
+    Some((config.join("wordcraft-gpui").join(file_name), true))
+}
+
+/// Provenance is per folder, not per
+/// file (batch 349, Dot PR #368 R2):
+/// preferences and dictionary usually
+/// share one folder, and a user can
+/// override one file into the very
+/// folder the other resolves to by
+/// default — `XDG_CONFIG_HOME` at a
+/// collaboration folder, explicit
+/// `WC_PREFERENCES` inside its
+/// `wordcraft-gpui` subfolder,
+/// dictionary left default. Tightening
+/// on the default sibling's flag would
+/// chmod the override's folder and
+/// revoke collaborators. So when both
+/// files stand in the same folder and
+/// either was named by an override,
+/// the override wins for the folder:
+/// neither flag claims ownership.
+/// Both default keeps both claims; a
+/// missing sibling claims nothing
+/// against the other. Folder identity
+/// is canonical when both stand, so a
+/// symlinked spelling of the same
+/// folder still counts as shared.
+fn shared_folder_override_wins(
+    dictionary: &Option<(PathBuf, bool)>,
+    preferences: &Option<(PathBuf, bool)>,
+) -> (bool, bool) {
+    let dictionary_owned = dictionary.as_ref().is_some_and(|(_, owned)| *owned);
+    let preferences_owned = preferences.as_ref().is_some_and(|(_, owned)| *owned);
+    let (Some((dictionary_path, _)), Some((preferences_path, _))) = (dictionary, preferences)
+    else {
+        return (dictionary_owned, preferences_owned);
+    };
+    if dictionary_owned == preferences_owned {
+        return (dictionary_owned, preferences_owned);
+    }
+    let same_folder = match (dictionary_path.parent(), preferences_path.parent()) {
+        (Some(a), Some(b)) => {
+            a == b
+                || matches!(
+                    (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+                    (Ok(a), Ok(b)) if a == b
+                )
+        }
+        _ => false,
+    };
+    if same_folder {
+        (false, false)
+    } else {
+        (dictionary_owned, preferences_owned)
+    }
 }
 
 /// Whether AutoCorrect changes persist
@@ -5888,7 +5996,10 @@ impl RecoveryState {
             // always has: no slot, no
             // autosave, nothing written.
             if doc.path().is_none() {
-                let _ = provision_untitled_recovery_dir(&recovery);
+                let _ = provision_untitled_recovery_dir_owned(
+                    &recovery,
+                    untitled_recovery_app_owned(&recovery),
+                );
             }
             match reserve_fresh_session(&recovery) {
                 Some((path, lock)) => {
@@ -8369,6 +8480,16 @@ struct Shell {
     /// shows. `None` in tests and when no config folder
     /// is known: added words then live in memory only.
     dictionary_path: Option<PathBuf>,
+    /// Whether the dictionary folder is
+    /// this app's own default (batch
+    /// 349): only then may acting paths
+    /// strip its group/world bits. An
+    /// override folder stands exactly.
+    dictionary_app_owned: bool,
+    /// Whether the preferences folder is
+    /// this app's own default (batch
+    /// 349), as above.
+    preferences_app_owned: bool,
     /// Whether AutoCorrect changes persist
     /// (batch 42), loaded once at startup and
     /// carried across documents: the panel,
@@ -8459,7 +8580,18 @@ impl Shell {
         preferences_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_startup_error(doc, fixture, dictionary_path, preferences_path, None, cx)
+        // Test paths are named by the
+        // test, never resolver-derived
+        // defaults: no ownership claimed
+        // (batch 349).
+        Self::new_with_startup_error(
+            doc,
+            fixture,
+            dictionary_path.map(|path| (path, false)),
+            preferences_path.map(|path| (path, false)),
+            None,
+            cx,
+        )
     }
 
     /// The launch constructor (batch 313):
@@ -8472,8 +8604,8 @@ impl Shell {
     fn new_launched(
         startup: (DocumentView, Option<String>),
         fixture: Option<DemoFixture>,
-        dictionary_path: Option<PathBuf>,
-        preferences_path: Option<PathBuf>,
+        dictionary_path: Option<(PathBuf, bool)>,
+        preferences_path: Option<(PathBuf, bool)>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (doc, startup_error) = startup;
@@ -8490,11 +8622,20 @@ impl Shell {
     fn new_with_startup_error(
         mut doc: DocumentView,
         fixture: Option<DemoFixture>,
-        dictionary_path: Option<PathBuf>,
-        preferences_path: Option<PathBuf>,
+        dictionary_resolved: Option<(PathBuf, bool)>,
+        preferences_resolved: Option<(PathBuf, bool)>,
         startup_error: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Batch 349 (Dot PR #368 R2): an
+        // override sharing the default
+        // sibling's folder wins for the
+        // whole folder — neither acting
+        // path may chmod it.
+        let (dictionary_app_owned, preferences_app_owned) =
+            shared_folder_override_wins(&dictionary_resolved, &preferences_resolved);
+        let dictionary_path = dictionary_resolved.map(|(path, _)| path);
+        let preferences_path = preferences_resolved.map(|(path, _)| path);
         // Load preferences once at startup
         // (batch 42), before the fixture, any
         // panel, or the first paint: the whole
@@ -8594,7 +8735,7 @@ impl Shell {
             .as_ref()
             .filter(|path| pathname_stands(path))
             .and_then(|path| {
-                doc.wire_custom_dictionary(path)
+                doc.wire_custom_dictionary_owned(path, dictionary_app_owned)
                     .err()
                     .map(|e| format!("Custom dictionary unavailable: {e}"))
             });
@@ -8838,6 +8979,8 @@ impl Shell {
             links_panel,
             links_focus: cx.focus_handle(),
             dictionary_path,
+            dictionary_app_owned,
+            preferences_app_owned,
             preferences,
             pending_lossy,
             markdown_confirmed: None,
@@ -9352,7 +9495,10 @@ impl Shell {
     fn ensure_dictionary_wired(&mut self) -> bool {
         if let Some(path) = self.dictionary_path.clone()
             && self.doc.borrow().custom_dictionary_path() != Some(path.as_path())
-            && let Err(e) = self.doc.borrow_mut().wire_custom_dictionary(&path)
+            && let Err(e) = self
+                .doc
+                .borrow_mut()
+                .wire_custom_dictionary_owned(&path, self.dictionary_app_owned)
         {
             self.status = format!("Custom dictionary unavailable: {e}");
             self.caret_on.set(true);
@@ -15038,7 +15184,7 @@ impl Shell {
             }
         };
         let snapshot = self.doc.borrow().preferences_snapshot();
-        match save_preferences(&path, &snapshot) {
+        match save_preferences_owned(&path, &snapshot, self.preferences_app_owned) {
             Ok(()) => {
                 self.preferences = PreferencesPersistence::Active {
                     path,
@@ -19750,7 +19896,7 @@ impl Shell {
         let mut dictionary_warning = None;
         if let Some(path) = self.dictionary_path.clone()
             && pathname_stands(&path)
-            && let Err(e) = doc.wire_custom_dictionary(&path)
+            && let Err(e) = doc.wire_custom_dictionary_owned(&path, self.dictionary_app_owned)
         {
             let warning = format!("Custom dictionary unavailable: {e}");
             self.status = warning.clone();
@@ -34218,8 +34364,8 @@ pub fn run(args: Vec<std::ffi::OsString>) {
                     Shell::new_launched(
                         startup,
                         fixture,
-                        custom_dictionary_path(),
-                        preferences_path(),
+                        custom_dictionary_resolved(),
+                        preferences_resolved(),
                         cx,
                     )
                 })
@@ -64215,6 +64361,124 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn override_folder_named_like_app_is_never_tightened() {
+        // Batch 349 (Dot PR #368 R1):
+        // basename proves no ownership.
+        // A `WC_PREFERENCES` override
+        // naming the user's collaboration
+        // folder `wordcraft-gpui` at 0775
+        // keeps its mode through the
+        // save entrypoint, provenance
+        // carried resolver → writer; the
+        // resolver-derived default folder
+        // widened to 0775 is restored to
+        // 0700 by the same entrypoint.
+        // The dictionary override is the
+        // same sibling.
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = dictionary_wire_guard();
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let base = fixture_temp_dir("override-provenance");
+        let collab = base.join("collab").join("wordcraft-gpui");
+        std::fs::create_dir_all(&collab).unwrap();
+        std::fs::set_permissions(&collab, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let override_file = collab.join("preferences.json");
+        let (path, app_owned) = preferences_resolved_from(
+            Some(OsString::from(&override_file)),
+            None,
+            [("HOME", None), ("USERPROFILE", None)],
+        )
+        .unwrap();
+        assert_eq!(path, override_file);
+        assert!(!app_owned, "override is never app-owned");
+        save_preferences_owned(&path, &Preferences::default(), app_owned).unwrap();
+        assert_eq!(mode_of(&collab), 0o775, "override folder stands exact");
+        let (dict_path, dict_owned) = custom_dictionary_resolved_from(
+            Some(OsString::from(collab.join("custom-dictionary.txt"))),
+            None,
+            [("HOME", None), ("USERPROFILE", None)],
+        )
+        .unwrap();
+        assert!(!dict_owned, "dictionary override is never app-owned");
+        let mut doc = DocumentView::sample();
+        doc.wire_custom_dictionary_owned(&dict_path, dict_owned)
+            .unwrap();
+        assert_eq!(mode_of(&collab), 0o775, "dictionary override folder stands");
+        // Default-derived control: XDG
+        // folder widened, save restores.
+        let xdg = base.join("xdg");
+        let app_dir = xdg.join("wordcraft-gpui");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let (path, app_owned) = preferences_resolved_from(
+            None,
+            Some(OsString::from(&xdg)),
+            [("HOME", None), ("USERPROFILE", None)],
+        )
+        .unwrap();
+        assert_eq!(path, app_dir.join("preferences.json"));
+        assert!(app_owned, "default folder is app-owned");
+        save_preferences_owned(&path, &Preferences::default(), app_owned).unwrap();
+        assert_eq!(mode_of(&app_dir), 0o700, "default folder restored private");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn mixed_override_and_default_sibling_share_folder_untouched(cx: &mut gpui::TestAppContext) {
+        // Batch 349 (Dot PR #368 R2):
+        // provenance is per folder. An
+        // override file sharing the
+        // default sibling's folder wins
+        // for the whole folder, in both
+        // directions: startup dictionary
+        // wiring must not chmod the
+        // preferences override's folder,
+        // and a preferences save must not
+        // chmod the dictionary
+        // override's folder.
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = dictionary_wire_guard();
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        for (label, dictionary_owned, preferences_owned) in [
+            ("dict-default", true, false),
+            ("prefs-default", false, true),
+        ] {
+            let base = fixture_temp_dir("mixed-provenance");
+            let folder = base.join("collab").join("wordcraft-gpui");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("custom-dictionary.txt"), "").unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                Shell::new_launched(
+                    (DocumentView::sample(), None),
+                    None,
+                    Some((folder.join("custom-dictionary.txt"), dictionary_owned)),
+                    Some((folder.join("preferences.json"), preferences_owned)),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                mode_of(&folder),
+                0o775,
+                "{label}: startup wiring leaves the shared folder exact"
+            );
+            view.update(cx, |shell, _| {
+                let suffix = shell.persist_preferences("options");
+                assert!(suffix.contains("saved"), "{label}: save lands: {suffix}");
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                mode_of(&folder),
+                0o775,
+                "{label}: preferences save leaves the shared folder exact"
+            );
+        }
+    }
+
     #[test]
     fn relative_config_env_never_resolves_against_cwd() {
         use std::ffi::OsString;
@@ -67468,7 +67732,7 @@ mod tests {
             Shell::new_launched(
                 startup_document(Some(&missing)),
                 None,
-                Some(dict.clone()),
+                Some((dict.clone(), false)),
                 None,
                 cx,
             )
@@ -67976,7 +68240,7 @@ mod tests {
         let path = dir.join("preferences.json");
         let mut source = DocumentView::sample();
         source.set_balloons(BalloonChoice::Revisions).unwrap();
-        save_preferences(&path, &source.preferences_snapshot()).unwrap();
+        save_preferences_owned(&path, &source.preferences_snapshot(), false).unwrap();
 
         let (view, cx) = cx.add_window_view(|_, cx| {
             Shell::new_with_dictionary_and_preferences(
@@ -68041,7 +68305,7 @@ mod tests {
         let temp = std::env::temp_dir().to_string_lossy().into_owned();
         let mut source = DocumentView::sample();
         source.set_default_file_location(Some(&temp)).unwrap();
-        save_preferences(&path, &source.preferences_snapshot()).unwrap();
+        save_preferences_owned(&path, &source.preferences_snapshot(), false).unwrap();
         let file_before = std::fs::read(&path).unwrap();
 
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -68149,7 +68413,7 @@ mod tests {
         let source = DocumentView::sample();
         let mut record = source.preferences_snapshot();
         record.default_file_location = Some("relative/folder".to_string());
-        save_preferences(&path, &record).unwrap();
+        save_preferences_owned(&path, &record, false).unwrap();
         let file_before = std::fs::read(&path).unwrap();
 
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -68357,7 +68621,7 @@ mod tests {
         let temp = std::env::temp_dir().to_string_lossy().into_owned();
         let mut source = DocumentView::sample();
         source.set_default_file_location(Some(&temp)).unwrap();
-        save_preferences(&path, &source.preferences_snapshot()).unwrap();
+        save_preferences_owned(&path, &source.preferences_snapshot(), false).unwrap();
         let file_before = std::fs::read(&path).unwrap();
         let picked = dir.join("Drafts ").to_string_lossy().into_owned();
 
