@@ -20705,7 +20705,8 @@ impl Shell {
                 // space, Ctrl+Shift+Hyphen
                 // nonbreaking hyphen, Ctrl+Alt+C/R/T
                 // copyright / registered / trademark,
-                // Ctrl+Alt+. ellipsis. Typed text, so
+                // Ctrl+Alt+. ellipsis, Ctrl+Alt+Hyphen
+                // em dash (batch 416). Typed text, so
                 // repeat-by-design like ordinary
                 // typing and a selection is replaced;
                 // the panel guard above makes every
@@ -20726,6 +20727,20 @@ impl Shell {
                 }
                 "-" if extend && !ks.modifiers.alt => {
                     let result = self.doc.borrow_mut().insert_special_char('\u{2011}');
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                // Em dash (batch 416, Word's
+                // Ctrl+Alt+Hyphen): the engine
+                // declares text.emDash on it, but
+                // batch 409 wired only its siblings,
+                // so it did nothing in the document.
+                // Same typed-text path; plain Ctrl+-
+                // above stays zoom and the shifted
+                // variant is not the chord.
+                "-" if ks.modifiers.alt && !extend => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{2014}');
                     self.apply_format_changed(result);
                     cx.notify();
                     return;
@@ -71850,7 +71865,8 @@ mod tests {
     /// space, Ctrl+Shift+Hyphen nonbreaking
     /// hyphen, Ctrl+Alt+C/R/T copyright /
     /// registered / trademark, Ctrl+Alt+.
-    /// ellipsis. Typed text: repeat-by-design,
+    /// ellipsis, Ctrl+Alt+Hyphen em dash
+    /// (batch 416). Typed text: repeat-by-design,
     /// a selection is replaced, and the run
     /// coalesces into one undo step; inexact
     /// variants are not
@@ -71891,14 +71907,15 @@ mod tests {
             "ctrl-alt-r",
             "ctrl-alt-t",
             "ctrl-alt-.",
+            "ctrl-alt--",
         ] {
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
         }
         assert_eq!(
             para(cx),
-            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026} beta",
-            "all six symbols land at the caret"
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{2014} beta",
+            "all seven symbols land at the caret"
         );
 
         // Held repeat inserts again, like
@@ -71921,7 +71938,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             para(cx),
-            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{2014}\u{a9} beta",
             "held repeat inserts again"
         );
         cx.simulate_keystrokes("ctrl-z");
@@ -71935,7 +71952,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             para(cx),
-            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{2014}\u{a9} beta",
             "redo restores the run whole"
         );
 
@@ -71950,14 +71967,14 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             para(cx),
-            "\u{a0}\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "\u{a0}\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{2014}\u{a9} beta",
             "the selection is replaced by the symbol"
         );
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         assert_eq!(
             para(cx),
-            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{2014}\u{a9} beta",
             "undo restores the replaced selection"
         );
 
@@ -71971,7 +71988,7 @@ mod tests {
             "ctrl-alt-shift-t",
             "ctrl-alt-shift-space",
             "ctrl-alt-shift-.",
-            "ctrl-alt--",
+            "ctrl-alt-shift--",
             "ctrl-.",
         ] {
             cx.simulate_keystrokes(chord);
@@ -72008,7 +72025,12 @@ mod tests {
         let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
         cx.update(|window, cx| window.focus(&doc_focus, cx));
         cx.run_until_parked();
-        for chord in ["ctrl-shift-space", "ctrl-shift--", "ctrl-alt-c"] {
+        for chord in [
+            "ctrl-shift-space",
+            "ctrl-shift--",
+            "ctrl-alt-c",
+            "ctrl-alt--",
+        ] {
             view.update(cx, |shell, _| shell.status = "sentinel".into());
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
@@ -72022,7 +72044,7 @@ mod tests {
         }
         assert_eq!(
             para(cx),
-            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{2014}\u{a9} beta",
             "panel-guarded chords insert nothing"
         );
     }
