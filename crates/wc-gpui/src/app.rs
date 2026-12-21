@@ -42,8 +42,8 @@ use wc_bridge::doc_view::{
     TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance, open_existing_lock_file,
     open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
-    recovery_file_matches_content_hash, save_preferences_provenance, standing_token,
-    tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
+    recovery_file_matches_content_hash, recovery_path_for, save_preferences_provenance,
+    standing_token, tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -5986,8 +5986,26 @@ struct RecoveryState {
 
 impl RecoveryState {
     fn new(doc: &mut DocumentView) -> Self {
+        let recovery = doc.recovery_path();
+        Self::new_for(doc, recovery)
+    }
+
+    /// The rebuild entrypoint itself, with
+    /// the recovery base it discovers
+    /// beside named (batch 401, Dot #419
+    /// P3): Ctrl+N rebuilds this state for
+    /// the blank document, whose base is
+    /// environment-derived, so no fixture
+    /// could seed its candidates
+    /// disposably and dropping the rebuild
+    /// still passed. Production `new` is
+    /// this function over the document's
+    /// live recovery path; the shell
+    /// passes its launch-derived untitled
+    /// base for the blank document.
+    fn new_for(doc: &mut DocumentView, recovery: PathBuf) -> Self {
         let mut state = Self::default();
-        state.refresh(doc);
+        state.refresh_for(doc, recovery);
         state
     }
 
@@ -5999,6 +6017,16 @@ impl RecoveryState {
     /// current path and protect them. This session's own
     /// autosave (main or session slot) is never offered.
     fn refresh(&mut self, doc: &mut DocumentView) {
+        let recovery = doc.recovery_path();
+        self.refresh_for(doc, recovery);
+    }
+
+    /// [`refresh`](Self::refresh) with the
+    /// recovery base named (batch 401):
+    /// discovery, the session reservation,
+    /// and candidate protection all stand
+    /// or fall beside the same base.
+    fn refresh_for(&mut self, doc: &mut DocumentView, recovery: PathBuf) {
         // An offer that turns out to be a live instance's
         // locked slot is not ours to decide (round 7 P1).
         // An offer whose file is gone is revoked outright
@@ -6044,7 +6072,6 @@ impl RecoveryState {
                 SessionSlotLock::Locked => None,
             };
         }
-        let recovery = doc.recovery_path();
         let original = doc.path().map(|p| p.to_path_buf());
         for candidate in recovery_candidates(&recovery) {
             if self.session.as_deref() == Some(candidate.path.as_path())
@@ -6087,7 +6114,7 @@ impl RecoveryState {
                 session_slot: candidate.session_slot,
             });
         }
-        self.ensure_session(doc);
+        self.ensure_session_for(doc, recovery);
         let paths = self.offer_paths();
         doc.protect_recovery(&paths);
     }
@@ -8866,6 +8893,15 @@ struct Shell {
     /// own Recover/Discard and its own origin document; none
     /// is overwritten or deleted before the user decides.
     recovery: RecoveryState,
+    /// Where an untitled document's recovery
+    /// candidates live, derived once at
+    /// launch like the dictionary and
+    /// preferences paths (batch 401): Ctrl+N
+    /// rebuilds recovery beside this base,
+    /// so the blank document's candidates
+    /// are offered and the previous
+    /// document's copies are left standing.
+    untitled_recovery: PathBuf,
     /// Focus-loss / window-deactivation listeners that cancel
     /// an in-flight drag gesture; kept alive with the shell.
     _gesture_subscriptions: Vec<gpui::Subscription>,
@@ -9314,6 +9350,7 @@ impl Shell {
         Self {
             active_doc: Rc::new(RefCell::new(doc.clone())),
             recovery,
+            untitled_recovery: recovery_path_for(None),
             _gesture_subscriptions: Vec::new(),
             last_content_revision,
             last_edit_at: std::time::Instant::now(),
@@ -21038,7 +21075,14 @@ impl Shell {
         }
         *self.confirm_discard.borrow_mut() = None;
         let mut doc = DocumentView::blank();
-        self.recovery = RecoveryState::new(&mut doc);
+        // Batch 401: beside the shell's
+        // launch-derived untitled base, so
+        // the rebuild offers the blank
+        // document's own candidates and
+        // reserves its autosave slot there —
+        // never beside the discarded
+        // document, whose copies stand.
+        self.recovery = RecoveryState::new_for(&mut doc, self.untitled_recovery.clone());
         self.status = match self.replace_doc(doc) {
             Some(warning) => format!("New document; {warning}"),
             None => "New document".into(),
@@ -72817,5 +72861,187 @@ mod tests {
             "confirmed blank is clean and empty"
         );
         assert_eq!(status, "New document");
+    }
+
+    /// Batch 401 (Dot #419 P3): batch 400
+    /// asserted document, status, and
+    /// prompt counts only — dropping the
+    /// recovery rebuild in `new_document`
+    /// still passed, so the blank document
+    /// could have kept the discarded
+    /// document's offers and autosave slot.
+    /// Seed a dirty named document with its
+    /// actual recovery copy standing and a
+    /// separate untitled candidate beside a
+    /// disposable untitled base: confirming
+    /// Ctrl+N offers only the untitled
+    /// candidate, the named copy stands
+    /// byte-exact, and the blank document's
+    /// next autosave lands in its own
+    /// reserved slot, never on either
+    /// candidate.
+    #[gpui::test]
+    fn ctrl_n_rebuilds_recovery_for_blank_document(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch401-ctrl-n-recovery");
+        let a_path = dir.join("a.docx");
+        let named_recovery = recovery_path_for_test(&a_path);
+        let untitled_recovery = dir.join("wordcraft-gpui-untitled.wc-recovery.docx");
+
+        // Real, openable recovery copies with
+        // distinguishable content (staged:
+        // save_to refuses a recovery-copy
+        // pathname as a document target).
+        for (marker, staged, target) in [
+            ("NamedRecoveryMarker ", "staged-named.docx", &named_recovery),
+            (
+                "UntitledRecoveryMarker ",
+                "staged-untitled.docx",
+                &untitled_recovery,
+            ),
+        ] {
+            let mut copy = DocumentView::sample();
+            copy.nav("caret.docStart", false).unwrap();
+            copy.insert_text(marker).unwrap();
+            let staged = dir.join(staged);
+            copy.save_to(&staged).unwrap();
+            drop(copy);
+            std::fs::rename(&staged, target).unwrap();
+        }
+        let named_bytes = std::fs::read(&named_recovery).unwrap();
+        let untitled_bytes = std::fs::read(&untitled_recovery).unwrap();
+
+        // The standing document: named, dirty,
+        // its recovery copy offered.
+        let mut doc = DocumentView::sample();
+        doc.save_to(&a_path).unwrap();
+        doc.nav("caret.docStart", false).unwrap();
+        doc.insert_text("Unsaved named edit ").unwrap();
+        assert!(doc.dirty());
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.untitled_recovery = untitled_recovery.clone();
+            cx.notify();
+        });
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.recovery.offer_paths(),
+                vec![named_recovery.clone()],
+                "named candidate offered before New"
+            );
+            assert_eq!(
+                shell.recovery.offers[0].original.as_deref(),
+                Some(a_path.as_path())
+            );
+        });
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        // First Ctrl+N arms: dirty named
+        // document and its offer stand.
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow().dirty(), "arming discards nothing");
+            assert_eq!(shell.doc.borrow().path(), Some(a_path.as_path()));
+            assert_eq!(
+                shell.recovery.offer_paths(),
+                vec![named_recovery.clone()],
+                "arming rebuilds nothing"
+            );
+            assert!(
+                shell.status.contains("press Ctrl+N again"),
+                "{}",
+                shell.status
+            );
+        });
+        assert_eq!(std::fs::read(&named_recovery).unwrap(), named_bytes);
+
+        // Confirming Ctrl+N replaces with the
+        // blank document and rebuilds
+        // recovery beside the untitled base:
+        // only its own candidate is offered,
+        // origin-less, and the autosave slot
+        // is reserved there.
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        let slot = session_recovery_path_n(&untitled_recovery, 1);
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert_eq!(doc.name, "Untitled.docx");
+            assert_eq!(doc.path(), None);
+            assert!(!doc.dirty() && doc.body_text().is_empty());
+            assert_eq!(
+                shell.recovery.offer_paths(),
+                vec![untitled_recovery.clone()],
+                "blank offers only its own candidate"
+            );
+            assert_eq!(shell.recovery.offers[0].original, None);
+            assert_eq!(
+                shell.recovery.session.as_deref(),
+                Some(slot.as_path()),
+                "autosave slot reserved beside the untitled base"
+            );
+            assert_eq!(
+                shell.recovery.session_base.as_deref(),
+                Some(untitled_recovery.as_path())
+            );
+        });
+        assert_eq!(
+            std::fs::read(&named_recovery).unwrap(),
+            named_bytes,
+            "discarded document's copy byte-exact after New"
+        );
+        assert_eq!(
+            std::fs::read(&untitled_recovery).unwrap(),
+            untitled_bytes,
+            "untitled candidate byte-exact after New"
+        );
+        assert!(!slot.exists(), "reservation alone writes no copy");
+
+        // The next autosave writes the blank
+        // document's reserved slot — neither
+        // candidate is overwritten.
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        let target = view.update(cx, |shell, _| {
+            let target = shell
+                .recovery
+                .session
+                .clone()
+                .expect("blank autosave slot reserved");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            target
+        });
+        assert_eq!(target, slot);
+        assert!(slot.exists(), "autosave landed in the reserved slot");
+        assert_ne!(std::fs::read(&slot).unwrap(), named_bytes);
+        assert_eq!(
+            std::fs::read(&named_recovery).unwrap(),
+            named_bytes,
+            "autosave never overwrites the named copy"
+        );
+        assert_eq!(
+            std::fs::read(&untitled_recovery).unwrap(),
+            untitled_bytes,
+            "autosave never overwrites the untitled candidate"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.recovery.offer_paths(),
+                vec![untitled_recovery.clone()],
+                "candidate still offered after autosave"
+            );
+        });
     }
 }
