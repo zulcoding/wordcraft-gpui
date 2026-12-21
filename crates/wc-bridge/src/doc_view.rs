@@ -19964,7 +19964,12 @@ impl DocumentView {
     /// 191 adds style/numbering so applying
     /// Normal over a list item, which clears
     /// its numbering, counts as the change
-    /// it is)
+    /// it is; batch 404 adds resolved
+    /// paragraph geometry — indents, space
+    /// before/after, line spacing — so a
+    /// spacing/hanging/reset edit that
+    /// touches no alignment or run still
+    /// counts, batch 405 pins that boolean)
     /// and resolved character formatting per
     /// run, merged across equal neighbours so
     /// a run split alone is not a change, plus
@@ -36266,6 +36271,77 @@ mod tests {
         let scene = v.scene(0).expect("scene");
         assert!(scene.stats.native_glyph_share() > 0.9);
         assert!(v.scene(9999).is_none());
+    }
+
+    #[test]
+    fn paragraph_geometry_only_edits_report_changed() {
+        // Batch 405 (Dot PR #423 P3): spacing,
+        // hanging indent, and paragraph reset
+        // change no alignment or character run,
+        // so only the resolved-geometry part of
+        // `formatting_snapshot` can report them
+        // as changed — and that boolean is the
+        // shell's reveal gate. The batch-404
+        // fixture read geometry itself, so
+        // dropping the geometry tuple would
+        // still have passed it while a real
+        // spacing edit kept a panned caret
+        // offscreen. Pin the boolean itself:
+        // true on the first geometry-only
+        // change, false when the standing
+        // value is re-applied.
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch405".into());
+        v.set_paragraph_selection_bytes(0, 0);
+        assert_eq!(v.alignment_exact(), "left");
+
+        // Spacing only: alignment and runs
+        // stand, so `true` can only come from
+        // the geometry comparison.
+        assert_eq!(v.set_line_spacing(2.0), Ok(true), "double spacing lands");
+        assert_eq!(v.caret_para_geometry().4, Some(2.0));
+        assert_eq!(
+            v.set_line_spacing(2.0),
+            Ok(false),
+            "re-applying double spacing is a no-op"
+        );
+        assert_eq!(v.set_line_spacing(1.5), Ok(true), "1.5 spacing lands");
+        assert_eq!(
+            v.set_line_spacing(1.5),
+            Ok(false),
+            "re-applying 1.5 spacing is a no-op"
+        );
+
+        // Hanging indent only, then back to
+        // the floor: the floor re-apply
+        // changes nothing and says so.
+        assert_eq!(v.hanging_indent(), Ok(true), "hanging indent lands");
+        assert_eq!(v.remove_hanging_indent(), Ok(true), "hanging removed");
+        assert_eq!(
+            v.remove_hanging_indent(),
+            Ok(false),
+            "remove at the floor is a no-op"
+        );
+
+        // Reset with alignment already left
+        // and no character formatting: only
+        // the standing 1.5 spacing and hanging
+        // indent go, so `true` is geometry
+        // alone; a second reset is a no-op.
+        assert_eq!(v.hanging_indent(), Ok(true));
+        assert_eq!(
+            v.reset_para_formatting(),
+            Ok(true),
+            "geometry-only reset lands"
+        );
+        assert_eq!(v.alignment_exact(), "left");
+        assert_eq!(v.body_text(), "alpha beta");
+        assert_eq!(
+            v.reset_para_formatting(),
+            Ok(false),
+            "reset of standing geometry is a no-op"
+        );
     }
 
     #[test]
