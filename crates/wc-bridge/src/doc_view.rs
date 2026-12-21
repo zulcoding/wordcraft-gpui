@@ -3522,6 +3522,19 @@ fn ensure_private_parent_dir(parent: &Path, app_owned: bool) -> std::io::Result<
     }
     builder.create(parent)?;
     if parent.is_dir() {
+        // Batch 365: a folder this app
+        // creates for itself under a
+        // default ACL inherits named
+        // entries (dormant at 0700);
+        // strip them so a later
+        // widening cannot activate a
+        // grant nobody made here. A
+        // user-named parent keeps the
+        // inheritance its folder
+        // intends.
+        if app_owned {
+            tighten_standing_app_dir(parent);
+        }
         Ok(())
     } else {
         Err(std::io::Error::new(
@@ -3576,7 +3589,7 @@ fn tighten_standing_app_dir(parent: &Path) {
     let _ = parent;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         let mut options = std::fs::OpenOptions::new();
         options
             .read(true)
@@ -3590,10 +3603,15 @@ fn tighten_standing_app_dir(parent: &Path) {
         if !metadata.is_dir() {
             return;
         }
-        let mode = metadata.permissions().mode() & 0o7777;
-        if mode & 0o077 != 0 {
-            let _ = dir.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
-        }
+        // Batch 365: named ACL entries
+        // (and the default ACL handing
+        // them to new files inside)
+        // go too — chmod alone leaves
+        // them dormant behind a zero
+        // mask, effective again at
+        // the next widening.
+        let _ = strip_private_acl(&dir, true);
+        let _ = metadata;
     }
 }
 
@@ -3623,7 +3641,15 @@ fn create_dictionary_file_private(path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path).map(|_| ())
+    let file = options.open(path)?;
+    // Batch 365: created private
+    // means no named ACL either —
+    // a default ACL on the folder
+    // would leave dormant entries
+    // a later widening activates.
+    #[cfg(unix)]
+    let _ = strip_private_acl(&file, false);
+    Ok(())
 }
 
 /// Strip group/world bits from this
@@ -3669,7 +3695,7 @@ fn tighten_standing_app_file(path: &Path) {
     let _ = path;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         let mut options = std::fs::OpenOptions::new();
         options
             .read(true)
@@ -3683,10 +3709,12 @@ fn tighten_standing_app_file(path: &Path) {
         if !metadata.is_file() {
             return;
         }
-        let mode = metadata.permissions().mode() & 0o7777;
-        if mode & 0o077 != 0 {
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
-        }
+        // Batch 365: named ACL entries
+        // go too, even at 0600 — chmod
+        // alone leaves them dormant
+        // behind a zero mask.
+        let _ = strip_private_acl(&file, false);
+        let _ = metadata;
     }
 }
 
@@ -4621,6 +4649,143 @@ fn apply_standing_acl(file: &std::fs::File, acl: &StandingAcl) -> Result<(), Str
         let _ = (file, acl);
         Ok(())
     }
+}
+
+/// Strip every named ACL entry
+/// from an object this app keeps
+/// private (batch 365): chmod
+/// alone only zeroes the ACL
+/// mask, leaving named entries
+/// dormant on the inode — a
+/// later widening (external
+/// chmod, a group-share) makes
+/// them effective again without
+/// any new grant, the same hole
+/// batch 364 closed for the
+/// private recovery publish and
+/// the app-owned preferences tmp.
+/// Best effort through the kept
+/// handle, like the chmod beside
+/// it: a foreign-owned object
+/// refuses and keeps its ACL.
+/// Folders also lose the default
+/// ACL, which would otherwise
+/// hand named entries to every
+/// file created inside.
+#[cfg(unix)]
+fn strip_private_acl(file: &std::fs::File, folder: bool) -> Result<(), String> {
+    strip_private_acl_with(file, folder, |_| {})
+}
+
+/// Ordered private repair (Dot PR
+/// #384 R1 P2): the group mode
+/// bits of an ACL file are the
+/// mask, not the owning group's
+/// grant — removing the ACL
+/// first would restore
+/// group-object bits the mask
+/// hid, widening the standing
+/// object before any chmod. So:
+/// tighten the descriptor mode
+/// first (failure refuses, ACL
+/// untouched), rewrite the ACL
+/// to base entries with a zero
+/// group grant, only then remove
+/// it, and verify the final mode
+/// on the same handle. The
+/// observer pins the invariant at
+/// every operation boundary in
+/// tests, not just the end state.
+#[cfg(unix)]
+fn strip_private_acl_with(
+    file: &std::fs::File,
+    folder: bool,
+    mut observer: impl FnMut(&std::fs::File),
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = file
+        .metadata()
+        .map_err(|e| format!("private object cannot be inspected: {e}"))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    let private = mode & !0o077;
+    file.set_permissions(std::fs::Permissions::from_mode(private))
+        .map_err(|e| format!("private object cannot be tightened: {e}"))?;
+    observer(file);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        // Base entries only, group
+        // grant zero: after this the
+        // ACL removal below cannot
+        // restore any group bits.
+        let owner = ((private >> 6) & 0o7) as u16;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        for (tag, perm) in [(1u16, owner), (4, 0), (32, 0)] {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&perm.to_le_bytes());
+            bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        // SAFETY: fsetxattr on the
+        // kept handle with the
+        // crafted base ACL slice.
+        let rc = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                ACL_XATTR.as_ptr() as *const libc::c_char,
+                bytes.as_ptr() as *const libc::c_void,
+                bytes.len(),
+                0,
+            )
+        };
+        if rc != 0 {
+            let error = std::io::Error::last_os_error();
+            if !acl_absent(&error) {
+                return Err(format!("private ACL cannot be neutralised: {error}"));
+            }
+        }
+        observer(file);
+    }
+    apply_standing_acl(file, &None)?;
+    observer(file);
+    #[cfg(target_os = "linux")]
+    if folder {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: fremovexattr on the
+        // kept folder handle.
+        unsafe {
+            libc::fremovexattr(
+                file.as_raw_fd(),
+                ACL_DEFAULT_XATTR.as_ptr() as *const libc::c_char,
+            );
+        }
+        observer(file);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = folder;
+    let fresh = file
+        .metadata()
+        .map_err(|e| format!("private object cannot be verified: {e}"))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if fresh & 0o077 != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(fresh & !0o077))
+            .map_err(|e| format!("private object cannot be tightened: {e}"))?;
+        observer(file);
+    }
+    let verified = file
+        .metadata()
+        .map_err(|e| format!("private object cannot be verified: {e}"))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if verified & 0o077 != 0 {
+        return Err("private object still stands wide".to_string());
+    }
+    Ok(())
 }
 
 /// Apply the standing group, then
@@ -32305,10 +32470,29 @@ impl DocumentView {
                     ));
                 }
             }
-            if opened.permissions().mode() & 0o7077 != 0 {
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| format!("{} could not be made private: {e}", path.display()))?;
+            // Batch 365: private means no
+            // named ACL either — chmod
+            // alone leaves entries
+            // dormant behind a zero
+            // mask, and promotion would
+            // carry them to the main
+            // copy. Failure refuses
+            // before the rename.
+            // Dot PR #384 R1 P2: private
+            // mode first — removing the
+            // ACL first would restore
+            // group-object bits the mask
+            // hid on the standing copy.
+            // A failed chmod refuses
+            // before any ACL removal.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("{} could not be made private: {e}", path.display()))?;
+            strip_private_acl(&file, false)
+                .map_err(|e| format!("{} could not be made private: {e}", path.display()))?;
+            if capture_standing_acl(path).ok().flatten().is_some() {
+                return Err(format!("{} could not be made private", path.display()));
             }
+            let _ = opened;
             let standing = recovery_identity(path)
                 .ok_or_else(|| format!("{} changed while being made private", path.display()))?;
             if !recorded.same_file(&standing)
@@ -32902,6 +33086,13 @@ pub fn provision_untitled_recovery_dir_owned(
             parent.display()
         )
     })?;
+    // Batch 365: same private-
+    // creation ACL strip as the
+    // config parent, only with
+    // app-owned provenance.
+    if app_owned && parent.is_dir() {
+        tighten_standing_app_dir(parent);
+    }
     if parent.is_dir() {
         Ok(())
     } else {
@@ -33081,11 +33272,14 @@ fn open_lock_file_inner(path: &Path, create: bool) -> std::io::Result<std::fs::F
     // (create=false) never tightens.
     #[cfg(unix)]
     if create {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = metadata.permissions().mode() & 0o7777;
-        if mode & 0o077 != 0 {
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
-        }
+        // Batch 365: named ACL entries
+        // go too — a dormant entry
+        // behind a zero mask turns
+        // effective at the next
+        // widening and read access
+        // alone holds the lock.
+        let _ = strip_private_acl(&file, false);
+        let _ = metadata;
     }
     Ok(file)
 }
@@ -36538,6 +36732,149 @@ mod tests {
             "inherited default ACL removed, standing access exact"
         );
         assert_eq!(mode_of(&plain), 0o640, "plain mode stands");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_objects_carry_no_named_acl() {
+        // Batch 365: chmod alone only
+        // zeroes the ACL mask, leaving
+        // named entries dormant on
+        // app-private objects — a later
+        // widening makes them effective
+        // again with no new grant.
+        // Every private tighten/create
+        // path strips them; user-named
+        // arrangements keep theirs.
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = super::test_support::temp_dir("private-acl-strip");
+
+        // App-owned file, widened and
+        // already-0600 dormant legs.
+        for (name, mode, mask) in [("wide", 0o640, 4u16), ("dormant", 0o600, 0u16)] {
+            let file = dir.join(name);
+            std::fs::write(&file, b"words").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            super::test_support::set_named_user_acl_with(&file, 4, mask);
+            assert!(
+                super::test_support::acl_of(&file).is_some(),
+                "fixture ACL stands"
+            );
+            tighten_standing_app_file(&file);
+            assert_eq!(mode_of(&file), 0o600, "{name} tightened");
+            assert_eq!(
+                super::test_support::acl_of(&file),
+                None,
+                "{name} named ACL stripped, not dormant"
+            );
+        }
+
+        // App-owned folder: access and
+        // default ACL both go.
+        let app_dir = dir.join("wordcraft-gpui");
+        std::fs::create_dir(&app_dir).unwrap();
+        std::fs::set_permissions(&app_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        super::test_support::set_folder_named_user_acl(&app_dir);
+        super::test_support::set_default_acl(&app_dir);
+        ensure_private_parent_dir(&app_dir, true).unwrap();
+        assert_eq!(mode_of(&app_dir), 0o700);
+        assert_eq!(
+            super::test_support::acl_of(&app_dir),
+            None,
+            "folder access ACL stripped"
+        );
+        assert_eq!(
+            super::test_support::default_acl_of(&app_dir),
+            None,
+            "folder default ACL stripped"
+        );
+
+        // Creation under a default ACL:
+        // app-owned folder and fresh
+        // dictionary carry no named
+        // entry; a user-named folder
+        // keeps the inheritance.
+        let shared = dir.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        super::test_support::set_default_acl(&shared);
+        let probe = shared.join("probe");
+        std::fs::write(&probe, b"x").unwrap();
+        assert!(
+            super::test_support::acl_of(&probe).is_some(),
+            "control: fresh files here inherit named entries"
+        );
+        let created = shared.join("wordcraft-gpui");
+        ensure_private_parent_dir(&created, true).unwrap();
+        assert_eq!(mode_of(&created), 0o700);
+        assert_eq!(
+            super::test_support::acl_of(&created),
+            None,
+            "created app folder stripped"
+        );
+        assert_eq!(super::test_support::default_acl_of(&created), None);
+        let named = shared.join("collab");
+        ensure_private_parent_dir(&named, false).unwrap();
+        assert!(
+            super::test_support::acl_of(&named).is_some(),
+            "user-named folder keeps inherited ACL"
+        );
+        let dict = shared.join("dict.txt");
+        create_dictionary_file_private(&dict).unwrap();
+        assert_eq!(mode_of(&dict), 0o600);
+        assert_eq!(
+            super::test_support::acl_of(&dict),
+            None,
+            "fresh dictionary stripped"
+        );
+
+        // Lock marker: discovery probe
+        // leaves the ACL, acting open
+        // strips it.
+        let marker = dir.join("slot.lock");
+        std::fs::write(&marker, b"").unwrap();
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o640)).unwrap();
+        super::test_support::set_named_user_acl(&marker);
+        drop(open_existing_lock_file(&marker).unwrap());
+        assert!(
+            super::test_support::acl_of(&marker).is_some(),
+            "discovery probe read-only"
+        );
+        drop(open_lock_file(&marker).unwrap());
+        assert_eq!(mode_of(&marker), 0o600);
+        assert_eq!(
+            super::test_support::acl_of(&marker),
+            None,
+            "marker ACL stripped"
+        );
+
+        // Dot PR #384 R1 P2 invariant:
+        // group-object grant 5 hidden
+        // behind mask 0 — removing
+        // the ACL first would restore
+        // 0650 on the standing file.
+        // At every operation boundary
+        // the mode must already be
+        // private.
+        let hidden = dir.join("hidden");
+        std::fs::write(&hidden, b"words").unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::test_support::set_acl_group_object(&hidden, 5, 0);
+        assert_eq!(mode_of(&hidden), 0o600, "mask hides the group grant");
+        let handle = std::fs::File::open(&hidden).unwrap();
+        let mut boundaries = Vec::new();
+        strip_private_acl_with(&handle, false, |file| {
+            use std::os::unix::fs::PermissionsExt as _;
+            boundaries.push(file.metadata().unwrap().permissions().mode() & 0o7777);
+        })
+        .unwrap();
+        assert!(!boundaries.is_empty(), "boundaries observed");
+        assert!(
+            boundaries.iter().all(|mode| mode & 0o077 == 0),
+            "never wide at any boundary: {boundaries:?}"
+        );
+        assert_eq!(mode_of(&hidden), 0o600);
+        assert_eq!(super::test_support::acl_of(&hidden), None);
     }
 
     #[cfg(unix)]
