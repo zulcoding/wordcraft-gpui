@@ -437,7 +437,18 @@ fn fresh_config_creation_installs_private_modes() {
             let grouped = root.join("grouped-preferences.json");
             std::fs::write(&grouped, "{}").unwrap();
             std::fs::set_permissions(&grouped, std::fs::Permissions::from_mode(0o640)).unwrap();
+            // Batch 357 (Dot PR #375
+            // P3): name the branch that
+            // ran, so the log shows
+            // whether this leg proved a
+            // differing group or only
+            // same-group equality; the
+            // differing-group and
+            // failure legs are pinned
+            // deterministically in
+            // `standing_group_applied_before_mode_and_failure_refuses`.
             if let Some(gid) = alternate {
+                println!("WC_PREFS_GID_BRANCH alternate-group");
                 let c_path =
                     std::ffi::CString::new(grouped.as_os_str().as_encoded_bytes()).unwrap();
                 let rc = unsafe { libc::chown(c_path.as_ptr(), !0, gid) };
@@ -447,6 +458,8 @@ fn fresh_config_creation_installs_private_modes() {
                     gid,
                     "grouped fixture group read back before the save"
                 );
+            } else {
+                println!("WC_PREFS_GID_BRANCH same-group");
             }
             let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
             save_preferences(&grouped, &Preferences::default()).unwrap();
@@ -534,6 +547,18 @@ fn fresh_config_creation_installs_private_modes() {
                     "mode child {TEST} did not report exactly \
                      one passed test; stdout:\n{out}"
                 );
+                // Batch 357: the gid leg
+                // names its branch (see
+                // the child), so a run
+                // that only proved
+                // same-group equality
+                // cannot read as a
+                // differing-group proof.
+                assert!(
+                    out.contains("WC_PREFS_GID_BRANCH alternate-group")
+                        || out.contains("WC_PREFS_GID_BRANCH same-group"),
+                    "mode child {TEST} did not name its gid branch; stdout:\n{out}"
+                );
                 break;
             }
             None if std::time::Instant::now() >= deadline => {
@@ -577,6 +602,105 @@ fn fresh_config_creation_installs_private_modes() {
         ["preferences.json"],
         "only the preferences file stands in the config folder"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn standing_group_applied_before_mode_and_failure_refuses() {
+    // Batch 357 (Dot PR #375 P3): the
+    // grouped leg in
+    // `fresh_config_creation_installs_private_modes`
+    // only stands a differing group
+    // when the process belongs to a
+    // second one; otherwise deleting
+    // the fchown still passes, because
+    // file and tmp already share a
+    // group. Pin the production helper
+    // deterministically through its
+    // chown seam: a standing gid that
+    // differs by construction must be
+    // applied exactly once, while the
+    // tmp still stands private 0600 —
+    // group before mode, so the bytes
+    // never stand wider under another
+    // group — and a chown failure must
+    // refuse with the mode never
+    // widened, which is what keeps the
+    // caller from reaching the rename.
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = TempDir::new("standing-group");
+    let path = dir.0.join("preferences.json");
+    let mode_of = |file: &std::fs::File| file.metadata().unwrap().permissions().mode() & 0o7777;
+    let fresh_tmp = |name: &str| {
+        let tmp = dir.0.join(name);
+        std::fs::write(&tmp, b"{}").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::File::open(&tmp).unwrap()
+    };
+
+    // Differing group: applied once,
+    // with the standing gid, before
+    // the mode widens to 0640.
+    let tmp = fresh_tmp("tmp-differing");
+    let tmp_gid = tmp.metadata().unwrap().gid();
+    let standing_gid = if tmp_gid == u32::MAX {
+        tmp_gid - 1
+    } else {
+        tmp_gid + 1
+    };
+    assert_ne!(
+        standing_gid, tmp_gid,
+        "standing gid differs by construction"
+    );
+    let calls = std::cell::RefCell::new(Vec::new());
+    apply_standing_group_and_mode_with(&path, &tmp, standing_gid, 0o640, |file, gid| {
+        calls.borrow_mut().push((gid, mode_of(file)));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [(standing_gid, 0o600)],
+        "standing group applied exactly once, while the tmp still stands private"
+    );
+    assert_eq!(
+        mode_of(&tmp),
+        0o640,
+        "standing mode applied after the group"
+    );
+
+    // Failure: refuses, names the
+    // group, and the mode is never
+    // widened — no publish under
+    // another group.
+    let tmp = fresh_tmp("tmp-failure");
+    let calls = std::cell::Cell::new(0);
+    let err = apply_standing_group_and_mode_with(&path, &tmp, standing_gid, 0o640, |_, gid| {
+        assert_eq!(gid, standing_gid, "failure leg chowns the standing gid");
+        calls.set(calls.get() + 1);
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("cannot keep its group") && err.contains("nothing was overwritten"),
+        "group failure refuses before replace: {err}"
+    );
+    assert_eq!(calls.get(), 1, "group attempted exactly once");
+    assert_eq!(
+        mode_of(&tmp),
+        0o600,
+        "mode never widened when the group cannot be kept"
+    );
+
+    // Same group: no chown at all,
+    // mode still applied.
+    let tmp = fresh_tmp("tmp-same");
+    let same_gid = tmp.metadata().unwrap().gid();
+    apply_standing_group_and_mode_with(&path, &tmp, same_gid, 0o640, |_, _| {
+        panic!("same-group tmp must not be chowned")
+    })
+    .unwrap();
+    assert_eq!(mode_of(&tmp), 0o640, "same-group standing mode applied");
 }
 
 #[test]
