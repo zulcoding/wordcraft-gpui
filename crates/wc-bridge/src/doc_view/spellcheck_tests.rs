@@ -517,6 +517,15 @@ fn widened_app_dictionary_tightened_override_preserved() {
     let text = std::fs::read_to_string(&dict).unwrap();
     assert!(text.contains("zxqdictownazz") && text.contains("zxqdictownbzz"));
 
+    // Batch 353 sibling: folder
+    // widened while wired, same-path
+    // rewire tightens folder and file.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    v.wire_custom_dictionary_owned(&dict, true).unwrap();
+    assert_eq!(mode_of(&dir), 0o700, "rewire tightens the app folder");
+    assert_eq!(mode_of(&dict), 0o600, "rewire tightens the app dictionary");
+
     // Override control: no ownership
     // claimed, standing 0640 survives
     // wiring and the act exactly.

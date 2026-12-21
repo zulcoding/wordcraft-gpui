@@ -3421,7 +3421,54 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
 /// [`load_preferences`] claims no
 /// ownership and tightens nothing.
 pub fn load_preferences_file_owned(path: &Path, file_app_owned: bool) -> PreferencesLoad {
+    load_preferences_provenance(path, false, file_app_owned)
+}
+
+/// [`load_preferences_file_owned`]
+/// with the folder's provenance named
+/// separately from the file's (batch
+/// 353): the startup load is an acting
+/// path for the folder too. Batch 349
+/// strips group/world bits from this
+/// app's own standing folder on the
+/// preferences save and dictionary
+/// wiring paths, but neither runs at
+/// every launch — no preference need
+/// change, and startup wires the
+/// dictionary only when its file
+/// already stands, so a widened
+/// default folder (created before
+/// batch 328 under a permissive
+/// umask, or widened externally)
+/// stood group/world-accessible at
+/// every launch, folder write letting
+/// another user unlink or replace the
+/// 0600 preferences inside, until a
+/// save or a first dictionary add
+/// happened to run. Only a standing
+/// folder tightens here: a missing
+/// one is not created, because
+/// launching must not create config
+/// (the first save creates it
+/// private). `folder_app_owned`
+/// alone may strip the folder's bits
+/// — an override sibling sharing the
+/// folder clears it (batch 349) while
+/// the default file inside still
+/// tightens on its own provenance
+/// (batch 351); a folder the user
+/// named through `WC_PREFERENCES`,
+/// and a symlinked folder, stand
+/// exactly.
+pub fn load_preferences_provenance(
+    path: &Path,
+    folder_app_owned: bool,
+    file_app_owned: bool,
+) -> PreferencesLoad {
     let loaded = load_preferences(path);
+    if folder_app_owned && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tighten_standing_app_dir(parent);
+    }
     if file_app_owned && !matches!(loaded, PreferencesLoad::Missing(_)) {
         tighten_standing_app_file(path);
     }
@@ -18028,6 +18075,18 @@ impl DocumentView {
         if self.custom_dictionary.as_deref() == Some(path) {
             self.custom_dictionary_app_owned = folder_app_owned;
             self.custom_dictionary_file_app_owned = file_app_owned;
+            // Batch 353 sibling: a rewire
+            // is an acting path for the
+            // folder too — the early
+            // return tightened the file
+            // (batch 350) but left a
+            // folder widened since the
+            // first wiring standing wide.
+            if folder_app_owned
+                && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+            {
+                tighten_standing_app_dir(parent);
+            }
             if file_app_owned {
                 tighten_standing_app_file(path);
             }
