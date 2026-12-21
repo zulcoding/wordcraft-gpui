@@ -38,11 +38,11 @@ use wc_bridge::doc_view::{
     PageBordersStanding, PageSetupState, PagesPerSheet, PaperChoice, ParaStyle, PictureState,
     Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
     ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
-    SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
-    ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
+    SmoothingChoice, SourceKind, SourceOptions, StandingToken, StyleCopyReport, TableState,
+    TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance, open_existing_lock_file,
     open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
-    recovery_file_matches_content_hash, save_preferences_provenance,
+    recovery_file_matches_content_hash, save_preferences_provenance, standing_token,
     tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
 };
 
@@ -5039,6 +5039,25 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
     result
 }
 
+/// [`save_active`] for a confirmed
+/// lossy write, bound to the
+/// standing version the warning was
+/// shown for (batch 375).
+fn save_active_bound(
+    doc: &Rc<RefCell<DocumentView>>,
+    target: &Path,
+    token: StandingToken,
+) -> Result<PathBuf, String> {
+    let result = doc
+        .borrow_mut()
+        .save_to_bound(target, token)
+        .map(|()| target.to_path_buf());
+    if result.is_ok() {
+        doc.borrow_mut().clear_recovery();
+    }
+    result
+}
+
 /// A lossy write waiting for explicit confirmation (batch
 /// 14): Save As to Markdown, Ctrl+S on a Markdown working
 /// document, or an Export PDF target picked in a dialog.
@@ -5054,23 +5073,39 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
 /// to lose them silently on Ctrl+S, recovery included). A
 /// paint-only spellcheck toggle changes no content, so it
 /// neither stales an armed warning nor voids recorded
-/// consent (Dot PR #34 P3).
+/// consent (Dot PR #34 P3). Batch 375: the warning also
+/// binds the target's standing version — a version
+/// landing while the warning stood (another instance, a
+/// sync client) is not covered by consent given for its
+/// predecessor, so confirming re-arms instead of
+/// overwriting it sight unseen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingLossy {
     path: PathBuf,
     format: DocFormat,
     doc_id: u64,
     content_revision: u64,
+    target_token: StandingToken,
 }
 
 impl PendingLossy {
     fn arm(doc: &DocumentView, path: PathBuf, format: DocFormat) -> Self {
+        let target_token = standing_token(&path);
         Self {
             path,
             format,
             doc_id: doc.id(),
             content_revision: doc.content_revision(),
+            target_token,
         }
+    }
+
+    /// Whether the standing version the
+    /// warning was shown for still
+    /// stands at the target (batch
+    /// 375).
+    fn target_current(&self) -> bool {
+        self.target_token.still_stands(&self.path)
     }
 
     fn is_current(&self, doc: &DocumentView) -> bool {
@@ -20338,27 +20373,42 @@ impl Shell {
             ));
             return;
         }
+        if !pending.target_current() {
+            self.status =
+                "Target changed since the warning — review it again before writing".into();
+            self.pending_lossy = Some(PendingLossy::arm(
+                &self.doc.borrow(),
+                pending.path,
+                pending.format,
+            ));
+            return;
+        }
         match pending.format {
-            DocFormat::Markdown => match save_active(&self.doc, Some(&pending.path)) {
-                Ok(saved) => {
-                    // Consent recorded only now, after the
-                    // confirmed write succeeded, and only for
-                    // this exact revision: the next edit's
-                    // Ctrl+S arms the warning again. Recovery
-                    // cleanup happens inside the save above /
-                    // after_save below — never before consent.
-                    self.markdown_confirmed =
-                        Some((pending.doc_id, pending.content_revision, saved.clone()));
-                    self.after_save(&saved);
-                    self.status = format!(
-                        "Saved {} (Markdown, lossy — .docx stays primary)",
-                        saved.display()
-                    );
+            DocFormat::Markdown => {
+                match save_active_bound(&self.doc, &pending.path, pending.target_token) {
+                    Ok(saved) => {
+                        // Consent recorded only now, after the
+                        // confirmed write succeeded, and only for
+                        // this exact revision: the next edit's
+                        // Ctrl+S arms the warning again. Recovery
+                        // cleanup happens inside the save above /
+                        // after_save below — never before consent.
+                        self.markdown_confirmed =
+                            Some((pending.doc_id, pending.content_revision, saved.clone()));
+                        self.after_save(&saved);
+                        self.status = format!(
+                            "Saved {} (Markdown, lossy — .docx stays primary)",
+                            saved.display()
+                        );
+                    }
+                    Err(e) => self.status = format!("Save failed: {e}"),
                 }
-                Err(e) => self.status = format!("Save failed: {e}"),
-            },
+            }
             DocFormat::Pdf => {
-                let result = self.doc.borrow_mut().export_pdf(&pending.path);
+                let result = self
+                    .doc
+                    .borrow_mut()
+                    .export_pdf_bound(&pending.path, pending.target_token);
                 match result {
                     Ok(()) => {
                         self.status = if self.doc.borrow().dirty() {
@@ -34901,6 +34951,39 @@ mod tests {
             "edit re-arms the discard confirmation"
         );
         assert!(discard_allowed(&doc, &confirm, DiscardAction::Close));
+    }
+
+    // Unix-only: the standing token
+    // binds nothing on other platforms
+    // (batch 375).
+    #[cfg(unix)]
+    #[test]
+    fn lossy_warning_stales_when_target_changes_while_it_stands() {
+        // Batch 375: consent covers the
+        // standing version the warning
+        // was shown for. A version
+        // landing while it stands makes
+        // the confirmation stale, exactly
+        // as an edit does.
+        let dir = fixture_temp_dir("lossy-target");
+        let target = dir.join("notes.md");
+        std::fs::write(&target, "standing\n").unwrap();
+        let doc = DocumentView::sample();
+        let pending = PendingLossy::arm(&doc, target.clone(), DocFormat::Markdown);
+        assert!(pending.target_current(), "unchanged target stays current");
+        std::fs::write(&target, "landed while warning stood, longer\n").unwrap();
+        assert!(
+            !pending.target_current(),
+            "landed version stales the warning"
+        );
+
+        // An absent target that appears
+        // stales it too.
+        let appeared = dir.join("appeared.pdf");
+        let pending = PendingLossy::arm(&doc, appeared.clone(), DocFormat::Pdf);
+        assert!(pending.target_current());
+        std::fs::write(&appeared, "%PDF-appeared").unwrap();
+        assert!(!pending.target_current());
     }
 
     #[test]
