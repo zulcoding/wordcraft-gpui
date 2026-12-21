@@ -558,8 +558,10 @@ fn dictionary_access_restored_group_before_mode() {
     // Standing group differs by
     // construction; capture must strip
     // group bits before any publish.
-    let standing = super::dictionary_standing_access(&dict).unwrap();
-    assert_eq!(standing, Some((egid, 0o640)));
+    let mut standing = super::dictionary_standing_access(&dict).unwrap().unwrap();
+    assert_eq!(standing.gid, egid);
+    assert_eq!(standing.mode, 0o640);
+    assert_eq!(standing.acl, None);
     // Dot PR #381 R3: capture strips
     // group bits even when standing
     // gid == egid (setgid directory
@@ -570,7 +572,8 @@ fn dictionary_access_restored_group_before_mode() {
         0o600,
         "capture makes publication private regardless of standing group"
     );
-    super::restore_dictionary_access_with(&dict, Some((egid + 1, 0o640)), |file, gid| {
+    standing.gid = egid + 1;
+    super::restore_dictionary_access_with(&dict, Some(standing), |file, gid| {
         assert_eq!(gid, egid + 1);
         assert_eq!(
             file.metadata().unwrap().permissions().mode() & 0o7777,
@@ -578,7 +581,8 @@ fn dictionary_access_restored_group_before_mode() {
             "mode still private when group is applied"
         );
         true
-    });
+    })
+    .unwrap();
     assert_eq!(
         std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
         0o640,
@@ -590,7 +594,10 @@ fn dictionary_access_restored_group_before_mode() {
     // refused, mode must not widen
     // back under the wrong group.
     std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o600)).unwrap();
-    super::restore_dictionary_access_with(&dict, Some((egid + 1, 0o640)), |_, _| false);
+    let mut standing = super::dictionary_standing_access(&dict).unwrap().unwrap();
+    standing.gid = egid + 1;
+    standing.mode = 0o640;
+    super::restore_dictionary_access_with(&dict, Some(standing), |_, _| false).unwrap();
     assert_eq!(
         std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
         0o600,
@@ -616,6 +623,156 @@ fn dictionary_access_restored_group_before_mode() {
         "zxqdictorderzz\n",
         "standing bytes intact after refusal"
     );
+}
+
+/// Batch 364: a grouped override
+/// dictionary shared by ACL keeps
+/// its named entries across add
+/// and remove, with mode and group
+/// (batches 334/362) — the engine
+/// replacement inode dropped them.
+#[cfg(target_os = "linux")]
+#[test]
+fn dictionary_acl_stands_across_add_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let dir = super::test_support::temp_dir("dict-acl");
+    let dict = dir.join("shared-dictionary.txt");
+    std::fs::write(&dict, "zxqdictaclazz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let acl = super::test_support::set_named_user_acl(&dict);
+    let mut v = view("A zxqdictaclbzz word.");
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    let (_, persisted) = v.add_to_dictionary("zxqdictaclbzz").unwrap();
+    assert_eq!(persisted, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        super::test_support::acl_of(&dict),
+        Some(acl.clone()),
+        "named ACL entries stand across the add"
+    );
+    v.remove_from_dictionary("zxqdictaclbzz").unwrap();
+    assert_eq!(
+        super::test_support::acl_of(&dict),
+        Some(acl),
+        "named ACL entries stand across the remove"
+    );
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "mode stands with the ACL"
+    );
+}
+
+/// Batch 364 R3 (Dot PR #383 R2
+/// P2): a folder default ACL with
+/// only base owner/group/other
+/// entries is mode-equivalent —
+/// the kernel omits the inherited
+/// access xattr on the engine's
+/// private publish, and the guard
+/// must not mistake that absence
+/// for a concurrent access change.
+/// Uncontended add/remove succeed
+/// and the standing grouped access
+/// survives.
+#[cfg(target_os = "linux")]
+#[test]
+fn dictionary_base_default_acl_save_stands() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let dir = super::test_support::temp_dir("dict-acl-base-default");
+    super::test_support::set_default_acl_base(&dir);
+    let dict = dir.join("grouped-dictionary.txt");
+    std::fs::write(&dict, "zxqdictbaseazz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(super::test_support::acl_of(&dict), None);
+    let mut v = view("A zxqdictbasebzz word.");
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    let (_, persisted) = v.add_to_dictionary("zxqdictbasebzz").unwrap();
+    assert_eq!(persisted, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "grouped mode stands across the add"
+    );
+    assert_eq!(super::test_support::acl_of(&dict), None);
+    v.remove_from_dictionary("zxqdictbasebzz").unwrap();
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "grouped mode stands across the remove"
+    );
+    assert_eq!(super::test_support::acl_of(&dict), None);
+}
+
+/// Batch 364 R2 (Dot PR #383 P2):
+/// an access change made during a
+/// dictionary save aborts the
+/// restore instead of being
+/// overwritten by the captured
+/// access — both on the source
+/// object before publication and
+/// on the landed inode at
+/// publication (the multi-chunk
+/// sync validates the same
+/// boundary before every chunk).
+#[cfg(target_os = "linux")]
+#[test]
+fn dictionary_access_change_at_publication_aborts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = super::test_support::temp_dir("dict-acl-change");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+    // Source leg: capture, then a
+    // newer ACL decision on the
+    // standing file before the
+    // engine writer runs.
+    let dict = dir.join("source-dictionary.txt");
+    std::fs::write(&dict, "zxqdictchgazz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    super::test_support::set_named_user_acl(&dict);
+    let standing = super::dictionary_standing_access(&dict).unwrap();
+    assert_eq!(mode_of(&dict), 0o600, "capture publishes private");
+    // ACL-only change at the same
+    // private mode: the named entry
+    // itself is the newer decision.
+    let newer = super::test_support::set_named_user_acl_with(&dict, 6, 0);
+    assert_eq!(mode_of(&dict), 0o600);
+    let refused = super::restore_dictionary_access(&dict, standing);
+    assert!(refused.is_err(), "source access change aborts the restore");
+    assert_eq!(
+        super::test_support::acl_of(&dict),
+        Some(newer),
+        "newer ACL stands exact, not overwritten"
+    );
+    assert_eq!(mode_of(&dict), 0o600, "mode not widened back");
+
+    // Landed leg: capture, the
+    // engine publish lands a private
+    // replacement inode, then a
+    // newer ACL decision lands on it
+    // before the restore.
+    let dict = dir.join("landed-dictionary.txt");
+    std::fs::write(&dict, "zxqdictchgbzz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    super::test_support::set_named_user_acl(&dict);
+    let standing = super::dictionary_standing_access(&dict).unwrap();
+    let landed = dir.join("landed-tmp.txt");
+    std::fs::write(&landed, "zxqdictchgbzz\nzxqdictchgczz\n").unwrap();
+    std::fs::set_permissions(&landed, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&landed, &dict).unwrap();
+    let newer = super::test_support::set_named_user_acl_with(&dict, 6, 0);
+    assert_eq!(mode_of(&dict), 0o600);
+    let refused = super::restore_dictionary_access(&dict, standing);
+    assert!(refused.is_err(), "landed access change aborts the restore");
+    assert_eq!(
+        super::test_support::acl_of(&dict),
+        Some(newer),
+        "newer landed ACL stands exact"
+    );
+    assert_eq!(mode_of(&dict), 0o600, "landed mode not widened back");
 }
 
 /// Batch 350: this app's own default

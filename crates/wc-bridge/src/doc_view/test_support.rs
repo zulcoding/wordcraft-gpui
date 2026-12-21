@@ -550,6 +550,151 @@ pub(super) fn gid_branch_named_in_child(test: &str, marker: &str) {
 }
 
 #[cfg(test)]
+/// Batch 364: POSIX ACL fixtures.
+/// Raw `system.posix_acl_access`
+/// bytes: version 2 header, then
+/// (tag, perm, id) entries —
+/// user-object, one named user
+/// (this process's uid, read),
+/// group-object, mask, other —
+/// matching a 0640 file whose
+/// named entry grants read beyond
+/// the group. Crafted directly so
+/// no `setfacl` binary is needed;
+/// the kernel validates on set.
+#[cfg(target_os = "linux")]
+fn acl_bytes_named_user(owner: u16, named: u16, group: u16, mask: u16, other: u16) -> Vec<u8> {
+    let uid = unsafe { libc::getuid() };
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    for (tag, perm, id) in [
+        (1u16, owner, u32::MAX),
+        (2, named, uid),
+        (4, group, u32::MAX),
+        (16, mask, u32::MAX),
+        (32, other, u32::MAX),
+    ] {
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&perm.to_le_bytes());
+        bytes.extend_from_slice(&id.to_le_bytes());
+    }
+    bytes
+}
+
+#[cfg(target_os = "linux")]
+fn set_xattr(path: &Path, name: &[u8], value: &[u8]) {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: setxattr on the
+    // NUL-terminated path/name with
+    // the value slice.
+    let rc = unsafe {
+        libc::setxattr(
+            c_path.as_ptr(),
+            name.as_ptr() as *const libc::c_char,
+            value.as_ptr() as *const libc::c_void,
+            value.len(),
+            0,
+        )
+    };
+    assert_eq!(
+        rc,
+        0,
+        "fixture ACL stands on {}: {}",
+        path.display(),
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Stand a named-user read ACL on
+/// a 0640 fixture file (batch 364)
+/// and return the exact bytes the
+/// kernel reports back.
+#[cfg(target_os = "linux")]
+pub(super) fn set_named_user_acl(path: &Path) -> Vec<u8> {
+    set_named_user_acl_with(path, 4, 4)
+}
+
+/// Stand a named-user ACL with the
+/// given named perm and mask on a
+/// fixture file (batch 364 R2: a
+/// newer access decision that must
+/// not be overwritten).
+#[cfg(target_os = "linux")]
+pub(super) fn set_named_user_acl_with(path: &Path, named: u16, mask: u16) -> Vec<u8> {
+    set_xattr(
+        path,
+        b"system.posix_acl_access\0",
+        &acl_bytes_named_user(6, named, 4, mask, 0),
+    );
+    acl_of(path).expect("fixture ACL reads back")
+}
+
+/// Stand a default ACL on a folder
+/// (batch 364): files created
+/// inside inherit the named-user
+/// entry, made effective when
+/// their mode widens.
+#[cfg(target_os = "linux")]
+pub(super) fn set_default_acl_base(dir: &Path) {
+    // Base entries only, no named
+    // entry and no mask (batch 364
+    // R3): the kernel omits the
+    // inherited access xattr on
+    // files created inside.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    for (tag, perm) in [(1u16, 7u16), (4, 5), (32, 0)] {
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&perm.to_le_bytes());
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    }
+    set_xattr(dir, b"system.posix_acl_default\0", &bytes);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn set_default_acl(dir: &Path) {
+    set_xattr(
+        dir,
+        b"system.posix_acl_default\0",
+        &acl_bytes_named_user(7, 4, 5, 5, 0),
+    );
+}
+
+/// The ACL bytes standing at
+/// `path`, `None` when it carries
+/// none (batch 364).
+#[cfg(target_os = "linux")]
+pub(super) fn acl_of(path: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: getxattr size query,
+    // then read into the sized buffer.
+    let size = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size <= 0 {
+        return None;
+    }
+    let mut bytes = vec![0u8; size as usize];
+    let read = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            bytes.as_mut_ptr() as *mut libc::c_void,
+            bytes.len(),
+        )
+    };
+    assert!(read > 0, "ACL read back on {}", path.display());
+    bytes.truncate(read as usize);
+    Some(bytes)
+}
+
 mod tests {
     use super::*;
 

@@ -703,6 +703,34 @@ fn standing_group_applied_before_mode_and_failure_refuses() {
     assert_eq!(mode_of(&tmp), 0o640, "same-group standing mode applied");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn override_preferences_acl_stands_through_save() {
+    // Batch 364: the override record
+    // keeps its mode and group
+    // (batch 356); its named ACL
+    // entries stand too instead of
+    // vanishing with the replaced
+    // inode.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("prefs-acl");
+    let path = dir.0.join("shared-preferences.json");
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let acl = super::test_support::set_named_user_acl(&path);
+    save_preferences(&path, &Preferences::default()).unwrap();
+    assert_eq!(
+        super::test_support::acl_of(&path),
+        Some(acl),
+        "named ACL entries stand across the preferences save"
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "mode stands with the ACL"
+    );
+}
+
 #[test]
 fn simulated_restart_restores_entry_without_dirtying() {
     let dir = TempDir::new("restart");
