@@ -8935,6 +8935,19 @@ pub struct DocumentView {
     /// dispatch zero, whatever the live home.
     #[cfg(test)]
     default_location_calls: usize,
+    /// Test-only serialization seam (batch
+    /// 372, Dot PR #390 R2 P3): when armed,
+    /// `save_to` runs it once after the
+    /// standing version is approved and
+    /// before serialization, so a change
+    /// landing in that window is proven
+    /// against the real save path — a
+    /// `save_to` that dropped the approved
+    /// expectation would clobber it and
+    /// fail the fixture. One shot. Never
+    /// compiled into the shipped bridge.
+    #[cfg(test)]
+    save_serialize_hook: Option<Box<dyn FnOnce()>>,
     /// Test-only fault injection (batch 95, Dot
     /// PR #112 P3): when armed with a count field
     /// name, the next replace act runs for real in
@@ -9144,6 +9157,8 @@ impl DocumentView {
             dictionary_save_calls: 0,
             #[cfg(test)]
             default_location_calls: 0,
+            #[cfg(test)]
+            save_serialize_hook: None,
             #[cfg(any(test, feature = "test-support"))]
             replace_reply_fault: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -30778,6 +30793,10 @@ impl DocumentView {
         // serialization must refuse, not
         // become the writer's new baseline.
         let expected = self.approved_standing(target)?;
+        #[cfg(test)]
+        if let Some(hook) = self.save_serialize_hook.take() {
+            hook();
+        }
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         let overwriting = target.exists();
         atomic_write_format_expected(
@@ -39337,6 +39356,39 @@ mod tests {
             std::fs::read_to_string(&target).unwrap(),
             "landed during serialization, longer\n"
         );
+    }
+
+    #[test]
+    fn save_refuses_change_landing_during_serialization() {
+        // Dot PR #390 R2 P3: the window
+        // fixture above calls approval and
+        // writer separately, so it would
+        // still pass if `save_to` dropped
+        // the approved expectation. This
+        // one goes through `save_to`
+        // itself, landing the external
+        // change from the serialization
+        // seam between approval and the
+        // writer: the save must refuse,
+        // the landed bytes stand, and the
+        // document stays dirty.
+        let dir = super::test_support::temp_dir("external-save-window");
+        let target = dir.join("notes.md");
+        std::fs::write(&target, "opened version\n").unwrap();
+        let mut v = DocumentView::open_path(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("mine ").unwrap();
+        let landed = target.clone();
+        v.save_serialize_hook = Some(Box::new(move || {
+            std::fs::write(&landed, "landed during serialization, longer\n").unwrap();
+        }));
+        let err = v.save().unwrap_err();
+        assert!(err.contains("changed while saving"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "landed during serialization, longer\n"
+        );
+        assert!(v.dirty());
     }
 
     #[test]
