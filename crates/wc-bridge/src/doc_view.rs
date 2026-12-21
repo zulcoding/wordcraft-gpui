@@ -3962,6 +3962,73 @@ fn write_preferences_temp(
     }
 }
 
+/// Apply an override file's standing
+/// group, then its standing mode, to
+/// the filled tmp through its kept
+/// handle (batch 356 round 2, Dot PR
+/// #375 P2): the fresh tmp inode takes
+/// the creator's group, so mode alone
+/// would keep 0640 while changing who
+/// may read. Group first, so the
+/// bytes never stand at the wider
+/// mode under another group; a group
+/// that cannot be kept refuses before
+/// the replace — never publish under
+/// another group as a fallback. The
+/// chown is a parameter (batch 357,
+/// Dot PR #375 P3) so the differing-
+/// group and failure legs are pinned
+/// deterministically even where the
+/// process belongs to one group only
+/// and a real differing-group fixture
+/// cannot stand.
+#[cfg(unix)]
+fn apply_standing_group_and_mode_with(
+    path: &Path,
+    tmp_file: &std::fs::File,
+    standing_gid: u32,
+    standing_mode: u32,
+    chown: impl FnOnce(&std::fs::File, u32) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let tmp_gid = tmp_file.metadata().map(|meta| meta.gid()).ok();
+    if tmp_gid != Some(standing_gid) {
+        chown(tmp_file, standing_gid).map_err(|e| {
+            format!(
+                "preferences file {} cannot keep its group while saving: {e} — \
+                 nothing was overwritten",
+                path.display()
+            )
+        })?;
+    }
+    tmp_file
+        .set_permissions(std::fs::Permissions::from_mode(standing_mode))
+        .map_err(|e| format!("preferences file {} cannot be written: {e}", path.display()))
+}
+
+/// [`apply_standing_group_and_mode_with`]
+/// with the real `fchown` (batch 357).
+#[cfg(unix)]
+fn apply_standing_group_and_mode(
+    path: &Path,
+    tmp_file: &std::fs::File,
+    standing_gid: u32,
+    standing_mode: u32,
+) -> Result<(), String> {
+    apply_standing_group_and_mode_with(path, tmp_file, standing_gid, standing_mode, |file, gid| {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: fchown on the kept tmp
+        // handle; uid (uid_t)-1 leaves
+        // the owner unchanged.
+        let rc = unsafe { libc::fchown(file.as_raw_fd(), !0, gid) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })
+}
+
 /// Save preferences to `path` (batch 42):
 /// the session record merged over whatever
 /// record then stands in the file (see
@@ -4179,42 +4246,17 @@ pub fn save_preferences_provenance(
         // under the tmp name.
         #[cfg(unix)]
         if !file_app_owned && let Some(standing) = identity {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            // Group first (Dot PR #375
-            // P2): the fresh tmp inode
-            // takes the creator's group,
-            // so mode alone would keep
-            // 0640 while changing who may
-            // read. Refuse before the
-            // replace when the standing
-            // group cannot be kept —
-            // never publish under another
-            // group as a fallback.
-            let tmp_gid = tmp_file.metadata().map(|meta| meta.gid()).ok();
-            if tmp_gid != Some(standing.gid) {
-                use std::os::unix::io::AsRawFd;
-                // SAFETY: fchown on the
-                // kept tmp handle; uid
-                // (uid_t)-1 leaves the
-                // owner unchanged.
-                let rc = unsafe { libc::fchown(tmp_file.as_raw_fd(), !0, standing.gid) };
-                if rc != 0 {
-                    let e = std::io::Error::last_os_error();
-                    let _ = std::fs::remove_file(&tmp_path);
-                    return Err(format!(
-                        "preferences file {} cannot keep its group while saving: {e} — \
-                         nothing was overwritten",
-                        path.display()
-                    ));
-                }
-            }
-            if let Err(e) = tmp_file.set_permissions(std::fs::Permissions::from_mode(standing.mode))
+            // Group, then mode, through
+            // the kept handle (batch 356
+            // round 2); any failure
+            // refuses here, before the
+            // rename, with the standing
+            // file untouched.
+            if let Err(e) =
+                apply_standing_group_and_mode(path, &tmp_file, standing.gid, standing.mode)
             {
                 let _ = std::fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "preferences file {} cannot be written: {e}",
-                    path.display()
-                ));
+                return Err(e);
             }
         }
         #[cfg(not(unix))]
