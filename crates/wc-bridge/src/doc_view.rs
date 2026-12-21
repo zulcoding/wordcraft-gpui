@@ -3755,6 +3755,22 @@ struct TargetIdentity {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    /// Ordinary Unix mode (batch 356):
+    /// a chmod under the save is a
+    /// change like any other, and an
+    /// override file's standing mode
+    /// is the mode its replacement
+    /// publishes.
+    #[cfg(unix)]
+    mode: u32,
+    /// Group owner (batch 356 round
+    /// 2, Dot PR #375 P2): preserving
+    /// an override file's 0640 mode
+    /// on a fresh inode whose group
+    /// differs still revokes the
+    /// collaborating group's read.
+    #[cfg(unix)]
+    gid: u32,
     len: u64,
     modified: Option<std::time::SystemTime>,
 }
@@ -3762,15 +3778,24 @@ struct TargetIdentity {
 fn target_identity(path: &Path) -> Option<TargetIdentity> {
     let meta = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
-    let (dev, ino) = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
+    let (dev, ino, mode, gid) = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        (
+            meta.dev(),
+            meta.ino(),
+            meta.permissions().mode() & 0o777,
+            meta.gid(),
+        )
     };
     Some(TargetIdentity {
         #[cfg(unix)]
         dev,
         #[cfg(unix)]
         ino,
+        #[cfg(unix)]
+        mode,
+        #[cfg(unix)]
+        gid,
         len: meta.len(),
         modified: meta.modified().ok(),
     })
@@ -3902,7 +3927,11 @@ fn check_standing_target(
 /// 0600 from the first byte: preferences
 /// can carry folder paths the user chose,
 /// so the file stays theirs.
-fn write_preferences_temp(path: &Path, target: &Path, text: &str) -> Result<PathBuf, String> {
+fn write_preferences_temp(
+    path: &Path,
+    target: &Path,
+    text: &str,
+) -> Result<(PathBuf, std::fs::File), String> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     let candidates = (0..16).map(|_| {
         target.with_file_name(format!(
@@ -3916,9 +3945,13 @@ fn write_preferences_temp(path: &Path, target: &Path, text: &str) -> Result<Path
     let written = tmp_file
         .write_all(text.as_bytes())
         .and_then(|()| tmp_file.sync_all());
-    drop(tmp_file);
     match written {
-        Ok(()) => Ok(tmp_path),
+        // The handle stands (batch 356):
+        // an override file's standing
+        // mode is applied through it
+        // immediately before the rename,
+        // never by pathname.
+        Ok(()) => Ok((tmp_path, tmp_file)),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp_path);
             Err(format!(
@@ -3987,7 +4020,7 @@ fn write_preferences_temp(path: &Path, target: &Path, text: &str) -> Result<Path
 /// the change was not saved, never claim
 /// it persisted.
 pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> {
-    save_preferences_owned(path, prefs, false)
+    save_preferences_provenance(path, prefs, false, false)
 }
 
 /// [`save_preferences`] with the
@@ -4006,6 +4039,45 @@ pub fn save_preferences_owned(
     path: &Path,
     prefs: &Preferences,
     app_owned: bool,
+) -> Result<(), String> {
+    save_preferences_provenance(path, prefs, app_owned, app_owned)
+}
+
+/// [`save_preferences_owned`] with the
+/// file's own provenance named
+/// separately from the folder's
+/// (batch 356, following batches
+/// 350/351): the default file this
+/// app owns republishes private
+/// 0600, but a standing file the
+/// user named through
+/// `WC_PREFERENCES` keeps its exact
+/// standing mode through the save —
+/// a shared 0640 record stayed
+/// readable by its group at load
+/// (batch 351) yet the first
+/// preference change silently
+/// republished it 0600 and revoked
+/// that sharing, where the
+/// dictionary override (batch 334),
+/// a mail-merge target (batch 333),
+/// and a document save (batch 326)
+/// all preserve the standing mode.
+/// The tmp still stands private
+/// while it is written; the
+/// standing mode is applied through
+/// its handle only after the
+/// commit identity — mode
+/// included — revalidates,
+/// immediately before the rename. A
+/// file that does not stand yet is
+/// created private either way: this
+/// app creates it.
+pub fn save_preferences_provenance(
+    path: &Path,
+    prefs: &Preferences,
+    app_owned: bool,
+    file_app_owned: bool,
 ) -> Result<(), String> {
     let mut cleaned = prefs.clone();
     cleaned.autocorrect = cleaned.autocorrect.cleaned();
@@ -4084,7 +4156,7 @@ pub fn save_preferences_owned(
                 text.len()
             ));
         }
-        let tmp_path = write_preferences_temp(path, &target, &text)?;
+        let (tmp_path, tmp_file) = write_preferences_temp(path, &target, &text)?;
         // The standing file the merge was
         // based on must still stand,
         // unchanged, at the rename; if it
@@ -4096,6 +4168,57 @@ pub fn save_preferences_owned(
             let _ = std::fs::remove_file(&tmp_path);
             continue;
         }
+        // Batch 356: only now, on the
+        // freshly revalidated identity,
+        // does the tmp take an override
+        // file's standing mode —
+        // through the kept handle,
+        // immediately before the
+        // rename, so the filled bytes
+        // never stand at the wider mode
+        // under the tmp name.
+        #[cfg(unix)]
+        if !file_app_owned && let Some(standing) = identity {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // Group first (Dot PR #375
+            // P2): the fresh tmp inode
+            // takes the creator's group,
+            // so mode alone would keep
+            // 0640 while changing who may
+            // read. Refuse before the
+            // replace when the standing
+            // group cannot be kept —
+            // never publish under another
+            // group as a fallback.
+            let tmp_gid = tmp_file.metadata().map(|meta| meta.gid()).ok();
+            if tmp_gid != Some(standing.gid) {
+                use std::os::unix::io::AsRawFd;
+                // SAFETY: fchown on the
+                // kept tmp handle; uid
+                // (uid_t)-1 leaves the
+                // owner unchanged.
+                let rc = unsafe { libc::fchown(tmp_file.as_raw_fd(), !0, standing.gid) };
+                if rc != 0 {
+                    let e = std::io::Error::last_os_error();
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(format!(
+                        "preferences file {} cannot keep its group while saving: {e} — \
+                         nothing was overwritten",
+                        path.display()
+                    ));
+                }
+            }
+            if let Err(e) = tmp_file.set_permissions(std::fs::Permissions::from_mode(standing.mode))
+            {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!(
+                    "preferences file {} cannot be written: {e}",
+                    path.display()
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = file_app_owned;
         if let Err(e) = std::fs::rename(&tmp_path, &target) {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(format!(

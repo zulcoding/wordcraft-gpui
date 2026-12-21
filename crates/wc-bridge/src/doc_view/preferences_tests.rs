@@ -337,11 +337,17 @@ fn fresh_config_creation_installs_private_modes() {
                 "standing nested {label} ancestor is never chmodded"
             );
         }
-        // A standing file widened since
-        // the last save is tightened
-        // again by the next one: the
-        // rename installs the private
-        // tmp, never the standing mode.
+        // Batch 356: a standing file
+        // the caller does not claim —
+        // an override the user named,
+        // shared 0644 here — keeps its
+        // exact mode through a save;
+        // only the app-owned default
+        // republishes private. Plain
+        // `save_preferences` claims no
+        // file ownership, exactly as it
+        // claims no folder ownership
+        // (batch 349).
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(
             path.parent().unwrap(),
@@ -368,9 +374,93 @@ fn fresh_config_creation_installs_private_modes() {
         save_preferences(&path, &Preferences::default()).unwrap();
         assert_eq!(
             mode_of(&path),
-            0o600,
-            "re-save tightens a widened preferences file"
+            0o644,
+            "unclaimed standing preferences keep their mode through a save"
         );
+        save_preferences_provenance(&path, &Preferences::default(), false, true).unwrap();
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "app-owned re-save tightens a widened preferences file"
+        );
+        // The same preservation through
+        // a link: the target's standing
+        // mode stands, the link stands.
+        let linked_target = root.join("linked-preferences.json");
+        std::fs::write(&linked_target, "{}").unwrap();
+        std::fs::set_permissions(&linked_target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let linked = root.join("preferences-link.json");
+        std::os::unix::fs::symlink(&linked_target, &linked).unwrap();
+        save_preferences(&linked, &Preferences::default()).unwrap();
+        assert_eq!(
+            mode_of(&linked_target),
+            0o640,
+            "linked override target keeps its standing mode"
+        );
+        assert!(
+            std::fs::symlink_metadata(&linked)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "preferences link stands through the save"
+        );
+        // Batch 356 round 2 (Dot PR
+        // #375 P2): mode alone is not
+        // the sharing — a fresh inode
+        // under another group keeps
+        // 0640 yet revokes the
+        // collaborating group's read.
+        // When this process belongs to
+        // a second group, stand the
+        // override file under it (the
+        // tmp would otherwise take the
+        // effective group) and pin the
+        // group, not just the mode,
+        // through the save.
+        {
+            use std::os::unix::fs::MetadataExt;
+            let egid = unsafe { libc::getegid() };
+            let alternate = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|status| {
+                    status
+                        .lines()
+                        .find(|line| line.starts_with("Groups:"))
+                        .map(|line| {
+                            line["Groups:".len()..]
+                                .split_whitespace()
+                                .filter_map(|g| g.parse::<u32>().ok())
+                                .collect::<Vec<_>>()
+                        })
+                })
+                .and_then(|groups| groups.into_iter().find(|g| *g != egid));
+            let grouped = root.join("grouped-preferences.json");
+            std::fs::write(&grouped, "{}").unwrap();
+            std::fs::set_permissions(&grouped, std::fs::Permissions::from_mode(0o640)).unwrap();
+            if let Some(gid) = alternate {
+                let c_path =
+                    std::ffi::CString::new(grouped.as_os_str().as_encoded_bytes()).unwrap();
+                let rc = unsafe { libc::chown(c_path.as_ptr(), !0, gid) };
+                assert_eq!(rc, 0, "fixture stands under the alternate group");
+                assert_eq!(
+                    std::fs::metadata(&grouped).unwrap().gid(),
+                    gid,
+                    "grouped fixture group read back before the save"
+                );
+            }
+            let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
+            save_preferences(&grouped, &Preferences::default()).unwrap();
+            assert_eq!(
+                std::fs::metadata(&grouped).unwrap().gid(),
+                standing_gid,
+                "override save keeps the standing group owner"
+            );
+            assert_eq!(
+                mode_of(&grouped),
+                0o640,
+                "grouped override keeps its standing mode"
+            );
+        }
         // Batch 349: plain
         // `save_preferences` claims no
         // folder ownership — provenance
