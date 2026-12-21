@@ -5879,6 +5879,53 @@ impl RecoveryState {
     /// the reservation stand or fall
     /// together.
     fn ensure_session_for(&mut self, doc: &mut DocumentView, recovery: PathBuf) {
+        let app_owned = untitled_recovery_app_owned(&recovery);
+        self.ensure_session_for_owned(doc, recovery, app_owned);
+    }
+
+    fn ensure_session_for_owned(
+        &mut self,
+        doc: &mut DocumentView,
+        recovery: PathBuf,
+        app_owned: bool,
+    ) {
+        // Batch 354: provisioning (and
+        // with it the batch-349 folder
+        // tightening) ran only when the
+        // reservation read invalid, so
+        // the app-owned untitled folder
+        // widened externally while a
+        // slot stood valid stayed
+        // group/world-accessible for
+        // the whole session — folder
+        // write lets another user
+        // unlink or replace the private
+        // slot copy and marker inside,
+        // and the timer writes the slot
+        // directly without provisioning.
+        // This reservation pass is the
+        // acting path that runs every
+        // refresh/timer pass, so it
+        // provisions/tightens first;
+        // provenance is the derivation
+        // (batch 349), a named
+        // document's folder is the
+        // user's and is never touched,
+        // and failure leaves reservation
+        // to refuse as it always has.
+        // Only a standing folder is
+        // tightened here: recreating a
+        // deleted folder before the
+        // validity check below would
+        // mask the deletion batch 337
+        // invalidates on (the marker
+        // repair would keep a written
+        // claim for a copy that went
+        // with the folder). Creation
+        // stays on the invalid path.
+        if doc.path().is_none() && recovery.parent().is_some_and(|parent| parent.is_dir()) {
+            let _ = provision_untitled_recovery_dir_owned(&recovery, app_owned);
+        }
         // Batch 337: an untitled
         // document's recovery folder is
         // the app's own (batch 318), and
@@ -5988,18 +6035,17 @@ impl RecoveryState {
             // document's recovery folder
             // may not stand yet (private
             // cache fallback on first
-            // run); provision it on this
-            // reservation path — never in
-            // discovery, which stays
-            // read-only. Failure leaves
-            // reservation to refuse as it
-            // always has: no slot, no
-            // autosave, nothing written.
+            // run, or deleted externally,
+            // batch 337); provision it on
+            // this reservation path —
+            // never in discovery, which
+            // stays read-only. Failure
+            // leaves reservation to refuse
+            // as it always has: no slot,
+            // no autosave, nothing
+            // written.
             if doc.path().is_none() {
-                let _ = provision_untitled_recovery_dir_owned(
-                    &recovery,
-                    untitled_recovery_app_owned(&recovery),
-                );
+                let _ = provision_untitled_recovery_dir_owned(&recovery, app_owned);
             }
             match reserve_fresh_session(&recovery) {
                 Some((path, lock)) => {
@@ -35978,6 +36024,44 @@ mod tests {
                 b"other instance recovery",
                 "the foreign copy survives this session's autosave"
             );
+            // Batch 354: the app-owned
+            // folder widened externally
+            // while this reservation
+            // stands valid is tightened
+            // by the next reservation
+            // pass, same slot kept; with
+            // no provenance claim the
+            // widened folder stands exact.
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode_of =
+                    |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+                let set_mode = |path: &Path, mode: u32| {
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+                };
+                set_mode(&parent, 0o775);
+                assert_eq!(mode_of(&parent), 0o775, "fixture stands widened");
+                state.ensure_session_for_owned(&mut doc, recovery.clone(), true);
+                assert_eq!(
+                    mode_of(&parent),
+                    0o700,
+                    "valid-session pass tightens the widened app folder"
+                );
+                assert_eq!(
+                    state.session.as_deref(),
+                    Some(slot2.as_path()),
+                    "the valid reservation is kept, not reallocated"
+                );
+                set_mode(&parent, 0o775);
+                state.ensure_session_for_owned(&mut doc, recovery.clone(), false);
+                assert_eq!(
+                    mode_of(&parent),
+                    0o775,
+                    "no provenance claim, widened folder stands exact"
+                );
+                state.ensure_session_for_owned(&mut doc, recovery.clone(), true);
+                assert_eq!(mode_of(&parent), 0o700, "app-owned pass tightens again");
+            }
             drop(other);
         }
         drop(state);
