@@ -1305,3 +1305,50 @@ fn cancel_drag_and_unarmed_drag_to_are_refused() {
     assert!(!v.drag_to(page, x_gamma + 0.1, y));
     assert_eq!(v.selected_text(), "beta ");
 }
+
+#[test]
+fn column_selection_mode_block_rows_and_rects() {
+    // Batch 427: Ctrl+Shift+F8's bridge act. The
+    // mode toggles on at the caret, plain arrow
+    // navigation extends the block row by row
+    // (the engine's caret dispatch), each row's
+    // segment is the block slice of that line —
+    // never the stream text between the corners —
+    // and the highlight rects shade the segments.
+    // Pure navigation: revision and dirty stand.
+    let mut v = view("aaaa bbbb\ncccc dddd\neeee ffff");
+    nav(&mut v, "caret.docStart", false);
+    let revision = v.content_revision();
+    assert!(!v.column_selection_mode());
+    assert!(v.column_selection_rows().is_empty());
+    assert!(v.toggle_column_selection().unwrap(), "mode on");
+    assert!(v.column_selection_mode());
+    nav(&mut v, "caret.down", false);
+    nav(&mut v, "caret.down", false);
+    for _ in 0..4 {
+        nav(&mut v, "caret.right", false);
+    }
+    let rows = v.column_selection_rows();
+    assert_eq!(rows.len(), 3, "one segment per line: {rows:?}");
+    assert!(rows[0].starts_with("aaa"), "row 1 slice: {rows:?}");
+    assert!(rows[1].starts_with("ccc"), "row 2 slice: {rows:?}");
+    assert!(rows[2].starts_with("eee"), "row 3 slice: {rows:?}");
+    for row in &rows {
+        assert!(
+            !row.contains("bbbb") && !row.contains("dddd") && !row.contains("ffff"),
+            "no stream text between corners: {rows:?}"
+        );
+    }
+    assert!(
+        v.selection_rects().len() >= 3,
+        "segment rects shade each row"
+    );
+    assert_eq!(v.content_revision(), revision, "pure navigation");
+    assert!(!v.dirty(), "pure navigation");
+    // Toggle off: mode ends, the block selection
+    // itself stands (arrows navigate normally
+    // again from here).
+    assert!(!v.toggle_column_selection().unwrap(), "mode off");
+    assert!(!v.column_selection_mode());
+    assert_eq!(v.column_selection_rows(), rows, "block stands");
+}

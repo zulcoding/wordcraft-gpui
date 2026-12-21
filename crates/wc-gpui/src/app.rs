@@ -20920,6 +20920,34 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Column selection (Word:
+                // Ctrl+Shift+F8, batch 427): the
+                // engine declares select.column on
+                // this chord, but the shell never
+                // wired it, so it did nothing in
+                // the document. The block starts
+                // at the caret and the arrow keys
+                // extend it; Esc ends the mode
+                // (below). A toggle, so once per
+                // deliberate press — a held repeat
+                // would flip the mode at repeat
+                // rate. Plain/Shift/Ctrl F8 stay
+                // unbound, Alt+F8 stays macros,
+                // and the panel guard makes it
+                // wait for Esc behind an open
+                // panel.
+                "f8" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    match self.doc.borrow_mut().toggle_column_selection() {
+                        Ok(true) => {
+                            self.status =
+                                "Column selection — arrow keys extend the block, Esc ends it".into()
+                        }
+                        Ok(false) => self.status = "Column selection off".into(),
+                        Err(e) => self.status = e,
+                    }
+                    cx.notify();
+                    return;
+                }
                 // Spike (Word: Ctrl+F3 collects,
                 // Ctrl+Shift+F3 inserts, batch 408):
                 // cut the selection onto the Spike,
@@ -21366,6 +21394,15 @@ impl Shell {
                     cx.notify();
                 } else if self.find_bar.is_some() {
                     self.close_find_bar(window, cx);
+                } else if self.doc.borrow().column_selection_mode() {
+                    // Esc ends column selection
+                    // (batch 427), as the status
+                    // promised when the mode began;
+                    // the block selection itself
+                    // stands.
+                    let _ = self.doc.borrow_mut().toggle_column_selection();
+                    self.status = "Column selection off".into();
+                    cx.notify();
                 } else if self.doc.borrow().header_footer_kind().is_some() {
                     self.close_header_footer_click(window, cx);
                 } else if self.doc.borrow().note_kind_at_caret().is_some() {
@@ -76296,6 +76333,131 @@ mod tests {
             assert!(shell.links_panel.is_some(), "alt-shift-x opens mark entry");
         });
         assert_eq!(state(cx).0, "caf é", "mark entry toggles nothing");
+    }
+
+    /// Batch 427: Ctrl+Shift+F8 column
+    /// selection (Word; the engine declares
+    /// select.column on the chord). The block
+    /// starts at the caret, plain arrows extend
+    /// it row by row, Esc ends the mode, a held
+    /// repeat never flips it, inexact variants
+    /// are inert, and behind an open panel the
+    /// chord waits for Esc.
+    #[gpui::test]
+    fn ctrl_shift_f8_column_selection(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("aaaa bbbb\ncccc dddd\neeee ffff"),
+                "batch427".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                (
+                    shell.doc.borrow().column_selection_mode(),
+                    shell.doc.borrow().column_selection_rows(),
+                    shell.status.clone(),
+                    shell.doc.borrow().content_revision(),
+                )
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = state(cx).3;
+
+        // The chord begins the mode at the caret;
+        // plain arrows extend the block.
+        cx.simulate_keystrokes("ctrl-shift-f8");
+        cx.run_until_parked();
+        let (on, _, status, rev) = state(cx);
+        assert!(on, "ctrl-shift-f8 begins column selection");
+        assert!(
+            status.contains("Column selection"),
+            "status names the mode: {status}"
+        );
+        assert_eq!(rev, revision, "pure navigation bumps no revision");
+        cx.simulate_keystrokes("down down right right right right");
+        cx.run_until_parked();
+        let (on, rows, _, rev) = state(cx);
+        assert!(on, "mode stands while extending");
+        assert_eq!(rows.len(), 3, "one segment per line: {rows:?}");
+        assert!(rows[0].starts_with("aaa"), "row 1 slice: {rows:?}");
+        assert!(rows[1].starts_with("ccc"), "row 2 slice: {rows:?}");
+        assert!(rows[2].starts_with("eee"), "row 3 slice: {rows:?}");
+        assert_eq!(rev, revision, "extending bumps no revision");
+
+        // Held repeat and inexact variants never
+        // flip the mode.
+        held(cx, "ctrl-shift-f8");
+        for chord in ["ctrl-f8", "shift-f8", "ctrl-alt-shift-f8"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert!(state(cx).0, "held/inexact keep the mode on");
+
+        // Esc ends the mode; the chord toggles it
+        // back on and off again.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let (on, rows_after, status, _) = state(cx);
+        assert!(!on, "esc ends column selection");
+        assert_eq!(rows_after, rows, "block selection stands after esc");
+        assert_eq!(status, "Column selection off");
+        cx.simulate_keystrokes("ctrl-shift-f8");
+        cx.run_until_parked();
+        assert!(state(cx).0, "chord begins it again");
+        cx.simulate_keystrokes("ctrl-shift-f8");
+        cx.run_until_parked();
+        assert!(!state(cx).0, "chord toggles it off");
+
+        // Behind an open comments panel with the
+        // document focused, the chord waits for
+        // Esc like the other edit chords.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("ctrl-shift-f8");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "ctrl-shift-f8 waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert!(
+                !shell.doc.borrow().column_selection_mode(),
+                "guarded chord begins nothing"
+            );
+        });
+        assert_eq!(state(cx).3, revision, "guarded chord bumps no revision");
     }
 
     /// Batch 415: Ctrl+Shift+8 / Ctrl+8 toggle
