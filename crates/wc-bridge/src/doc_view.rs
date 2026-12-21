@@ -30825,6 +30825,22 @@ impl DocumentView {
     }
 
     pub fn save_to(&mut self, target: &Path) -> Result<(), String> {
+        self.save_to_inner(target, None)
+    }
+
+    /// [`Self::save_to`] bound to the
+    /// standing version a confirmation
+    /// warning was shown for (batch
+    /// 375): a version landing while
+    /// the warning stood refuses
+    /// instead of being overwritten
+    /// under consent given for its
+    /// predecessor.
+    pub fn save_to_bound(&mut self, target: &Path, token: StandingToken) -> Result<(), String> {
+        self.save_to_inner(target, Some(token))
+    }
+
+    fn save_to_inner(&mut self, target: &Path, bound: Option<StandingToken>) -> Result<(), String> {
         let name = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -30861,6 +30877,7 @@ impl DocumentView {
         // serialization must refuse, not
         // become the writer's new baseline.
         let expected = self.approved_standing(target)?;
+        check_bound_standing(target, bound, expected)?;
         #[cfg(test)]
         if let Some(hook) = self.save_serialize_hook.take() {
             hook();
@@ -30914,6 +30931,23 @@ impl DocumentView {
     /// fine — protection guards editing, not reading — and
     /// the PDF carries no editable protection back.
     pub fn export_pdf(&mut self, target: &Path) -> Result<(), String> {
+        self.export_pdf_inner(target, None)
+    }
+
+    /// [`Self::export_pdf`] bound to
+    /// the standing version a
+    /// confirmation warning was shown
+    /// for (batch 375), as
+    /// [`Self::save_to_bound`].
+    pub fn export_pdf_bound(&mut self, target: &Path, token: StandingToken) -> Result<(), String> {
+        self.export_pdf_inner(target, Some(token))
+    }
+
+    fn export_pdf_inner(
+        &mut self,
+        target: &Path,
+        bound: Option<StandingToken>,
+    ) -> Result<(), String> {
         let name = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -30928,6 +30962,7 @@ impl DocumentView {
         // is approved as it stands before
         // generation, exactly as Save As.
         let expected = standing_snapshot(target);
+        check_bound_standing(target, bound, expected)?;
         #[cfg(test)]
         if let Some(hook) = self.save_serialize_hook.take() {
             hook();
@@ -34550,6 +34585,58 @@ fn standing_snapshot(target: &Path) -> Option<ExpectedStanding> {
         let _ = target;
         None
     }
+}
+
+/// Opaque standing-version token
+/// (batch 375): the snapshot a
+/// confirmation warning was shown
+/// for, carried by the shell from
+/// arming to confirming so consent
+/// covers exactly the version the
+/// user saw standing. Unix-only
+/// like [`standing_snapshot`]; on
+/// other platforms the token is
+/// empty and binds nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandingToken(Option<ExpectedStanding>);
+
+/// Capture the standing version of
+/// `target` as a [`StandingToken`].
+pub fn standing_token(target: &Path) -> StandingToken {
+    StandingToken(standing_snapshot(target))
+}
+
+impl StandingToken {
+    /// Whether the version this token
+    /// captured still stands at
+    /// `target`, unchanged.
+    pub fn still_stands(&self, target: &Path) -> bool {
+        *self == standing_token(target)
+    }
+}
+
+/// Refuse a bound write whose
+/// approved standing version is no
+/// longer the one the confirmation
+/// warning was shown for (batch
+/// 375). An empty (non-Unix) token
+/// binds nothing, as the snapshot
+/// itself does there.
+fn check_bound_standing(
+    target: &Path,
+    bound: Option<StandingToken>,
+    expected: Option<ExpectedStanding>,
+) -> Result<(), String> {
+    if let Some(StandingToken(Some(armed))) = bound
+        && expected != Some(armed)
+    {
+        return Err(format!(
+            "{} changed since the warning was shown — it was not \
+             overwritten; review the warning again before writing",
+            target.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The standing state a private
@@ -39682,6 +39769,71 @@ mod tests {
             "appeared during serialization\n"
         );
         assert!(v.dirty());
+    }
+
+    // Unix-only: the standing token is
+    // empty on other platforms, as the
+    // snapshot it wraps (batch 375).
+    #[cfg(unix)]
+    #[test]
+    fn bound_writes_refuse_change_landing_while_warning_stood() {
+        // Batch 375: a lossy confirmation
+        // warning binds the document
+        // revision (batch 14) but not the
+        // target's standing version, so a
+        // version landing while the user
+        // read the warning was overwritten
+        // under consent given for its
+        // predecessor. The token captured
+        // at arming now binds the writer.
+        let dir = super::test_support::temp_dir("bound-warning");
+        let source = dir.join("notes.md");
+        std::fs::write(&source, "opened version\n").unwrap();
+        let mut v = DocumentView::open_path(&source).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("mine ").unwrap();
+
+        // Save As .md: armed over the
+        // standing target, then a newer
+        // version lands before confirming.
+        let other = dir.join("other.md");
+        std::fs::write(&other, "standing other\n").unwrap();
+        let token = standing_token(&other);
+        assert!(token.still_stands(&other));
+        std::fs::write(&other, "landed while warning stood, longer\n").unwrap();
+        assert!(!token.still_stands(&other));
+        let err = v.save_to_bound(&other, token).unwrap_err();
+        assert!(err.contains("changed since the warning"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "landed while warning stood, longer\n",
+            "landed bytes stand"
+        );
+        assert_eq!(v.path(), Some(source.as_path()), "path unchanged");
+        assert!(v.dirty(), "refused bound save stays dirty");
+
+        // Export PDF: an absent target
+        // that appears while the warning
+        // stands is not overwritten.
+        let pdf = dir.join("out.pdf");
+        let token = standing_token(&pdf);
+        std::fs::write(&pdf, "%PDF-appeared").unwrap();
+        let err = v.export_pdf_bound(&pdf, token).unwrap_err();
+        assert!(err.contains("changed since the warning"), "{err}");
+        assert_eq!(std::fs::read_to_string(&pdf).unwrap(), "%PDF-appeared");
+
+        // Unchanged since arming: the
+        // bound write lands as before.
+        let token = standing_token(&other);
+        v.save_to_bound(&other, token).unwrap();
+        assert_eq!(v.path(), Some(other.as_path()));
+        assert!(!v.dirty());
+        let token = standing_token(&pdf);
+        v.export_pdf_bound(&pdf, token).unwrap();
+        assert!(
+            std::fs::read(&pdf).unwrap().starts_with(b"%PDF"),
+            "bound export lands over the version the warning covered"
+        );
     }
 
     #[test]
