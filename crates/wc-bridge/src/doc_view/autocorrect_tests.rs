@@ -580,3 +580,49 @@ fn phrase_from_refuses_and_one_word_entry_fires() {
     type_chars(&mut v, "wc ships ");
     assert_eq!(body_text(&v), "Wc ships ");
 }
+
+#[test]
+fn refused_special_char_keeps_autocap_continuation() {
+    // Batch 409: the special-character chords
+    // insert typed text, so the refusal is
+    // asked before `text.insert` runs (the
+    // batch-85 rule) — running it into the
+    // protection guard would clear the
+    // AutoCorrect continuation behind the
+    // auto-capitalised `I `, and the Backspace
+    // after unlocking would no longer restore
+    // the lowercase `i`. The landed leg pins
+    // the insert itself: one character, caret
+    // behind it.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(v.paragraph_text(), "I Tail");
+    let selection = v.paragraph_selection_bytes();
+    let revision = v.content_revision();
+    let dirty = v.dirty();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_special_char('\u{a9}').unwrap_err();
+    assert!(
+        err.contains("text.insert") && err.contains("protected"),
+        "refusal names the insert and the protection: {err}"
+    );
+    assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+    assert_eq!(v.dirty(), dirty);
+    v.session.doc.settings.protection = None;
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused insert"
+    );
+    assert!(v.insert_special_char('\u{a0}').unwrap(), "insert lands");
+    assert_eq!(v.paragraph_text(), "i\u{a0}Tail");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (3, 3),
+        "caret behind the two-byte nonbreaking space"
+    );
+}
