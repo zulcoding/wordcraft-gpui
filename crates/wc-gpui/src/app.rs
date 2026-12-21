@@ -5119,6 +5119,10 @@ fn dropped_picture(path: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DiscardAction {
     Open,
+    /// New blank document (batch 400): its own
+    /// consent — arming Open must never let
+    /// Ctrl+N discard, or the reverse.
+    New,
     Close,
     /// Recover is bound to the exact candidate path (Dot PR #21
     /// round 3 P2): arming Recover for candidate 1 must never
@@ -20207,6 +20211,18 @@ impl Shell {
                     self.open_links_panel(LinksMode::Print, window, cx);
                     return;
                 }
+                // New blank document (Word: Ctrl+N,
+                // batch 400): replaces the standing
+                // document, so the discard guard
+                // stands exactly as for Open, under
+                // its own consent. Deliberate — a
+                // held repeat would arm and then
+                // confirm the discard by itself.
+                // Ctrl+Shift+N above stays Normal.
+                "n" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.new_document(cx);
+                    return;
+                }
                 // Open (Word: Ctrl+O and Ctrl+F12,
                 // batch 398): the toolbar Open act,
                 // discard guard and picker pin
@@ -20996,6 +21012,39 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Ctrl+N (batch 400): a blank untitled
+    /// document replaces the standing one.
+    /// Preferences, clipboard, and the custom
+    /// dictionary carry across via
+    /// `replace_doc`, as for Open/Recover;
+    /// recovery state is rebuilt for the blank
+    /// document, so undecided candidates for
+    /// it are offered and the previous
+    /// document's copies stay on disk for its
+    /// next open. A dirty document arms its
+    /// own discard confirmation first — the
+    /// Open token is a different consent.
+    fn new_document(&mut self, cx: &mut Context<Self>) {
+        {
+            let doc = self.doc.borrow();
+            if !discard_allowed(&doc, &self.confirm_discard, DiscardAction::New) {
+                self.status =
+                    "Unsaved changes — Ctrl+S to save, or press Ctrl+N again to discard".into();
+                cx.notify();
+                return;
+            }
+        }
+        *self.confirm_discard.borrow_mut() = None;
+        let mut doc = DocumentView::blank();
+        self.recovery = RecoveryState::new(&mut doc);
+        self.status = match self.replace_doc(doc) {
+            Some(warning) => format!("New document; {warning}"),
+            None => "New document".into(),
+        };
+        self.painter.borrow_mut().clear_slots(cx);
+        cx.notify();
     }
 
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
@@ -72655,5 +72704,118 @@ mod tests {
         view.read_with(cx, |shell, _| {
             assert!(shell.changes_panel.is_some(), "changes stands");
         });
+    }
+
+    /// Batch 400: Ctrl+N makes a blank untitled
+    /// document — previously there was no way
+    /// to start one at all (the toolbar has
+    /// Open/Save As, startup is the sample).
+    /// A dirty document arms its own discard
+    /// confirmation: held repeats never
+    /// confirm, an edit re-arms, and the Open
+    /// token is a different consent.
+    #[gpui::test]
+    fn ctrl_n_new_blank_document(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.name.clone(),
+                    doc.path().map(|p| p.to_path_buf()),
+                    doc.dirty(),
+                    doc.body_text(),
+                    shell.status.clone(),
+                    shell.open_prompts,
+                    shell.save_as_prompts,
+                )
+            })
+        };
+        let held_ctrl_n = |cx: &mut gpui::VisualTestContext| {
+            let keystroke = gpui::Keystroke::parse("ctrl-n").unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Held and inexact variants replace
+        // nothing on the clean sample.
+        held_ctrl_n(cx);
+        cx.simulate_keystrokes("ctrl-alt-n");
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx).0,
+            "Sample",
+            "held/inexact Ctrl+N replaces nothing"
+        );
+
+        // Clean document: one press, blank
+        // untitled, clean, no path.
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        let (name, path, dirty, body, status, _, _) = state(cx);
+        assert_eq!(name, "Untitled.docx");
+        assert_eq!(path, None, "blank document has no path");
+        assert!(!dirty, "blank document is clean");
+        assert_eq!(body, "", "blank document body is empty");
+        assert_eq!(status, "New document");
+
+        // Save on the blank routes to Save As.
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(state(cx).6, 1, "Ctrl+S on blank prompts Save As");
+
+        // Dirty: first Ctrl+N arms, held repeat
+        // never confirms, an edit re-arms.
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        let (_, _, dirty, body, status, _, _) = state(cx);
+        assert!(dirty && body == "x", "dirty Ctrl+N arms, edits stand");
+        assert!(status.contains("press Ctrl+N again"), "{status}");
+        held_ctrl_n(cx);
+        assert_eq!(state(cx).3, "x", "held Ctrl+N never confirms");
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        assert_eq!(state(cx).3, "xy", "edit after arming re-arms");
+
+        // The Open token is a different consent:
+        // Ctrl+O arms Open instead of prompting,
+        // and the next Ctrl+N only re-arms New.
+        cx.simulate_keystrokes("ctrl-o");
+        cx.run_until_parked();
+        assert_eq!(state(cx).5, 0, "Ctrl+O arms its own consent");
+        assert_eq!(state(cx).3, "xy", "Ctrl+O discards nothing");
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        assert_eq!(state(cx).3, "xy", "Open consent does not authorize New");
+        cx.simulate_keystrokes("ctrl-n");
+        cx.run_until_parked();
+        let (name, _, dirty, body, status, _, _) = state(cx);
+        assert_eq!(name, "Untitled.docx", "confirming Ctrl+N replaces");
+        assert!(
+            !dirty && body.is_empty(),
+            "confirmed blank is clean and empty"
+        );
+        assert_eq!(status, "New document");
     }
 }
