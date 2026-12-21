@@ -19652,7 +19652,11 @@ impl Shell {
                 // too (batch 399) — the routing
                 // blocks below carry exact F12.
                 "f10" => extend && !ks.modifiers.alt,
-                "x" | "i" => extend && ks.modifiers.alt,
+                // Alt+Shift+D/T/P insert date/time/
+                // page fields (batch 414): edits, so
+                // they wait for Esc like the mark
+                // chords below.
+                "d" | "t" | "p" | "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
                 _ => false,
             };
@@ -19935,6 +19939,38 @@ impl Shell {
                 self.open_links_panel(LinksMode::Authorities, window, cx);
             }
             return;
+        }
+        // Insert date/time/page field (Word:
+        // Alt+Shift+D/T/P, batch 414): the pinned
+        // engine declares insert.dateField /
+        // timeField / pageField on these chords,
+        // but the shell never wired them, so they
+        // did nothing in the document. The panel's
+        // own insert act runs, so the refusal-first
+        // bridge guard, selection replacement,
+        // computed result, and status wording are
+        // the panel's by construction. One field
+        // per deliberate press: a held chord's
+        // key-repeat would stack fields at repeat
+        // rate. Ctrl+Shift+D/T/P stay double
+        // underline / hanging indent / size —
+        // Word for Mac's variants are not taken
+        // over the Windows chords this shell
+        // already wires.
+        if extend && ks.modifiers.alt && !cmd_mod {
+            let kind = match ks.key.as_str() {
+                "d" => Some(FieldKind::Date),
+                "t" => Some(FieldKind::Time),
+                "p" => Some(FieldKind::Page),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                if !ev.is_held {
+                    self.field_insert_click(Some(kind));
+                }
+                cx.notify();
+                return;
+            }
         }
         // Equation (Word: Alt+=, batch 28) opens the
         // equations panel over the selection.
@@ -75098,5 +75134,139 @@ mod tests {
                 "held/inexact go-back alias moves nothing"
             );
         });
+    }
+
+    /// Batch 414: Alt+Shift+D/T/P insert the
+    /// DATE / TIME / PAGE field at the caret
+    /// (Word; the engine declares
+    /// insert.dateField / timeField / pageField
+    /// on these chords). One field per
+    /// deliberate press, selection replaced as
+    /// the panel insert does, inexact variants
+    /// inert, and behind an open panel they
+    /// wait for Esc like the other edit chords.
+    #[gpui::test]
+    fn alt_shift_dtp_insert_date_time_page_fields(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch414".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let fields = shell.doc.borrow_mut().fields_state().body_fields;
+                let revision = shell.doc.borrow().content_revision();
+                let body = shell.doc.borrow().body_text();
+                (fields, shell.status.clone(), revision, body)
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Each chord inserts its field, result
+        // computed, status naming the instruction
+        // exactly as the panel insert does.
+        for (chord, instr, count) in [
+            ("alt-shift-p", "PAGE", 1),
+            ("alt-shift-d", "DATE", 2),
+            ("alt-shift-t", "TIME", 3),
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            let (fields, status, _, _) = state(cx);
+            assert_eq!(fields, count, "{chord} inserts one field");
+            assert_eq!(
+                status,
+                format!("Inserted {{ {instr} }} field"),
+                "{chord} status names the field"
+            );
+        }
+        assert!(
+            state(cx).3.starts_with("alpha beta1"),
+            "PAGE result stands computed: {:?}",
+            state(cx).3
+        );
+
+        // Held repeat and inexact variants insert
+        // nothing and bump no revision.
+        let revision = state(cx).2;
+        held(cx, "alt-shift-d");
+        held(cx, "alt-shift-p");
+        for chord in ["ctrl-alt-shift-d", "ctrl-alt-shift-t", "ctrl-alt-shift-p"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx).0, 3, "held/inexact insert nothing");
+        assert_eq!(state(cx).2, revision, "held/inexact bump no revision");
+
+        // A standing selection is replaced, as
+        // the panel insert replaces it; one undo
+        // restores the selected text and fields.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-p");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 1, "selection replaced by one PAGE field");
+        assert!(
+            !state(cx).3.contains("alpha"),
+            "selected text replaced: {:?}",
+            state(cx).3
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 3, "undo restores the replaced fields");
+        assert!(
+            state(cx).3.starts_with("alpha beta1"),
+            "undo restores the text: {:?}",
+            state(cx).3
+        );
+
+        // Behind an open comments panel with the
+        // document focused, the chords wait for
+        // Esc like the other edit chords.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let revision = state(cx).2;
+        cx.simulate_keystrokes("alt-shift-d");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-shift-d waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        assert_eq!(state(cx).0, 3, "guarded chord inserts nothing");
+        assert_eq!(state(cx).2, revision, "guarded chord bumps no revision");
     }
 }
