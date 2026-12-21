@@ -669,3 +669,78 @@ fn refused_new_paragraph_keeps_autocap_continuation() {
     assert!(v.new_paragraph().unwrap(), "paragraph split lands");
     assert_eq!(v.paragraph_text(), "Tail", "caret in the new paragraph");
 }
+
+#[test]
+fn refused_deletes_keep_autocap_continuation_and_redo() {
+    // Batch 421: the delete wrappers were the
+    // last keyboard edits dispatching straight
+    // into the protection guard (Dot PR #439
+    // note) — a refused Backspace/Delete
+    // cleared the AutoCorrect continuation
+    // behind the auto-capitalised `I ` and the
+    // redo stack before the engine refused.
+    // The refusal is asked first now, for all
+    // five delete commands sharing
+    // `delete_key`; the landed legs pin the
+    // deletes themselves.
+    type Delete = fn(&mut DocumentView) -> Result<bool, String>;
+    let deletes: [(&str, Delete); 5] = [
+        ("text.backspace", DocumentView::backspace),
+        ("text.delete", DocumentView::delete_forward),
+        ("text.deleteWordBack", DocumentView::delete_word_back),
+        ("text.deleteWordForward", DocumentView::delete_word_forward),
+        (
+            "text.deleteSentenceBack",
+            DocumentView::delete_sentence_back,
+        ),
+    ];
+    for (command, delete) in deletes {
+        let mut v = view("Tail");
+        v.insert_text("i").unwrap();
+        v.insert_text(" ").unwrap();
+        assert_eq!(v.paragraph_text(), "I Tail");
+        let selection = v.paragraph_selection_bytes();
+        let revision = v.content_revision();
+        let dirty = v.dirty();
+        v.session.doc.settings.protection = Some("readOnly".into());
+        let err = delete(&mut v).unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "refusal names {command} and the protection: {err}"
+        );
+        assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+        assert_eq!(v.dirty(), dirty);
+        v.session.doc.settings.protection = None;
+        v.backspace().unwrap();
+        assert_eq!(
+            v.paragraph_text(),
+            "iTail",
+            "the lowercase-i reversal survives the refused {command}"
+        );
+    }
+    // Seeded redo: a refused delete must not
+    // clear the stack it never edited.
+    let mut v = view("alpha beta");
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), "Xalpha beta");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha beta");
+    assert!(v.can_redo(), "redo seeded");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.delete_word_forward().unwrap_err();
+    assert!(
+        err.contains("text.deleteWordForward") && err.contains("protected"),
+        "refusal names the command and the protection: {err}"
+    );
+    v.session.doc.settings.protection = None;
+    assert!(v.can_redo(), "refused delete keeps the redo stack");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), "Xalpha beta", "redo reapplies");
+    // Landed leg: the delete itself still
+    // lands once unprotected.
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(v.delete_word_back().unwrap(), "word delete lands");
+    assert_eq!(v.paragraph_text(), "Xalpha ");
+}

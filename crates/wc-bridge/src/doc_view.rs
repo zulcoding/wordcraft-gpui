@@ -10550,6 +10550,21 @@ impl DocumentView {
     }
 
     fn delete_key(&mut self, id: &str) -> Result<bool, String> {
+        // Batch 421: refusal-first, like the
+        // break chords and Enter — running a
+        // delete command into the protection
+        // guard would clear the AutoCorrect
+        // continuation and the redo stack
+        // before the engine refuses, so a
+        // read-only Backspace/Delete (plain,
+        // word, or sentence) silently ate
+        // state it never edited. The delete
+        // specs carry no enabled predicate,
+        // so a boundary no-op still answers
+        // Ok(false) below, unnamed.
+        if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let undo_mark_before = self.session.undo_mark();
         let sel_before = self.session.sel.clone();
         self.note_merge_preview_history();
