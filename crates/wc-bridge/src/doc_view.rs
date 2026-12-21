@@ -8768,6 +8768,26 @@ enum TocAction {
 /// position to keep when no probe was placed.
 type SelProbe = (bool, Option<String>, Option<Pos>);
 
+/// The engine clipboard a document switch carries
+/// into the next document (batch 389): the rich
+/// fragment a copy/cut retained, plus its plain
+/// text and HTML/RTF mirrors. Upstream keeps one
+/// session for every open document and shares this
+/// state across them; this shell builds a session
+/// per document, so `replace_doc` hands the carry
+/// over explicitly — otherwise the shell's copy
+/// tag still matches after Open/Recover while the
+/// new session holds no fragment, and a copied
+/// picture pastes nothing and formatted text
+/// pastes plain. Opaque to the shell: it only
+/// moves the value between documents.
+pub struct ClipboardCarry {
+    fragment: Option<wordcraft_engine::doc::edit::Fragment>,
+    text: String,
+    html: String,
+    rtf: String,
+}
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -19669,6 +19689,38 @@ impl DocumentView {
     pub fn cut_plain(&mut self) -> Result<String, String> {
         self.run("edit.cut", serde_json::json!({}))?;
         Ok(self.session.clipboard_text.clone())
+    }
+
+    /// Snapshot the engine clipboard for a document
+    /// switch (batch 389). The fragment clones with
+    /// its media (shared byte stores), so a copied
+    /// picture survives the switch; the mirrors keep
+    /// the engine's own match checks describing the
+    /// same copy the shell tagged.
+    pub fn clipboard_snapshot(&self) -> ClipboardCarry {
+        ClipboardCarry {
+            fragment: self.session.clipboard.clone(),
+            text: self.session.clipboard_text.clone(),
+            html: self.session.clipboard_html.clone(),
+            rtf: self.session.clipboard_rtf.clone(),
+        }
+    }
+
+    /// Install a carried clipboard into this
+    /// document's session (batch 389), replacing
+    /// whatever copy it held: the shell's latest
+    /// copy tag names the carried copy, never a
+    /// fragment this session retained earlier.
+    /// Style-based formatting in the fragment
+    /// resolves against this document's styles, as
+    /// a paste from another document does; direct
+    /// formatting, pictures, and tables ride the
+    /// fragment itself.
+    pub fn restore_clipboard(&mut self, carry: ClipboardCarry) {
+        self.session.clipboard = carry.fragment;
+        self.session.clipboard_text = carry.text;
+        self.session.clipboard_html = carry.html;
+        self.session.clipboard_rtf = carry.rtf;
     }
 
     pub fn paste_plain(&mut self, text: &str) -> Result<(), String> {
