@@ -10732,6 +10732,17 @@ impl DocumentView {
     /// stack; a caret with no code or
     /// character before it refuses by name
     /// from the engine and edits nothing.
+    /// Adjacent hex is Word's own ambiguity
+    /// (batch 426, Dot PR #444 P3): the
+    /// caret scan takes the longest hex
+    /// suffix, so `café` toggles to
+    /// `caf00E9` and an unselected second
+    /// press reads `F00E9`, consuming the
+    /// `f` — Microsoft documents the same
+    /// trap and its remedy, select just
+    /// the code before pressing Alt+X;
+    /// selecting exactly `00E9` restores
+    /// `café`.
     pub fn toggle_unicode(&mut self) -> Result<bool, String> {
         if let Some(refusal) = self.refusal_at("text.toggleUnicode", self.session.sel.clone()) {
             return Err(refusal);
