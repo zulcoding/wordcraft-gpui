@@ -579,6 +579,74 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
     })
 }
 
+/// The engine-declared Word alias chords
+/// (batch 413): Shift+F12 and Alt+Shift+F2
+/// save, Ctrl+Alt+F2 opens, Ctrl+F2 and
+/// Ctrl+Alt+I print, Ctrl+Alt+Z goes back —
+/// the pinned engine declares each beside its
+/// primary chord (`file.save`, `file.open`,
+/// `file.print`, `edit.goBack`), but the shell
+/// never wired the aliases, so they did
+/// nothing anywhere. Each handler normalizes
+/// the exact alias to its Ctrl+S / Ctrl+O /
+/// Ctrl+P / Shift+F5 twin before any routing,
+/// like the classic clipboard chords above, so
+/// the discard guard, picker pins, panel
+/// guards, and held-repeat behavior are the
+/// twin's by construction, never a parallel
+/// path that can drift. Inexact variants
+/// (another modifier added, plain F2, Alt+F12)
+/// are not these chords and keep their
+/// existing routes.
+fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
+    let ks = &ev.keystroke;
+    let m = ks.modifiers;
+    if m.function {
+        return None;
+    }
+    let cmd = m.control || m.platform;
+    let (key, modifiers) = match (ks.key.as_str(), cmd, m.alt, m.shift) {
+        ("f12", false, false, true) | ("f2", false, true, true) => (
+            "s",
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        ),
+        ("f2", true, true, false) => (
+            "o",
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        ),
+        ("f2", true, false, false) | ("i", true, true, false) => (
+            "p",
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        ),
+        ("z", true, true, false) => (
+            "f5",
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ),
+        _ => return None,
+    };
+    Some(KeyDownEvent {
+        keystroke: gpui::Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: None,
+        },
+        is_held: ev.is_held,
+        prefer_character_input: false,
+    })
+}
+
 /// Save As (Word: F12, batch 398): the exact
 /// unmodified chord, shared by the document and
 /// every panel/find handler that already takes
@@ -10527,6 +10595,11 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.page_setup_panel_key(&ev, window, cx);
         }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
+            return self.page_setup_panel_key(&ev, window, cx);
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -10712,6 +10785,11 @@ impl Shell {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
         if let Some(ev) = classic_clipboard_key(ev) {
+            return self.picture_panel_key(&ev, window, cx);
+        }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
             return self.picture_panel_key(&ev, window, cx);
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11336,6 +11414,11 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.comments_panel_key(&ev, window, cx);
         }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
+            return self.comments_panel_key(&ev, window, cx);
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11727,6 +11810,11 @@ impl Shell {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
         if let Some(ev) = classic_clipboard_key(ev) {
+            return self.changes_panel_key(&ev, window, cx);
+        }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
             return self.changes_panel_key(&ev, window, cx);
         }
         // Batch 398: F12 is Save As here exactly as
@@ -17788,6 +17876,11 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.links_panel_key(&ev, window, cx);
         }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
+            return self.links_panel_key(&ev, window, cx);
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -19042,6 +19135,11 @@ impl Shell {
         if let Some(ev) = classic_clipboard_key(ev) {
             return self.find_bar_key(&ev, window, cx);
         }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
+            return self.find_bar_key(&ev, window, cx);
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -19297,6 +19395,11 @@ impl Shell {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
         if let Some(ev) = classic_clipboard_key(ev) {
+            return self.on_key_down(&ev, window, cx);
+        }
+        // Batch 413: Word alias chords act
+        // exactly as their twins here.
+        if let Some(ev) = word_alias_key(ev) {
             return self.on_key_down(&ev, window, cx);
         }
         let ks = &ev.keystroke;
@@ -58394,11 +58497,9 @@ mod tests {
             "ctrl-alt-v",
             "ctrl-alt-a",
             "ctrl-alt-b",
-            "ctrl-alt-i",
             "ctrl-alt-u",
             "ctrl-alt-s",
             "ctrl-alt-shift-s",
-            "ctrl-alt-z",
             "ctrl-alt-l",
             "ctrl-alt-e",
             "ctrl-alt-j",
@@ -74331,10 +74432,8 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(counts(cx), (1, 0), "F12 requests one Save As prompt");
         held(cx, "f12");
-        for chord in ["alt-f12", "shift-f12"] {
-            cx.simulate_keystrokes(chord);
-            cx.run_until_parked();
-        }
+        cx.simulate_keystrokes("alt-f12");
+        cx.run_until_parked();
         assert_eq!(counts(cx), (1, 0), "held/inexact F12 requests nothing");
 
         // Ctrl+O and Ctrl+F12 are Open on the clean
@@ -74465,10 +74564,8 @@ mod tests {
                     concat!($panel, ": F12 prompts Save As like Ctrl+Shift+S")
                 );
                 held_f12(cx);
-                for chord in ["shift-f12", "alt-f12"] {
-                    cx.simulate_keystrokes(chord);
-                    cx.run_until_parked();
-                }
+                cx.simulate_keystrokes("alt-f12");
+                cx.run_until_parked();
                 assert_eq!(
                     prompts(cx),
                     before + 2,
@@ -74871,6 +74968,134 @@ mod tests {
                 shell.recovery.offer_paths(),
                 vec![untitled_recovery.clone()],
                 "candidate still offered after autosave"
+            );
+        });
+    }
+
+    /// Batch 413: the engine-declared Word
+    /// alias chords — Shift+F12 / Alt+Shift+F2
+    /// save, Ctrl+Alt+F2 opens, Ctrl+F2 /
+    /// Ctrl+Alt+I print, Ctrl+Alt+Z goes back.
+    /// Each acts exactly as its Ctrl+S / Ctrl+O
+    /// / Ctrl+P / Shift+F5 twin (normalization
+    /// before routing), deliberate presses only;
+    /// inexact variants stay inert.
+    #[gpui::test]
+    fn word_alias_chords_save_open_print_goback(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let counts = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| (shell.save_as_prompts, shell.open_prompts))
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Save aliases on the pathless sample
+        // route to Save As exactly as Ctrl+S.
+        cx.simulate_keystrokes("shift-f12");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (1, 0), "Shift+F12 saves like Ctrl+S");
+        cx.simulate_keystrokes("alt-shift-f2");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 0), "Alt+Shift+F2 saves like Ctrl+S");
+        held(cx, "shift-f12");
+        held(cx, "alt-shift-f2");
+        for chord in ["alt-f12", "shift-f2", "alt-f2", "ctrl-shift-f2"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            counts(cx),
+            (2, 0),
+            "held/inexact save aliases request nothing"
+        );
+
+        // Open alias prompts like Ctrl+O.
+        cx.simulate_keystrokes("ctrl-alt-f2");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (2, 1), "Ctrl+Alt+F2 opens like Ctrl+O");
+        held(cx, "ctrl-alt-f2");
+        assert_eq!(counts(cx), (2, 1), "held Ctrl+Alt+F2 requests nothing");
+
+        // Print aliases open Ctrl+P's panel.
+        for chord in ["ctrl-f2", "ctrl-alt-i"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.links_panel.as_ref().map(|panel| panel.mode),
+                    Some(LinksMode::Print),
+                    "{chord} opens the print panel"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        held(cx, "ctrl-f2");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "held Ctrl+F2 opens nothing");
+        });
+
+        // Behind the links panel the save alias
+        // still saves as Ctrl+S does, while the
+        // open alias waits like Ctrl+O.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-f12");
+        cx.run_until_parked();
+        assert_eq!(
+            counts(cx),
+            (3, 1),
+            "Shift+F12 in the panel saves like Ctrl+S"
+        );
+        cx.simulate_keystrokes("ctrl-alt-f2");
+        cx.run_until_parked();
+        assert_eq!(counts(cx), (3, 1), "Ctrl+Alt+F2 behind the panel waits");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Go-back alias cycles to the last edit
+        // like Shift+F5; held and inexact inert.
+        cx.simulate_keystrokes("ctrl-home");
+        cx.simulate_keystrokes("x");
+        cx.simulate_keystrokes("ctrl-end");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                (1, 1),
+                "Ctrl+Alt+Z goes back to the edit"
+            );
+        });
+        held(cx, "ctrl-alt-z");
+        cx.simulate_keystrokes("ctrl-alt-shift-z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                (1, 1),
+                "held/inexact go-back alias moves nothing"
             );
         });
     }
