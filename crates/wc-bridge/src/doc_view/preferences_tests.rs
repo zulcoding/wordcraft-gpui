@@ -718,7 +718,13 @@ fn override_preferences_acl_stands_through_save() {
     std::fs::write(&path, "{}").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     let acl = super::test_support::set_named_user_acl(&path);
+    super::test_support::set_user_xattr(&path, b"user.wordcraft_tag\0", b"shared");
     save_preferences(&path, &Preferences::default()).unwrap();
+    assert_eq!(
+        super::test_support::user_xattr_of(&path, c"user.wordcraft_tag"),
+        Some(b"shared".to_vec()),
+        "user xattr stands across the preferences save"
+    );
     assert_eq!(
         super::test_support::acl_of(&path),
         Some(acl),

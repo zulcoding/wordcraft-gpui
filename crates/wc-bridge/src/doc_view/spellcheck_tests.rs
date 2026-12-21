@@ -573,15 +573,20 @@ fn dictionary_access_restored_group_before_mode() {
         "capture makes publication private regardless of standing group"
     );
     standing.gid = egid + 1;
-    super::restore_dictionary_access_with(&dict, Some(standing), |file, gid| {
-        assert_eq!(gid, egid + 1);
-        assert_eq!(
-            file.metadata().unwrap().permissions().mode() & 0o7777,
-            0o600,
-            "mode still private when group is applied"
-        );
-        true
-    })
+    super::restore_dictionary_access_with(
+        &dict,
+        Some(standing),
+        |file, gid| {
+            assert_eq!(gid, egid + 1);
+            assert_eq!(
+                file.metadata().unwrap().permissions().mode() & 0o7777,
+                0o600,
+                "mode still private when group is applied"
+            );
+            true
+        },
+        super::apply_user_xattrs,
+    )
     .unwrap();
     assert_eq!(
         std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
@@ -597,7 +602,13 @@ fn dictionary_access_restored_group_before_mode() {
     let mut standing = super::dictionary_standing_access(&dict).unwrap().unwrap();
     standing.gid = egid + 1;
     standing.mode = 0o640;
-    super::restore_dictionary_access_with(&dict, Some(standing), |_, _| false).unwrap();
+    super::restore_dictionary_access_with(
+        &dict,
+        Some(standing),
+        |_, _| false,
+        super::apply_user_xattrs,
+    )
+    .unwrap();
     assert_eq!(
         std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
         0o600,
@@ -641,6 +652,7 @@ fn dictionary_acl_stands_across_add_remove() {
     std::fs::write(&dict, "zxqdictaclazz\n").unwrap();
     std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
     let acl = super::test_support::set_named_user_acl(&dict);
+    super::test_support::set_user_xattr(&dict, b"user.wordcraft_tag\0", b"team");
     let mut v = view("A zxqdictaclbzz word.");
     v.wire_custom_dictionary(&dict).unwrap();
     v.set_paragraph_selection_bytes(3, 3);
@@ -651,6 +663,11 @@ fn dictionary_acl_stands_across_add_remove() {
         Some(acl.clone()),
         "named ACL entries stand across the add"
     );
+    assert_eq!(
+        super::test_support::user_xattr_of(&dict, c"user.wordcraft_tag"),
+        Some(b"team".to_vec()),
+        "user xattr stands across the add"
+    );
     v.remove_from_dictionary("zxqdictaclbzz").unwrap();
     assert_eq!(
         super::test_support::acl_of(&dict),
@@ -658,9 +675,99 @@ fn dictionary_acl_stands_across_add_remove() {
         "named ACL entries stand across the remove"
     );
     assert_eq!(
+        super::test_support::user_xattr_of(&dict, c"user.wordcraft_tag"),
+        Some(b"team".to_vec()),
+        "user xattr stands across the remove"
+    );
+    assert_eq!(
         std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
         0o640,
         "mode stands with the ACL"
+    );
+}
+
+/// Batch 367 R3 (Dot PR #386 P2):
+/// a persistent xattr write
+/// failure — every apply fails
+/// after an earlier attribute
+/// succeeded, after the engine
+/// already replaced the inode —
+/// must not report a saved
+/// dictionary with partial tags,
+/// and must not need new space to
+/// recover: the reserved standing
+/// inode renames back, so old
+/// bytes, both attributes, ACL,
+/// and mode stand throughout and
+/// the error propagates.
+#[cfg(target_os = "linux")]
+#[test]
+fn dictionary_xattr_failure_rolls_back_old_contents() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = super::test_support::temp_dir("dict-xattr-rollback");
+    let dict = dir.join("tagged-dictionary.txt");
+    std::fs::write(&dict, "zxqdictoldzz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let acl = super::test_support::set_named_user_acl(&dict);
+    super::test_support::set_user_xattr(&dict, b"user.wordcraft_a\0", b"one");
+    super::test_support::set_user_xattr(&dict, b"user.wordcraft_b\0", b"two");
+    let standing = super::dictionary_standing_access(&dict).unwrap();
+    // The engine publish lands a
+    // private replacement inode with
+    // new bytes and no xattrs.
+    let landed = dir.join("landed-tmp.txt");
+    std::fs::write(&landed, "zxqdictoldzz\nzxqdictnewzz\n").unwrap();
+    std::fs::set_permissions(&landed, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&landed, &dict).unwrap();
+    // Fault injection: persistent
+    // failure — the first attribute
+    // lands, then every apply fails
+    // (quota/space exhausted), so a
+    // rollback needing a new inode
+    // or metadata allocation would
+    // fail too.
+    let refused = super::restore_dictionary_access_with(
+        &dict,
+        standing,
+        |_, _| true,
+        |file, xattrs| {
+            super::apply_user_xattrs(file, &xattrs[..1].to_vec())?;
+            Err("injected xattr failure".into())
+        },
+    );
+    let err = refused.unwrap_err();
+    assert!(
+        err.contains("previous contents and attributes were restored"),
+        "failure propagates with rollback: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        "zxqdictoldzz\n",
+        "old contents stand, not the landed bytes"
+    );
+    assert_eq!(
+        super::test_support::user_xattr_of(&dict, c"user.wordcraft_a"),
+        Some(b"one".to_vec()),
+        "first attribute stands"
+    );
+    assert_eq!(
+        super::test_support::user_xattr_of(&dict, c"user.wordcraft_b"),
+        Some(b"two".to_vec()),
+        "second attribute stands, not partial"
+    );
+    assert_eq!(super::test_support::acl_of(&dict), Some(acl), "ACL stands");
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "mode stands"
+    );
+    assert!(
+        std::fs::read_dir(&dir).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".wc-dict-reserve-")),
+        "no reserve name lingers"
     );
 }
 
