@@ -20132,6 +20132,16 @@ impl Shell {
         // document.
         let standing = self.doc.borrow().preferences_snapshot();
         doc.restore_preferences(standing);
+        // The clipboard follows the shell, not the
+        // document (batch 389): a copy made before
+        // Open/Recover still pastes rich into the
+        // new document, as it does across upstream's
+        // shared session. Without the carry the
+        // shell's copy tag matched a session holding
+        // no fragment — a copied picture pasted
+        // nothing and formatted text pasted plain.
+        let clipboard = self.doc.borrow().clipboard_snapshot();
+        doc.restore_clipboard(clipboard);
         // The custom dictionary follows the shell, not
         // the document: wire it into the new document so
         // added words neither squiggle nor stop persisting
@@ -69758,6 +69768,113 @@ mod tests {
                 shell.doc.borrow().body_picture_alts(),
                 ["fixture.bmp"],
                 "second undo restores the cut picture"
+            );
+        });
+    }
+
+    /// Batch 389: the rich clipboard follows the
+    /// shell across a document switch. Batch 387's
+    /// copy tag lives on the shell, but the fragment
+    /// lived in the old document's session, so after
+    /// Open/Recover the tag matched a session holding
+    /// no fragment: formatted text pasted plain and
+    /// a copied picture (empty plain text) pasted
+    /// nothing. `replace_doc` now carries the engine
+    /// clipboard into the new document, as upstream's
+    /// shared session does across its documents.
+    #[gpui::test]
+    fn rich_copy_pastes_after_document_switch(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let image = fixture_image().expect("fixture bmp");
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Bold source"),
+                "batch389-source".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(0, 4);
+            doc.toggle_bold().unwrap();
+            doc.set_paragraph_selection_bytes(0, 4);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Copy the bold word, then switch documents
+        // the way Open/Recover do.
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let _ = shell.replace_doc(DocumentView::from_document(
+                Document::from_text("Target"),
+                "batch389-target".into(),
+            ));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // The paste is still rich in the new document.
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "TargetBold");
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(end - 4, end);
+            assert!(doc.format_state().bold, "paste after switch keeps bold");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // A copied picture — empty plain text, the
+        // case that pasted nothing at all — also
+        // survives the next switch.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_image(&image).unwrap();
+            let at = doc
+                .body_text_with_picture_markers()
+                .find('\u{fffc}')
+                .expect("picture placed");
+            doc.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let _ = shell.replace_doc(DocumentView::from_document(
+                Document::from_text("Other"),
+                "batch389-other".into(),
+            ));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["fixture.bmp"],
+                "picture copy pastes after switch"
+            );
+            assert!(
+                doc.body_text_with_picture_markers().starts_with("Other"),
+                "picture lands in the new document"
             );
         });
     }
