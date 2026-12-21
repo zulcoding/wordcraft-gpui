@@ -9804,12 +9804,16 @@ impl Shell {
     /// selection moved while the picker was open —
     /// refuses before anything runs, changing nothing
     /// (Dot PR #35 P3).
-    fn insert_image_path(&mut self, path: &Path, pin: &ImagePickerPin) {
+    /// Returns whether the picture landed, so a
+    /// multi-picture drop (batch 384) can count its
+    /// successes and name its refusals instead of
+    /// letting the last file's status speak for all.
+    fn insert_image_path(&mut self, path: &Path, pin: &ImagePickerPin) -> bool {
         if !pin.is_current(&self.doc.borrow()) {
             self.status = "Picture not inserted: the document or selection changed \
                            while the picker was open — try again"
                 .into();
-            return;
+            return false;
         }
         let result = self.doc.borrow_mut().insert_image(path);
         match result {
@@ -9821,8 +9825,12 @@ impl Shell {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.display().to_string())
                 );
+                true
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.status = e;
+                false
+            }
         }
     }
 
@@ -20645,11 +20653,59 @@ impl Shell {
     /// extension only routes the drop; the engine
     /// still probes the magic bytes and refuses a
     /// renamed non-picture with nothing changed.
+    /// Batch 384: a drop of pictures only inserts
+    /// every one in drop order — the first replaces
+    /// the selection, each next lands after the
+    /// previous, one undo step per picture. A file
+    /// the engine refuses does not stop the rest,
+    /// and the status counts what landed and names
+    /// the first refusal instead of claiming the
+    /// whole drop. A mixed drop, or more than one
+    /// document, still refuses whole: opening one
+    /// and inserting or ignoring the rest would
+    /// silently drop part of what was dropped.
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.len() > 1 && paths.iter().all(|path| dropped_picture(path)) {
+            let mut inserted = 0usize;
+            let mut refused = 0usize;
+            let mut first_refusal: Option<String> = None;
+            for path in paths {
+                // Synchronous landing: the pin is
+                // captured fresh for each picture, so
+                // it always describes the caret the
+                // previous insert left behind.
+                let pin = ImagePickerPin::capture(&self.doc.borrow());
+                if self.insert_image_path(path, &pin) {
+                    inserted += 1;
+                } else {
+                    refused += 1;
+                    if first_refusal.is_none() {
+                        first_refusal = Some(format!(
+                            "{}: {}",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string()),
+                            self.status
+                        ));
+                    }
+                }
+            }
+            self.status = if refused == 0 {
+                format!("Inserted {inserted} pictures")
+            } else {
+                format!(
+                    "Inserted {inserted} of {} pictures; {refused} refused — {}",
+                    paths.len(),
+                    first_refusal.unwrap_or_default()
+                )
+            };
+            cx.notify();
+            return;
+        }
         let [path] = paths else {
             if !paths.is_empty() {
                 self.status = format!(
-                    "Nothing done: {} files dropped — drop one document or picture at a time",
+                    "Nothing done: {} files dropped — drop one document, or pictures only",
                     paths.len()
                 );
                 cx.notify();
@@ -68800,8 +68856,9 @@ mod tests {
     /// needs no discard consent to receive it, its
     /// edits stand, a renamed non-picture refuses by
     /// magic bytes with nothing changed, an uppercase
-    /// extension still routes, and a multi-file drop
-    /// refuses whole without inserting either file.
+    /// extension still routes, and a pictures-only
+    /// pair inserts the valid one and counts the
+    /// refusal (batch 384).
     /// Batch 383 (Dot PR #401 P3): the caret stands
     /// between two distinct markers and the inserted
     /// picture node itself is asserted between them,
@@ -68891,7 +68948,9 @@ mod tests {
         assert_eq!(images(cx), 1, "refused picture inserts nothing");
 
         // Uppercase extension routes the same; a
-        // multi-file drop refuses whole.
+        // pictures-only multi-drop (batch 384)
+        // inserts what it can and counts the
+        // refusal instead of refusing whole.
         view.update(cx, |shell, cx| {
             shell.drop_paths(std::slice::from_ref(&upper), cx);
             assert!(
@@ -68901,14 +68960,139 @@ mod tests {
             );
             shell.drop_paths(&[upper.clone(), fake.clone()], cx);
             assert!(
-                shell.status.contains("2 files dropped"),
+                shell
+                    .status
+                    .starts_with("Inserted 1 of 2 pictures; 1 refused"),
                 "status: {}",
+                shell.status
+            );
+            assert!(
+                shell.status.contains("fake.png"),
+                "refusal named: {}",
                 shell.status
             );
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(images(cx), 2, "only the single drops inserted");
+        assert_eq!(images(cx), 3, "the valid picture of the pair inserted");
+    }
+
+    /// Batch 384: a pictures-only multi-drop
+    /// inserts every picture in drop order at the
+    /// caret — a refused file in the middle neither
+    /// stops the rest nor is claimed as inserted,
+    /// the status counts both, one undo removes
+    /// only the last picture, an all-refused drop
+    /// changes nothing, and a mixed picture +
+    /// document drop still refuses whole.
+    #[gpui::test]
+    fn drop_multiple_pictures_inserts_in_order(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch384-drop-multiple-pictures");
+        let image = fixture_image().expect("fixture bmp");
+        let zzz = dir.join("zzz.bmp");
+        let aaa = dir.join("aaa.bmp");
+        std::fs::copy(&*image, &zzz).unwrap();
+        std::fs::copy(&*image, &aaa).unwrap();
+        let fake = dir.join("fake.png");
+        let fake2 = dir.join("fake2.jpg");
+        std::fs::write(&fake, b"not a picture").unwrap();
+        std::fs::write(&fake2, b"also not a picture").unwrap();
+        let b_path = dir.join("b.docx");
+        let mut opened = DocumentView::sample();
+        opened.nav("caret.docStart", false).unwrap();
+        opened.insert_text("MixedDropMarker ").unwrap();
+        opened.save_to(&b_path).unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("BeforeMultiDropMarker AfterMultiDropMarker ")
+                .unwrap();
+            let caret = "BeforeMultiDropMarker ".len();
+            doc.set_paragraph_selection_bytes(caret, caret);
+            drop(doc);
+            shell.drop_paths(&[zzz.clone(), fake.clone(), aaa.clone()], cx);
+            assert!(
+                shell
+                    .status
+                    .starts_with("Inserted 2 of 3 pictures; 1 refused"),
+                "status: {}",
+                shell.status
+            );
+            assert!(
+                shell.status.contains("fake.png"),
+                "refusal named: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert!(doc.dirty(), "inserts keep the document dirty");
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["zzz.bmp", "aaa.bmp"],
+                "pictures landed in drop order, refused file skipped"
+            );
+            assert!(
+                doc.body_text_with_picture_markers()
+                    .contains("BeforeMultiDropMarker \u{fffc}\u{fffc}AfterMultiDropMarker"),
+                "both pictures at the caret: {:?}",
+                doc.body_text_with_picture_markers()
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // An all-refused drop changes nothing; a
+        // mixed picture + document drop refuses
+        // whole and opens nothing.
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.update(cx, |shell, cx| {
+            shell.drop_paths(&[fake.clone(), fake2.clone()], cx);
+            assert!(
+                shell
+                    .status
+                    .starts_with("Inserted 0 of 2 pictures; 2 refused"),
+                "status: {}",
+                shell.status
+            );
+            shell.drop_paths(&[aaa.clone(), b_path.clone()], cx);
+            assert!(
+                shell.status.contains("2 files dropped"),
+                "mixed drop refuses whole: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["zzz.bmp", "aaa.bmp"],
+                "refused drops inserted nothing"
+            );
+            assert!(
+                !doc.body_text().contains("MixedDropMarker"),
+                "mixed drop opened nothing"
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "refused drops change nothing"
+        );
+
+        // One undo step per picture: a single undo
+        // removes only the last one landed.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().undo().unwrap();
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["zzz.bmp"],
+                "one undo removes only the last picture"
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
     }
 
     /// Batch 312: a launch document that fails
