@@ -20365,6 +20365,32 @@ impl Shell {
                     self.open_links_panel(LinksMode::Fields, window, cx);
                     return;
                 }
+                // Spike (Word: Ctrl+F3 collects,
+                // Ctrl+Shift+F3 inserts, batch 408):
+                // cut the selection onto the Spike,
+                // piece by piece, then insert the
+                // whole collection in order and
+                // empty it — the system clipboard
+                // is never touched. Deliberate like
+                // the other edit chords: a held
+                // repeat would collect or insert at
+                // repeat rate. Shift+F3 above stays
+                // change case; the panel guard
+                // makes both wait for Esc behind an
+                // open panel, and a refusal (nothing
+                // selected, empty Spike, protected
+                // target) names itself in the status
+                // and keeps the reading position.
+                "f3" if !ks.modifiers.alt && !ev.is_held => {
+                    let result = if extend {
+                        self.doc.borrow_mut().insert_spike()
+                    } else {
+                        self.doc.borrow_mut().spike_cut()
+                    };
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
                 // Track Changes (Word: Ctrl+Shift+E); plain
                 // Ctrl+E below stays Align Center.
                 "e" if extend && !ks.modifiers.alt && !ev.is_held => {
@@ -20795,6 +20821,17 @@ impl Shell {
         // nothing and formatted text pasted plain.
         let clipboard = self.doc.borrow().clipboard_snapshot();
         doc.restore_clipboard(clipboard);
+        // The session building-block store
+        // follows the shell likewise (batch
+        // 408): the Spike's collected pieces and
+        // Quick Parts / AutoText entries saved to
+        // the session live in Word's template,
+        // not the document, so a Spike collected
+        // before Open still inserts after it.
+        // The incoming document's own glossary
+        // stands beside the carried store.
+        let blocks = self.doc.borrow().building_blocks_snapshot();
+        doc.restore_building_blocks(blocks);
         // The custom dictionary follows the shell, not
         // the document: wire it into the new document so
         // added words neither squiggle nor stop persisting
@@ -71254,6 +71291,197 @@ mod tests {
             "alpha beta alpha",
             "find-bar Shift+F3 edits nothing"
         );
+    }
+
+    /// Batch 408: Spike chords (Word) —
+    /// Ctrl+F3 cuts the selection onto the
+    /// Spike piece by piece, Ctrl+Shift+F3
+    /// inserts the collection in order and
+    /// empties it. The store follows the
+    /// shell across a document switch, like
+    /// the clipboard, so a Spike collected in
+    /// one document inserts into the next.
+    /// Deliberate presses only; refusals name
+    /// themselves and change nothing.
+    #[gpui::test]
+    fn spike_chords_collect_insert_and_carry(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta gamma"),
+                "batch408".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+        let spiked = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow()
+                    .building_blocks_state(BuildingBlockGallery::QuickParts)
+                    .expect("blocks state")
+                    .session
+                    .iter()
+                    .any(|row| row.name == "Spike")
+            })
+        };
+
+        // Collect alpha, then gamma: each cut
+        // leaves the rest standing.
+        cx.simulate_keystrokes("ctrl-f3");
+        cx.run_until_parked();
+        assert_eq!(body(cx), " beta gamma", "Ctrl+F3 cuts alpha");
+        assert!(spiked(cx), "the Spike holds the piece");
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 11);
+        });
+        cx.simulate_keystrokes("ctrl-f3");
+        cx.run_until_parked();
+        assert_eq!(body(cx), " beta ", "Ctrl+F3 cuts gamma");
+
+        // Insert at the end: both pieces, in
+        // collection order, and the Spike is
+        // empty afterwards.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 6);
+        });
+        cx.simulate_keystrokes("ctrl-shift-f3");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            " beta alpha\ngamma\n",
+            "Ctrl+Shift+F3 inserts in order"
+        );
+        assert!(!spiked(cx), "inserting empties the Spike");
+
+        // An empty Spike refuses by name and
+        // changes nothing; a collapsed caret
+        // collects nothing.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("ctrl-shift-f3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("the Spike is empty"),
+                "empty Spike names itself: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("ctrl-f3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("nothing is selected"),
+                "collapsed collect names itself: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+
+        // Held repeat and Alt variants are not
+        // the chords: the selection stands.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(1, 5);
+        });
+        let keystroke = gpui::Keystroke::parse("ctrl-f3").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        for chord in ["alt-f3", "ctrl-alt-f3", "ctrl-alt-shift-f3"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(body(cx), " beta alpha\ngamma\n", "held/Alt collect nothing");
+        assert!(!spiked(cx), "held/Alt collect nothing");
+
+        // Behind an open panel with the
+        // document focused, both chords wait
+        // for Esc, selection and Spike exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-f3", "ctrl-shift-f3"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        assert_eq!(
+            body(cx),
+            " beta alpha\ngamma\n",
+            "panel guard collects nothing"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // The store follows the shell: collect
+        // beta here, switch documents, and the
+        // Spike inserts into the new document.
+        // (Refocus and re-select: the panel
+        // leg's focus dance is not the
+        // selection's keeper, and the caret
+        // stands in the gamma paragraph.)
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(1, 5);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f3");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "  alpha\ngamma\n", "beta collected");
+        assert!(spiked(cx));
+        view.update(cx, |shell, cx| {
+            shell.replace_doc(DocumentView::from_document(
+                Document::from_text("delta "),
+                "batch408-next".into(),
+            ));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 6);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(spiked(cx), "the Spike survives the switch");
+        cx.simulate_keystrokes("ctrl-shift-f3");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "delta beta\n",
+            "Spike inserts into the next document"
+        );
+        assert!(!spiked(cx), "and empties there");
     }
 
     /// Batch 402: Font-group character chords
