@@ -39335,6 +39335,15 @@ mod tests {
         assert!(v.dirty());
     }
 
+    // Unix-only (Dot PR #391 P3): the
+    // approved snapshot binding a regular
+    // file is Unix-only —
+    // `approved_standing` returns no
+    // expectation off Unix, so this
+    // fixture would clobber its target
+    // and panic instead of proving the
+    // refusal there.
+    #[cfg(unix)]
     #[test]
     fn approved_snapshot_binds_writer_against_serialization_window() {
         // Dot PR #390 P2: approval happens
@@ -39358,6 +39367,13 @@ mod tests {
         );
     }
 
+    // Unix-only for the same reason as
+    // the fixture above (Dot PR #391
+    // P3): off Unix the writer gets no
+    // approved snapshot for a regular
+    // file, so the save would land and
+    // `unwrap_err` would panic.
+    #[cfg(unix)]
     #[test]
     fn save_refuses_change_landing_during_serialization() {
         // Dot PR #390 R2 P3: the window
