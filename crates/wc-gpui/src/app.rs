@@ -20458,6 +20458,31 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Breaks (Word, batch 406):
+                // Ctrl+Enter page break and
+                // Ctrl+Shift+Enter column break —
+                // engine keyboard commands the
+                // shell never wired, so both did
+                // nothing in the document.
+                // Repeat-by-design like plain
+                // Enter: holding the chord breaks
+                // again per repeat. The panel
+                // guard above makes both wait for
+                // Esc behind an open panel, and a
+                // refusal names itself in the
+                // status and keeps the reading
+                // position.
+                "enter" if !ks.modifiers.alt => {
+                    let result = if extend {
+                        self.doc.borrow_mut().insert_column_break()
+                    } else {
+                        self.doc.borrow_mut().insert_page_break()
+                    };
+                    self.apply_format(result, true);
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
                 "z" if extend && !ks.modifiers.alt => {
                     let edited = undo_redo_click(&mut self.doc.borrow_mut(), true);
                     if edited {
@@ -20530,6 +20555,23 @@ impl Shell {
                 if edited {
                     self.scroll_to_caret();
                 }
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            // Line break (Word: Shift+Enter,
+            // batch 406): a break inside the
+            // paragraph, not a new paragraph.
+            // Repeat-by-design like plain Enter
+            // below; behind an open panel the
+            // routing above hands the key to the
+            // panel, whose handler swallows
+            // modified Enter, and the changes
+            // guard above blocks it likewise —
+            // it never edits behind a draft.
+            "enter" if extend && !cmd_mod && !ks.modifiers.alt => {
+                let result = self.doc.borrow_mut().insert_line_break();
+                self.apply_format(result, true);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -57668,8 +57710,10 @@ mod tests {
     /// word/paragraph movement. Named keys now
     /// carry exact modifiers everywhere; assigned
     /// Shift keys (Tab cycle, selection extend,
-    /// word chords, and since batch 393
-    /// Shift+Delete cut) and plain keys still act.
+    /// word chords, since batch 393 Shift+Delete
+    /// cut, and since batch 406 the Shift/Ctrl/
+    /// Ctrl+Shift+Enter breaks) and plain keys
+    /// still act.
     #[gpui::test]
     fn gpui_dispatch_named_keys_exact_modifiers(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -57711,13 +57755,10 @@ mod tests {
             "shift-backspace",
             "ctrl-delete",
             "alt-delete",
-            "ctrl-enter",
             "alt-enter",
-            "shift-enter",
             "ctrl-tab",
             "alt-tab",
             "cmd-backspace",
-            "cmd-enter",
             "cmd-tab",
         ] {
             cx.simulate_keystrokes(key);
@@ -71643,6 +71684,153 @@ mod tests {
         }
         assert_eq!(geometry(cx), initial, "panel-guarded chords change nothing");
         assert_eq!(align(cx), "left");
+    }
+
+    /// Batch 406: break chords (Word) —
+    /// Shift+Enter line break inside the
+    /// paragraph, Ctrl+Enter page break,
+    /// Ctrl+Shift+Enter column break. Held
+    /// repeats break again like plain Enter;
+    /// Alt variants are not the chords; behind
+    /// an open panel none of them edits.
+    #[gpui::test]
+    fn break_chords_line_page_column(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch406".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(5, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+        let sel = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.doc.borrow().paragraph_selection_bytes()
+            })
+        };
+
+        // Shift+Enter breaks the line inside
+        // the one paragraph; Ctrl+Enter and
+        // Ctrl+Shift+Enter insert their break
+        // characters at the caret.
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha\n beta", "Shift+Enter line break");
+        assert_eq!(sel(cx), (6, 6));
+        cx.simulate_keystrokes("ctrl-enter");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha\n\u{c} beta", "Ctrl+Enter page break");
+        assert_eq!(sel(cx), (7, 7));
+        cx.simulate_keystrokes("ctrl-shift-enter");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "alpha\n\u{c}\u{e} beta",
+            "Ctrl+Shift+Enter column break"
+        );
+        assert_eq!(sel(cx), (8, 8));
+
+        // Held repeat breaks again, like plain
+        // Enter; one undo removes only it.
+        let keystroke = gpui::Keystroke::parse("ctrl-enter").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "alpha\n\u{c}\u{e}\u{c} beta",
+            "held Ctrl+Enter repeats"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "alpha\n\u{c}\u{e} beta",
+            "one undo removes the repeat"
+        );
+
+        // A selection is replaced by the break.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(9, 13);
+        });
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha\n\u{c}\u{e} \n", "break replaces selection");
+        assert_eq!(sel(cx), (10, 10));
+
+        // Alt variants are not the chords.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in ["alt-enter", "ctrl-alt-enter", "ctrl-alt-shift-enter"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "Alt variants bump no revision"
+            );
+        });
+        assert_eq!(body(cx), "alpha\n\u{c}\u{e} \n");
+
+        // Behind an open panel with the
+        // document focused, the Ctrl chords
+        // wait for Esc and Shift+Enter is
+        // swallowed by the panel route: body
+        // and panel stand exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-enter", "ctrl-shift-enter"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        assert_eq!(
+            body(cx),
+            "alpha\n\u{c}\u{e} \n",
+            "Shift+Enter edits nothing behind panel"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.comments_panel.is_some(),
+                "Shift+Enter keeps the panel"
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
     }
 
     /// Batch 395: Shift+F5 go back (Word) — the

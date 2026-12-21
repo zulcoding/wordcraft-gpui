@@ -10504,13 +10504,40 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Insert a page break at the caret (batch 30,
-    /// for the print fixture): the engine's
-    /// `insert.pageBreak`, replacing the selection
-    /// as Word does.
-    pub fn insert_page_break(&mut self) -> Result<(), String> {
-        self.run("insert.pageBreak", serde_json::json!({}))?;
+    /// Insert a break at the caret (batch 406):
+    /// the engine's keyboard commands behind
+    /// Word's Shift+Enter line break, Ctrl+Enter
+    /// page break, and Ctrl+Shift+Enter column
+    /// break. The refusal is asked first (the
+    /// batch-85 rule), so a protected target
+    /// refuses before the run can clear the
+    /// AutoCorrect continuation or the redo
+    /// stack. A selection is replaced, as Word
+    /// does; a selected object keeps standing
+    /// with the break in front of it (the
+    /// engine's `insert_break`).
+    fn insert_break(&mut self, command: &str) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run(command, serde_json::json!({}))?;
         Ok(())
+    }
+
+    pub fn insert_line_break(&mut self) -> Result<(), String> {
+        self.insert_break("text.lineBreak")
+    }
+
+    /// Insert a page break at the caret (batch 30
+    /// for the print fixture; batch 406 wires
+    /// Ctrl+Enter to the same act through the
+    /// engine's keyboard command).
+    pub fn insert_page_break(&mut self) -> Result<(), String> {
+        self.insert_break("text.pageBreak")
+    }
+
+    pub fn insert_column_break(&mut self) -> Result<(), String> {
+        self.insert_break("text.columnBreak")
     }
 
     /// Tab (engine `text.tab`): in a table, move to the
