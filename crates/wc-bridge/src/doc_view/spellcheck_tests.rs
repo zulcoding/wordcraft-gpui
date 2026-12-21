@@ -699,11 +699,16 @@ fn dictionary_acl_stands_across_add_remove() {
 /// inode renames back, so old
 /// bytes, both attributes, ACL,
 /// and mode stand throughout and
-/// the error propagates.
+/// the error propagates. Batch
+/// 368 (Dot PR #386 R3 P3): the
+/// restored file must be that
+/// same inode (dev/ino), not an
+/// allocation-dependent copy
+/// that merely matches contents.
 #[cfg(target_os = "linux")]
 #[test]
 fn dictionary_xattr_failure_rolls_back_old_contents() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = super::test_support::temp_dir("dict-xattr-rollback");
     let dict = dir.join("tagged-dictionary.txt");
     std::fs::write(&dict, "zxqdictoldzz\n").unwrap();
@@ -711,6 +716,8 @@ fn dictionary_xattr_failure_rolls_back_old_contents() {
     let acl = super::test_support::set_named_user_acl(&dict);
     super::test_support::set_user_xattr(&dict, b"user.wordcraft_a\0", b"one");
     super::test_support::set_user_xattr(&dict, b"user.wordcraft_b\0", b"two");
+    let standing_meta = std::fs::metadata(&dict).unwrap();
+    let standing_identity = (standing_meta.dev(), standing_meta.ino());
     let standing = super::dictionary_standing_access(&dict).unwrap();
     // The engine publish lands a
     // private replacement inode with
@@ -719,6 +726,12 @@ fn dictionary_xattr_failure_rolls_back_old_contents() {
     std::fs::write(&landed, "zxqdictoldzz\nzxqdictnewzz\n").unwrap();
     std::fs::set_permissions(&landed, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::rename(&landed, &dict).unwrap();
+    let landed_meta = std::fs::metadata(&dict).unwrap();
+    assert_ne!(
+        (landed_meta.dev(), landed_meta.ino()),
+        standing_identity,
+        "landed replacement is a different inode"
+    );
     // Fault injection: persistent
     // failure — the first attribute
     // lands, then every apply fails
@@ -744,6 +757,12 @@ fn dictionary_xattr_failure_rolls_back_old_contents() {
         std::fs::read_to_string(&dict).unwrap(),
         "zxqdictoldzz\n",
         "old contents stand, not the landed bytes"
+    );
+    let restored_meta = std::fs::metadata(&dict).unwrap();
+    assert_eq!(
+        (restored_meta.dev(), restored_meta.ino()),
+        standing_identity,
+        "rollback restores the reserved standing inode itself, not a copy"
     );
     assert_eq!(
         super::test_support::user_xattr_of(&dict, c"user.wordcraft_a"),
