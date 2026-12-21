@@ -19997,7 +19997,23 @@ impl DocumentView {
         if let Some(refusal) = self.refusal_at("edit.cut", self.session.sel.clone()) {
             return Err(refusal);
         }
-        self.run("edit.cut", serde_json::json!({}))?;
+        // Batch 424 (Dot PR #442 P3): the probe
+        // lets a selection that starts inside an
+        // editable exception through, and the
+        // engine copies to the private clipboard
+        // before its late protection check
+        // refuses the delete — document and
+        // history roll back, the clipboard fields
+        // do not. Snapshot first and restore on
+        // any error, so a refused cut never
+        // replaces the retained copy; the shell
+        // writes the system clipboard only on
+        // success either way.
+        let standing = self.clipboard_snapshot();
+        if let Err(refusal) = self.run("edit.cut", serde_json::json!({})) {
+            self.restore_clipboard(standing);
+            return Err(refusal);
+        }
         Ok(self.session.clipboard_text.clone())
     }
 
