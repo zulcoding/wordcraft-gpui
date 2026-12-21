@@ -463,6 +463,159 @@ fn dictionary_add_remove_preserve_standing_mode() {
             "word left the dictionary file"
         );
     }
+
+    // Batch 362: the standing group
+    // stands too across add and
+    // remove. Stand the dictionary
+    // under a second group when this
+    // process has one and name the
+    // branch that ran, as batch 359;
+    // the wrapper below re-runs this
+    // test in a child so the marker is
+    // required, not captured away.
+    use std::os::unix::fs::MetadataExt;
+    let egid = unsafe { libc::getegid() };
+    let alternate = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find(|line| line.starts_with("Groups:"))
+                .map(|line| {
+                    line["Groups:".len()..]
+                        .split_whitespace()
+                        .filter_map(|g| g.parse::<u32>().ok())
+                        .collect::<Vec<_>>()
+                })
+        })
+        .and_then(|groups| groups.into_iter().find(|g| *g != egid));
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    if let Some(gid) = alternate {
+        println!("WC_DICT_GID_BRANCH alternate-group");
+        let c_path = std::ffi::CString::new(dict.as_os_str().as_encoded_bytes()).unwrap();
+        let rc = unsafe { libc::chown(c_path.as_ptr(), !0, gid) };
+        assert_eq!(rc, 0, "fixture stands under the alternate group");
+        assert_eq!(
+            std::fs::metadata(&dict).unwrap().gid(),
+            gid,
+            "grouped fixture group read back before the add"
+        );
+    } else {
+        println!("WC_DICT_GID_BRANCH same-group");
+    }
+    let standing_gid = std::fs::metadata(&dict).unwrap().gid();
+    let mut v = view("A zxqdictgroupzz word.");
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    let (_, persisted) = v.add_to_dictionary("zxqdictgroupzz").unwrap();
+    assert_eq!(persisted, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().gid(),
+        standing_gid,
+        "add keeps the standing group owner"
+    );
+    v.remove_from_dictionary("zxqdictgroupzz").unwrap();
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().gid(),
+        standing_gid,
+        "remove keeps the standing group owner"
+    );
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "grouped mode stands across add and remove"
+    );
+}
+
+/// Batch 362: re-run the grouped leg
+/// in a child and require its branch
+/// marker, as batch 360 did for
+/// mail-merge.
+#[cfg(unix)]
+#[test]
+fn dictionary_group_branch_is_named_in_child() {
+    super::test_support::gid_branch_named_in_child(
+        "doc_view::spellcheck_tests::dictionary_add_remove_preserve_standing_mode",
+        "WC_DICT_GID_BRANCH",
+    );
+}
+
+/// Batch 362 R2 (Dot PR #381 P2):
+/// group is applied before the mode
+/// widens again, and capture strips
+/// group/world bits before the engine
+/// can publish under the creator's
+/// group.
+#[cfg(unix)]
+#[test]
+fn dictionary_access_restored_group_before_mode() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = super::test_support::temp_dir("dict-access-order");
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, "zxqdictorderzz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let egid = unsafe { libc::getegid() };
+    // Standing group differs by
+    // construction; capture must strip
+    // group bits before any publish.
+    let standing = super::dictionary_standing_access(&dict).unwrap();
+    assert_eq!(standing, Some((egid, 0o640)));
+    // Dot PR #381 R3: capture strips
+    // group bits even when standing
+    // gid == egid (setgid directory
+    // can give the replacement a
+    // different group).
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o600,
+        "capture makes publication private regardless of standing group"
+    );
+    super::restore_dictionary_access_with(&dict, Some((egid + 1, 0o640)), |file, gid| {
+        assert_eq!(gid, egid + 1);
+        assert_eq!(
+            file.metadata().unwrap().permissions().mode() & 0o7777,
+            0o600,
+            "mode still private when group is applied"
+        );
+        true
+    });
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "standing mode restored after group"
+    );
+    assert_eq!(std::fs::metadata(&dict).unwrap().gid(), egid);
+
+    // Failure path: group repair
+    // refused, mode must not widen
+    // back under the wrong group.
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o600)).unwrap();
+    super::restore_dictionary_access_with(&dict, Some((egid + 1, 0o640)), |_, _| false);
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o600,
+        "failed group repair leaves the file private"
+    );
+
+    // Dot PR #381 R2 P2: failed
+    // pre-tightening refuses before
+    // the engine writer can run;
+    // standing bytes/mode intact.
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let refused = super::dictionary_standing_access_with(&dict, egid + 1, |_, _| {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    assert!(refused.is_err(), "precondition failure refuses the save");
+    assert_eq!(
+        std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+        0o640,
+        "standing mode intact after refusal"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        "zxqdictorderzz\n",
+        "standing bytes intact after refusal"
+    );
 }
 
 /// Batch 350: this app's own default
