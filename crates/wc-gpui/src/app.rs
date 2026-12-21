@@ -5039,6 +5039,34 @@ impl OpenPickerPin {
     }
 }
 
+/// What a Save As / Export PDF picker may write (batch
+/// 379): the exact document standing when the picker
+/// opened, but not its revision — edits to that same
+/// document while the picker stood are the user's own
+/// and saving them is the point. A *different* document
+/// swapped in meanwhile (an Open or Recover landing
+/// first) is not: the picked path was chosen for its
+/// predecessor, yet a .docx landing wrote the new
+/// document there at once, switched its working path,
+/// and cleared its recovery copy; a lossy landing armed
+/// its warning for a document the path was never picked
+/// for. These were the shell's only unpinned picker
+/// landings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SavePickerPin {
+    doc_id: u64,
+}
+
+impl SavePickerPin {
+    fn capture(doc: &DocumentView) -> Self {
+        Self { doc_id: doc.id() }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.doc_id == doc.id()
+    }
+}
+
 /// Close guard reads the ACTIVE document slot, which is updated
 /// on every Open/Recover — never a document captured when the
 /// callback was installed.
@@ -20351,7 +20379,13 @@ impl Shell {
     /// lossy confirmation row; anything else is refused
     /// with the supported formats named. A `.pdf` picked in
     /// Save As is an export, never a working-format switch.
-    fn request_save_as(&mut self, path: PathBuf) {
+    fn request_save_as(&mut self, path: PathBuf, pin: SavePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Nothing saved: the document changed while the picker was \
+                           open — try again"
+                .into();
+            return;
+        }
         match DocFormat::from_path(&path) {
             Some(DocFormat::Docx) => {
                 self.pending_lossy = None;
@@ -20376,7 +20410,13 @@ impl Shell {
     /// Route an Export PDF target: always the lossy
     /// confirmation row first, even for a `.pdf` name the
     /// user typed — export never saves the document.
-    fn request_export_pdf(&mut self, path: PathBuf) {
+    fn request_export_pdf(&mut self, path: PathBuf, pin: SavePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Nothing exported: the document changed while the picker \
+                           was open — try again"
+                .into();
+            return;
+        }
         if DocFormat::from_path(&path) != Some(DocFormat::Pdf) {
             self.status = "PDF export target must end in .pdf".into();
             return;
@@ -20477,11 +20517,13 @@ impl Shell {
             }
         };
         let dir = new_file_dialog_dir(&self.doc.borrow());
+        // Batch 379: pin which document this path may write.
+        let pin = SavePickerPin::capture(&self.doc.borrow());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.request_save_as(path);
+                    shell.request_save_as(path, pin);
                     cx.notify();
                 });
             }
@@ -20501,11 +20543,13 @@ impl Shell {
             format!("{stem}.pdf")
         };
         let dir = new_file_dialog_dir(&self.doc.borrow());
+        // Batch 379: pin which document this path may write.
+        let pin = SavePickerPin::capture(&self.doc.borrow());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.request_export_pdf(path);
+                    shell.request_export_pdf(path, pin);
                     cx.notify();
                 });
             }
@@ -40735,7 +40779,8 @@ mod tests {
 
         // Save As .md arms the warning; nothing is written.
         view.update(cx, |shell, cx| {
-            shell.request_save_as(md.clone());
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_save_as(md.clone(), pin);
             cx.notify();
         });
         cx.run_until_parked();
@@ -40752,7 +40797,8 @@ mod tests {
         // Re-arm, then edit: the confirmation is stale, so
         // clicking confirm writes nothing and re-arms.
         view.update(cx, |shell, cx| {
-            shell.request_save_as(md.clone());
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_save_as(md.clone(), pin);
             let mut doc = shell.doc.borrow_mut();
             doc.nav("caret.docStart", false).unwrap();
             doc.insert_text("Edited. ").unwrap();
@@ -40780,7 +40826,8 @@ mod tests {
         // document stays dirty on its Markdown path.
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().insert_text("More. ").unwrap();
-            shell.request_export_pdf(pdf.clone());
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_export_pdf(pdf.clone(), pin);
             cx.notify();
         });
         cx.run_until_parked();
@@ -40799,7 +40846,10 @@ mod tests {
 
         // Unsupported Save As target: refused, no row, no file.
         let txt = dir.join("notes.txt");
-        view.update(cx, |shell, _| shell.request_save_as(txt.clone()));
+        view.update(cx, |shell, _| {
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_save_as(txt.clone(), pin)
+        });
         assert!(!txt.exists());
         assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
     }
@@ -41503,7 +41553,8 @@ mod tests {
         // -> the write fails.
         let bad = dir.join("no-such-dir").join("notes.md");
         view.update(cx, |shell, cx| {
-            shell.request_save_as(bad.clone());
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_save_as(bad.clone(), pin);
             assert!(shell.pending_lossy.is_some(), "warning armed");
             shell.confirm_pending_lossy();
             cx.notify();
@@ -41610,7 +41661,8 @@ mod tests {
         let target = dir.join("other.md");
         std::fs::write(&target, "standing\n").unwrap();
         view.update(cx, |shell, cx| {
-            shell.request_save_as(target.clone());
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_save_as(target.clone(), pin);
             assert!(shell.pending_lossy.is_some(), "warning armed");
             cx.notify();
         });
@@ -44217,7 +44269,10 @@ mod tests {
         cx.run_until_parked();
         let dir = fixture_temp_dir("held-save");
         let path = dir.join("held-save.docx");
-        view.update(cx, |shell, _| shell.request_save_as(path.clone()));
+        view.update(cx, |shell, _| {
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            shell.request_save_as(path.clone(), pin)
+        });
         cx.run_until_parked();
         // Focus the document canvas, as a user would.
         let press = view.read_with(cx, |shell, _| {
@@ -68374,6 +68429,110 @@ mod tests {
                 "caret-only move leaves the pin current and the landing opens"
             );
         });
+    }
+
+    /// Batch 379: Save As / Export PDF were the shell's
+    /// only unpinned picker landings. A path picked for
+    /// one document, landing after an Open swapped
+    /// another document in, wrote that document there at
+    /// once (.docx), switched its working path, and
+    /// cleared its recovery copy — or armed a lossy
+    /// warning for a document the path was never picked
+    /// for. The landing is now pinned to the document
+    /// standing when the picker opened; edits to that
+    /// same document while the picker stood still save.
+    #[gpui::test]
+    fn save_landing_refuses_document_swapped_while_picker_stood(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch379-save-picker-doc-pin");
+        let other_path = dir.join("other.docx");
+        {
+            let mut opened = DocumentView::sample();
+            opened.nav("caret.docStart", false).unwrap();
+            opened.insert_text("SwappedIn ").unwrap();
+            opened.save_to(&other_path).unwrap();
+        }
+        let picked = dir.join("picked.docx");
+        let picked_md = dir.join("picked.md");
+        let picked_pdf = dir.join("picked.pdf");
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Save As and Export pickers stand over the sample;
+        // then an Open landing swaps another document in.
+        let (save_pin, export_pin, open_pin) = view.update(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (
+                SavePickerPin::capture(&doc),
+                SavePickerPin::capture(&doc),
+                OpenPickerPin::capture(&doc),
+            )
+        });
+        view.update(cx, |shell, cx| {
+            shell.open_document_path(&other_path, &open_pin, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The stale Save As landing writes nothing and
+        // leaves the swapped-in document on its own path.
+        view.update(cx, |shell, cx| {
+            shell.request_save_as(picked.clone(), save_pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!picked.exists(), "stale Save As landing writes nothing");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Nothing saved"),
+                "status: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert!(doc.body_text().contains("SwappedIn"));
+            assert_eq!(doc.path(), Some(other_path.as_path()));
+            assert!(shell.pending_lossy.is_none());
+        });
+        // The stale lossy landings arm no warning either.
+        view.update(cx, |shell, cx| {
+            shell.request_save_as(picked_md.clone(), save_pin);
+            assert!(shell.pending_lossy.is_none(), "no warning armed stale");
+            shell.request_export_pdf(picked_pdf.clone(), export_pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!picked_md.exists() && !picked_pdf.exists());
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Nothing exported"),
+                "status: {}",
+                shell.status
+            );
+            assert!(shell.pending_lossy.is_none());
+        });
+
+        // Edits to the same document while its picker
+        // stood are the user's own: a fresh pin captured
+        // before the edit still saves them.
+        view.update(cx, |shell, cx| {
+            let pin = SavePickerPin::capture(&shell.doc.borrow());
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("EditedWhilePickerStood ").unwrap();
+            drop(doc);
+            shell.request_save_as(picked.clone(), pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(picked.exists(), "same-document edit still saves");
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert_eq!(doc.path(), Some(picked.as_path()));
+            assert!(!doc.dirty(), "saved clean");
+        });
+        let reopened = DocumentView::open_path(&picked).unwrap();
+        assert!(
+            reopened.body_text().contains("EditedWhilePickerStood"),
+            "the edit made while the picker stood is in the saved file"
+        );
     }
 
     /// Batch 312: a launch document that fails
