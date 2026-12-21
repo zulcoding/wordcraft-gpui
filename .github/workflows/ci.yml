@@ -69,4 +69,19 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
+        env:
+          # Batch 361: grouped-fixture tests append the gid
+          # branch they actually took here; printed below so
+          # the hosted log shows alternate-group vs same-group
+          # instead of only the wrapper ok.
+          WC_GID_BRANCH_LOG: ${{ runner.temp }}/gid-branches.log
         run: cargo test --workspace --locked
+
+      - name: Show gid branches taken
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/gid-branches.log" ]; then
+            sort "$RUNNER_TEMP/gid-branches.log"
+          else
+            echo "no gid branch log recorded"
+          fi
