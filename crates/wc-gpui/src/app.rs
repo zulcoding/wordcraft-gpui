@@ -525,6 +525,15 @@ enum FontMenu {
 /// offer text (and the app's own cache) only.
 const PICTURE_CLIPBOARD_EXPORT: bool = cfg!(target_os = "windows");
 
+/// Whether Alt+X toggles the Unicode
+/// character before the caret (batch 425):
+/// Word's chord on Windows/Linux, and the
+/// engine declares no macOS chord — there
+/// Option+X types a character, so the
+/// shell leaves the keystroke to text
+/// input instead of taking it over.
+const ALT_X_TOGGLE_UNICODE: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -19773,8 +19782,14 @@ impl Shell {
                 // Alt+Shift+D/T/P insert date/time/
                 // page fields (batch 414): edits, so
                 // they wait for Esc like the mark
-                // chords below.
-                "d" | "t" | "p" | "x" | "i" => extend && ks.modifiers.alt,
+                // chords below. Alt+X toggles the
+                // Unicode character (batch 425, not
+                // on macOS — see
+                // ALT_X_TOGGLE_UNICODE), an edit
+                // likewise; Alt+Shift+X above stays
+                // mark entry either way.
+                "d" | "t" | "p" | "i" => extend && ks.modifiers.alt,
+                "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
                 "=" | "f8" => !extend && ks.modifiers.alt,
                 // Alt+Backspace / Alt+Delete
                 // delete by word since batch
@@ -20106,6 +20121,34 @@ impl Shell {
                 cx.notify();
                 return;
             }
+        }
+        // Toggle Unicode character (Word:
+        // Alt+X, batch 425): the hex code
+        // before the caret becomes its
+        // character and back (`00E9` ↔ `é`).
+        // The engine declares the chord, but
+        // the shell never wired it, so it did
+        // nothing in the document. One toggle
+        // per deliberate press — a held
+        // repeat would flip code and
+        // character back and forth at repeat
+        // rate. Alt+Shift+X above stays mark
+        // entry, Ctrl+X stays cut, and on
+        // macOS the keystroke stays text
+        // input (ALT_X_TOGGLE_UNICODE). The
+        // panel guard above makes it wait
+        // for Esc behind an open panel, and
+        // a refusal (no code or character
+        // before the caret, protected
+        // target) names itself in the status
+        // and keeps the reading position.
+        if ALT_X_TOGGLE_UNICODE && ks.key == "x" && !extend && ks.modifiers.alt && !cmd_mod {
+            if !ev.is_held {
+                let result = self.doc.borrow_mut().toggle_unicode();
+                self.apply_format_changed(result);
+            }
+            cx.notify();
+            return;
         }
         // Equation (Word: Alt+=, batch 28) opens the
         // equations panel over the selection.
@@ -76122,6 +76165,137 @@ mod tests {
         });
         assert_eq!(state(cx).0, 3, "guarded chord inserts nothing");
         assert_eq!(state(cx).2, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 425: Alt+X toggles the Unicode
+    /// character before the caret (Word on
+    /// Windows/Linux; the engine declares
+    /// text.toggleUnicode on it, no macOS
+    /// chord). One toggle per deliberate
+    /// press, inexact variants inert, a
+    /// refusal names itself, and behind an
+    /// open panel it waits for Esc like the
+    /// other edit chords; Alt+Shift+X stays
+    /// mark entry.
+    #[gpui::test]
+    fn alt_x_toggles_unicode_character(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("caf 00E9"),
+                "batch425".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                (
+                    shell.doc.borrow().body_text(),
+                    shell.status.clone(),
+                    shell.doc.borrow().content_revision(),
+                )
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Code becomes character and back, one
+        // undo step for the toggle back.
+        cx.simulate_keystrokes("alt-x");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, "caf é", "alt-x converts the code");
+        cx.simulate_keystrokes("alt-x");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, "caf 00E9", "alt-x converts back");
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, "caf é", "one undo restores the character");
+
+        // Held repeat and the Ctrl variant are
+        // not the chord: body and revision
+        // stand exact.
+        let revision = state(cx).2;
+        held(cx, "alt-x");
+        cx.simulate_keystrokes("ctrl-alt-x");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, "caf é", "held/inexact toggle nothing");
+        assert_eq!(state(cx).2, revision, "held/inexact bump no revision");
+
+        // At the paragraph start there is no
+        // code or character before the caret:
+        // the refusal names itself, body exact.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.status = "sentinel".into();
+        });
+        cx.simulate_keystrokes("alt-x");
+        cx.run_until_parked();
+        let (body, status, rev) = state(cx);
+        assert_eq!(body, "caf é", "refusal edits nothing");
+        assert!(
+            status.contains("no character or code"),
+            "refusal names itself: {status}"
+        );
+        assert_eq!(rev, revision, "refusal bumps no revision");
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc like the other edit
+        // chords.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+        });
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("alt-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-x waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        assert_eq!(state(cx).0, "caf é", "guarded chord toggles nothing");
+        assert_eq!(state(cx).2, revision, "guarded chord bumps no revision");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Alt+Shift+X stays mark entry, not a
+        // toggle variant.
+        cx.simulate_keystrokes("alt-shift-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_some(), "alt-shift-x opens mark entry");
+        });
+        assert_eq!(state(cx).0, "caf é", "mark entry toggles nothing");
     }
 
     /// Batch 415: Ctrl+Shift+8 / Ctrl+8 toggle

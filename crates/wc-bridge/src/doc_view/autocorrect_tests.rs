@@ -825,6 +825,93 @@ fn refused_typing_and_paste_keep_autocap_continuation_and_redo() {
 }
 
 #[test]
+fn toggle_unicode_converts_code_and_character_and_refusal_keeps_state() {
+    // Batch 425: Alt+X (engine
+    // `text.toggleUnicode`) was declared
+    // but never wired in the shell. The
+    // bridge act is refusal-first like
+    // typing (batch 422): a refused toggle
+    // in a read-only document must not
+    // clear the AutoCorrect continuation
+    // or the redo stack on its way to the
+    // protection guard.
+    let mut v = view("caf ");
+    v.nav("caret.docEnd", false).unwrap();
+    type_chars(&mut v, "00E9");
+    assert_eq!(v.paragraph_text(), "caf 00E9");
+    assert!(v.toggle_unicode().unwrap(), "code becomes character");
+    assert_eq!(v.paragraph_text(), "caf é");
+    assert!(v.toggle_unicode().unwrap(), "character becomes code");
+    assert_eq!(v.paragraph_text(), "caf 00E9");
+    v.undo().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "caf é",
+        "one undo restores the character"
+    );
+    // A selected code converts as a whole,
+    // `U+` prefix included.
+    let mut v = view("U+00A9 tail");
+    v.nav("caret.docStart", false).unwrap();
+    for _ in 0..6 {
+        v.nav("caret.right", true).unwrap();
+    }
+    assert!(v.toggle_unicode().unwrap(), "selected code converts");
+    assert_eq!(v.paragraph_text(), "© tail");
+    // No code or character before the
+    // caret refuses by name, edits
+    // nothing, bumps no revision.
+    let mut v = view(" tail");
+    let revision = v.content_revision();
+    let err = v.toggle_unicode().unwrap_err();
+    assert!(
+        err.contains("no character or code"),
+        "refusal names itself: {err}"
+    );
+    assert_eq!(v.paragraph_text(), " tail");
+    assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+    // Read-only: refusal-first keeps the
+    // lowercase-i reversal and the redo
+    // stack, as typing does since batch
+    // 422.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(v.paragraph_text(), "I Tail");
+    let selection = v.paragraph_selection_bytes();
+    let revision = v.content_revision();
+    let dirty = v.dirty();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.toggle_unicode().unwrap_err();
+    assert!(
+        err.contains("text.toggleUnicode") && err.contains("protected"),
+        "refusal names the command and the protection: {err}"
+    );
+    assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+    assert_eq!(v.dirty(), dirty);
+    v.session.doc.settings.protection = None;
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused toggle"
+    );
+    let mut v = view("alpha 00E9");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_text("X").unwrap();
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    assert!(v.toggle_unicode().is_err(), "read-only toggle refuses");
+    v.session.doc.settings.protection = None;
+    assert!(v.can_redo(), "refused toggle keeps the redo stack");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha 00E9X", "redo reapplies");
+}
+
+#[test]
 fn refused_tab_backtab_cut_keep_autocap_continuation_and_redo() {
     // Batch 423: Tab / Shift+Tab / Cut were
     // the last keyboard edits dispatching
