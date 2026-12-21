@@ -10537,10 +10537,14 @@ impl DocumentView {
     /// bumps no revision and schedules no
     /// autosave.
     fn run_landed(&mut self, id: &str) -> Result<bool, String> {
+        self.run_landed_params(id, serde_json::json!({}))
+    }
+
+    fn run_landed_params(&mut self, id: &str, params: serde_json::Value) -> Result<bool, String> {
         let undo_mark_before = self.session.undo_mark();
         let sel_before = self.session.sel.clone();
         self.note_merge_preview_history();
-        if let Err(e) = self.session.run(id, &serde_json::json!({})) {
+        if let Err(e) = self.session.run(id, &params) {
             if self.session.sel != sel_before {
                 self.change_target = None;
             }
@@ -10591,6 +10595,34 @@ impl DocumentView {
 
     pub fn insert_column_break(&mut self) -> Result<bool, String> {
         self.insert_break("text.columnBreak")
+    }
+
+    /// Insert one special character at the caret
+    /// (batch 409): Word's keyboard symbols —
+    /// Ctrl+Shift+Space nonbreaking space,
+    /// Ctrl+Shift+Hyphen nonbreaking hyphen,
+    /// Ctrl+Alt+C/R/T copyright / registered /
+    /// trademark, Ctrl+Alt+. ellipsis. Typed
+    /// text through the engine's `text.insert`,
+    /// so a selection is replaced and the
+    /// pending caret format applies, exactly as
+    /// typing the character would. The refusal
+    /// is asked first (the batch-85 rule), so a
+    /// protected target refuses before the run
+    /// can clear the AutoCorrect continuation
+    /// or the redo stack; the landed oracle
+    /// keeps an engine no-op (a check box /
+    /// list control) from bumping the revision
+    /// or dirtying the document.
+    pub fn insert_special_char(&mut self, ch: char) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("text.insert", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let mut text = [0u8; 4];
+        self.run_landed_params(
+            "text.insert",
+            serde_json::json!({ "text": ch.encode_utf8(&mut text) }),
+        )
     }
 
     /// Tab (engine `text.tab`): in a table, move to the

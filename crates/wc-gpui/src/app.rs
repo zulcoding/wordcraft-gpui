@@ -19372,8 +19372,15 @@ impl Shell {
                 "f" if (ks.modifiers.control || ks.modifiers.platform)
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
-                "=" | "+" | "-"
+                "=" | "+"
                     if (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt => {}
+                // Ctrl+Shift+- is the nonbreaking
+                // hyphen edit since batch 409, not
+                // zoom: only plain Ctrl+- falls
+                // through from a focused control.
+                "-" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
                 "0" if (ks.modifiers.control || ks.modifiers.platform)
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
@@ -19959,9 +19966,11 @@ impl Shell {
             // insert clears every panel before it
             // can refuse — waits for Esc like every
             // other edit, panel and draft intact.
-            // Zoom likewise takes no Alt (Ctrl+= /
-            // Ctrl+- step with Shift either way,
-            // Ctrl+0 fits only unshifted), and the
+            // Zoom likewise takes no Alt (Ctrl+=
+            // steps with Shift either way, Ctrl+-
+            // only unshifted since batch 409 made
+            // Ctrl+Shift+- an edit, Ctrl+0 fits
+            // only unshifted), and the
             // comment chord is exactly Ctrl+Alt+M
             // (refocuses comments; from changes,
             // which holds no draft, it switches
@@ -19974,7 +19983,12 @@ impl Shell {
             // chords were routed above.
             let panel_allowed = match ks.key.as_str() {
                 "f" | "0" => !extend && !ks.modifiers.alt,
-                "=" | "+" | "-" => !ks.modifiers.alt,
+                "=" | "+" => !ks.modifiers.alt,
+                // Ctrl+Shift+- edits since batch
+                // 409 (nonbreaking hyphen), so
+                // only the plain zoom chord is
+                // allowed behind a panel.
+                "-" => !extend && !ks.modifiers.alt,
                 "m" => ks.modifiers.alt && !extend,
                 _ => false,
             };
@@ -20033,7 +20047,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "-" if !ks.modifiers.alt => {
+                "-" if !extend && !ks.modifiers.alt => {
                     self.zoom_step(false);
                     self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
                     cx.notify();
@@ -20388,6 +20402,60 @@ impl Shell {
                         self.doc.borrow_mut().spike_cut()
                     };
                     self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                // Special characters (Word, batch
+                // 409): Ctrl+Shift+Space nonbreaking
+                // space, Ctrl+Shift+Hyphen
+                // nonbreaking hyphen, Ctrl+Alt+C/R/T
+                // copyright / registered / trademark,
+                // Ctrl+Alt+. ellipsis. Typed text, so
+                // repeat-by-design like ordinary
+                // typing and a selection is replaced;
+                // the panel guard above makes every
+                // one wait for Esc behind an open
+                // panel, and a refusal (protected
+                // target) names itself in the status
+                // and keeps the reading position.
+                // Ctrl+Space above stays reset char
+                // formatting, plain Ctrl+- stays zoom
+                // (Word's optional hyphen is not
+                // wired over it), Ctrl+Shift+. stays
+                // grow font.
+                "space" if extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{a0}');
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "-" if extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{2011}');
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "c" if ks.modifiers.alt && !extend => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{a9}');
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "r" if ks.modifiers.alt && !extend => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{ae}');
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "t" if ks.modifiers.alt && !extend => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{2122}');
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "." if ks.modifiers.alt && !extend => {
+                    let result = self.doc.borrow_mut().insert_special_char('\u{2026}');
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
@@ -58201,9 +58269,11 @@ mod tests {
         // --- Document, focused. ---
         // Ctrl+Shift+X/A left this list in batch
         // 402 (strikethrough / all caps now act
-        // in the document); the panel legs below
-        // keep them — a focused panel still
-        // swallows both.
+        // in the document) and Ctrl+Alt+C/R in
+        // batch 409 (copyright / registered now
+        // insert); the panel legs below keep
+        // them — a focused panel still swallows
+        // all of them.
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         let before = doc_state(cx);
         for key in [
@@ -58212,7 +58282,6 @@ mod tests {
             "ctrl-shift-i",
             "ctrl-shift-u",
             "ctrl-alt-x",
-            "ctrl-alt-c",
             "ctrl-alt-v",
             "ctrl-alt-a",
             "ctrl-alt-b",
@@ -58223,7 +58292,6 @@ mod tests {
             "ctrl-alt-z",
             "ctrl-alt-l",
             "ctrl-alt-e",
-            "ctrl-alt-r",
             "ctrl-alt-j",
             "ctrl-alt-shift-l",
             "ctrl-alt-shift-e",
@@ -71484,6 +71552,187 @@ mod tests {
         assert!(!spiked(cx), "and empties there");
     }
 
+    /// Batch 409: special-character chords
+    /// (Word) — Ctrl+Shift+Space nonbreaking
+    /// space, Ctrl+Shift+Hyphen nonbreaking
+    /// hyphen, Ctrl+Alt+C/R/T copyright /
+    /// registered / trademark, Ctrl+Alt+.
+    /// ellipsis. Typed text: repeat-by-design,
+    /// a selection is replaced, one undo per
+    /// character; inexact variants are not
+    /// the chords, plain Ctrl+- stays zoom,
+    /// and behind an open panel every one
+    /// waits for Esc.
+    #[gpui::test]
+    fn special_char_chords_insert_symbols(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch409".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(5, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let para = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+        };
+
+        // Each chord inserts its character at
+        // the caret, in order.
+        for chord in [
+            "ctrl-shift-space",
+            "ctrl-shift--",
+            "ctrl-alt-c",
+            "ctrl-alt-r",
+            "ctrl-alt-t",
+            "ctrl-alt-.",
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            para(cx),
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026} beta",
+            "all six symbols land at the caret"
+        );
+
+        // Held repeat inserts again, like
+        // ordinary typing. The engine coalesces
+        // consecutive typed inserts into one
+        // undo step, symbols included: one undo
+        // removes the whole run, redo restores
+        // it whole.
+        let keystroke = gpui::Keystroke::parse("ctrl-alt-c").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            para(cx),
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "held repeat inserts again"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(
+            para(cx),
+            "alpha beta",
+            "one undo removes the whole typed run"
+        );
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_eq!(
+            para(cx),
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "redo restores the run whole"
+        );
+
+        // A selection is replaced, as typing
+        // does; undo restores it.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-space");
+        cx.run_until_parked();
+        assert_eq!(
+            para(cx),
+            "\u{a0}\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "the selection is replaced by the symbol"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(
+            para(cx),
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "undo restores the replaced selection"
+        );
+
+        // Inexact variants are not the chords:
+        // revision stands exact. Plain Ctrl+-
+        // stays zoom, not an edit.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in [
+            "ctrl-alt-shift-c",
+            "ctrl-alt-shift-r",
+            "ctrl-alt-shift-t",
+            "ctrl-alt-shift-space",
+            "ctrl-alt-shift-.",
+            "ctrl-alt--",
+            "ctrl-.",
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "inexact chords bump no revision"
+            );
+        });
+        cx.simulate_keystrokes("ctrl--");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "plain Ctrl+- zooms, never edits"
+            );
+            assert!(
+                shell.status.starts_with("Zoom"),
+                "plain Ctrl+- names the zoom: {}",
+                shell.status
+            );
+        });
+
+        // Behind an open panel with the
+        // document focused, every chord waits
+        // for Esc like typing: status names
+        // it, text exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-shift-space", "ctrl-shift--", "ctrl-alt-c"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        assert_eq!(
+            para(cx),
+            "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
+            "panel-guarded chords insert nothing"
+        );
+    }
+
     /// Batch 402: Font-group character chords
     /// (Word) — Ctrl+Shift+A/K/X toggle all
     /// caps / small caps / strikethrough,
@@ -71613,7 +71862,10 @@ mod tests {
             "ctrl-alt-shift-x",
             "ctrl-alt-shift-d",
             "ctrl-alt-shift-w",
-            "ctrl-shift-space",
+            // Ctrl+Shift+Space inserts a
+            // nonbreaking space since batch
+            // 409; the Alt variant stays inert.
+            "ctrl-alt-shift-space",
             "ctrl-alt-space",
         ] {
             cx.simulate_keystrokes(chord);
@@ -71899,7 +72151,9 @@ mod tests {
             "ctrl-shift-1",
             "ctrl-shift-5",
             "ctrl-alt-j",
-            "ctrl-alt-t",
+            // Ctrl+Alt+T inserts the trademark
+            // sign since batch 409; only the
+            // shifted variant stays inert here.
             "ctrl-alt-shift-t",
         ] {
             cx.simulate_keystrokes(chord);
