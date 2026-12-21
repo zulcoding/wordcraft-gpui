@@ -32300,6 +32300,19 @@ impl DocumentView {
     /// caret standing — the lowercase-`i` reversal
     /// behind an auto-capitalised `I ` survives it,
     /// and the Backspace after it still restores `i`.
+    ///
+    /// Re-applying the standing state (batch 412,
+    /// Dot PR #430 P3) is a no-op once the refusal
+    /// above has had its say: the engine assigns
+    /// the same value and answers Ok, so routing
+    /// it through `run` bumped the content
+    /// revision and the save/autosave edit
+    /// counters — dirtying a clean document — for
+    /// an act that changed nothing. A nonempty
+    /// selection already standing in the named
+    /// state returns its count without the run;
+    /// a mixed selection still runs, and an empty
+    /// one still meets the engine's refusal.
     pub fn set_selected_fields_locked(&mut self, locked: bool) -> Result<usize, String> {
         let id = if locked {
             "fields.lock"
@@ -32308,6 +32321,10 @@ impl DocumentView {
         };
         if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
             return Err(refusal);
+        }
+        let selected = wordcraft_engine::cmd::fields::selected(&self.session);
+        if !selected.is_empty() && selected.iter().all(|field| field.locked == locked) {
+            return Ok(selected.len());
         }
         let out = self.run(id, serde_json::json!({}))?;
         Ok(out
