@@ -14996,12 +14996,11 @@ impl DocumentView {
         // `save_target` rule) so the rename
         // lands on the referent and the link
         // stands.
-        let write_path;
-        let path_str = if std::fs::symlink_metadata(path)
+        let write_target: PathBuf = if std::fs::symlink_metadata(path)
             .is_ok_and(|meta| meta.file_type().is_symlink())
             && std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
         {
-            write_path = std::fs::canonicalize(path).map_err(|e| {
+            let write_path = std::fs::canonicalize(path).map_err(|e| {
                 format!(
                     "merged document {} is a symbolic link whose \
                      target cannot be used ({e}) — the link was \
@@ -15026,32 +15025,151 @@ impl DocumentView {
                     write_path.display()
                 ));
             }
-            write_path.to_str().ok_or_else(|| {
-                format!(
+            if write_path.to_str().is_none() {
+                return Err(format!(
                     "merged document {} has a non-UTF-8 path and cannot be written — \
                      choose a different file name and try again",
                     path.display()
-                )
-            })?
+                ));
+            }
+            write_path
         } else {
-            path_str
+            path.to_path_buf()
         };
-        let out = self
-            .session
-            .run(
-                "mailings.finish",
-                &serde_json::json!({
-                    "path": path_str,
-                    "records": if current_only { "current" } else { "all" },
-                }),
-            )
-            .map_err(|e| e.to_string())?;
-        let records = out
-            .get("records")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| "the merge did not report its record count".to_string())?;
+        // Batch 359: the engine's safe save
+        // preserves a standing target's mode
+        // (batch 333) but its fresh tmp inode
+        // takes the creator's group, so a
+        // group-readable merged target kept
+        // 0640 while silently changing who
+        // may read — the batch 356/358 hole
+        // on the one writer this bridge does
+        // not own. Finish into a private
+        // staging file beside the target
+        // instead (the engine preserves its
+        // 0600), then publish through the
+        // bridge atomic write, which applies
+        // the standing group before the mode
+        // and revalidates the target. The
+        // one path staging must not break is
+        // the macOS chosen-new-file fallback
+        // (Dot PR #351 P2): when a sibling
+        // staging file is refused and the
+        // target does not stand yet, hand
+        // the engine the target itself, as
+        // before — a fresh file has no
+        // standing group to keep.
+        let mut run_finish = |target_str: &str| -> Result<usize, String> {
+            let out = self
+                .session
+                .run(
+                    "mailings.finish",
+                    &serde_json::json!({
+                        "path": target_str,
+                        "records": if current_only { "current" } else { "all" },
+                    }),
+                )
+                .map_err(|e| e.to_string())?;
+            out.get("records")
+                .and_then(serde_json::Value::as_u64)
+                .map(|records| records as usize)
+                .ok_or_else(|| "the merge did not report its record count".to_string())
+        };
+        let parent = write_target
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut staging: Option<PathBuf> = None;
+        let mut staging_error: Option<std::io::Error> = None;
+        for _ in 0..128 {
+            let id = NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate =
+                parent.join(format!(".wordcraft-merge-{}-{id}.docx", std::process::id()));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(file) => {
+                    drop(file);
+                    staging = Some(candidate);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    staging_error = Some(e);
+                    break;
+                }
+            }
+        }
+        let records = match (staging, staging_error) {
+            (Some(stage), _) => {
+                let stage_str = stage.to_str().ok_or_else(|| {
+                    format!(
+                        "merged document {} has a non-UTF-8 path and cannot be written — \
+                         choose a different file name and try again",
+                        path.display()
+                    )
+                })?;
+                let result = run_finish(stage_str).and_then(|records| {
+                    let meta = std::fs::symlink_metadata(&stage).map_err(|e| {
+                        format!(
+                            "the merged document was not written to {} ({e})",
+                            path.display()
+                        )
+                    })?;
+                    if !meta.is_file() || meta.len() == 0 {
+                        return Err(format!(
+                            "the merged document was not written to {}",
+                            path.display()
+                        ));
+                    }
+                    let bytes = std::fs::read(&stage).map_err(|e| {
+                        format!(
+                            "the merged document was not written to {} ({e})",
+                            path.display()
+                        )
+                    })?;
+                    atomic_write_docx(&write_target, &bytes, false)?;
+                    Ok(records)
+                });
+                // Remove only the regular file
+                // this finish staged; a link or
+                // other object at the unique
+                // name is not ours to delete.
+                if std::fs::symlink_metadata(&stage).is_ok_and(|meta| meta.is_file()) {
+                    let _ = std::fs::remove_file(&stage);
+                }
+                result?
+            }
+            (None, Some(e))
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && std::fs::symlink_metadata(&write_target)
+                        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                run_finish(path_str)?
+            }
+            (None, Some(e)) => {
+                return Err(format!(
+                    "merged document {} cannot be staged beside its target ({e}) — \
+                     nothing was written",
+                    path.display()
+                ));
+            }
+            (None, None) => {
+                return Err(format!(
+                    "merged document {} cannot be staged beside its target — \
+                     nothing was written",
+                    path.display()
+                ));
+            }
+        };
         match std::fs::metadata(path) {
-            Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(records as usize),
+            Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(records),
             _ => Err(format!(
                 "the merged document was not written to {}",
                 path.display()

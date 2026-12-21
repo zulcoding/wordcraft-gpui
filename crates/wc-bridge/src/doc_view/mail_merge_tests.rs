@@ -1153,13 +1153,24 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
 /// that fallback for no defect). This
 /// pins the contract at the bridge API
 /// so an engine bump that widened a
-/// private merged document fails here,
-/// while the engine path — fallback
-/// included — stands untouched.
+/// private merged document fails here.
+/// Batch 359: the engine tmp inode
+/// took the creator's group, so a
+/// grouped target kept 0640 while
+/// changing who may read (batch
+/// 356/358). Finish now stages
+/// privately beside the target and
+/// publishes through the bridge
+/// atomic write; the standing group
+/// stands too, and no staging file
+/// is left behind. The macOS
+/// chosen-new-file fallback for a
+/// refused sibling staging file
+/// stands (Dot PR #351 P2).
 #[cfg(unix)]
 #[test]
 fn finish_preserves_standing_target_mode() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let dir = temp_dir("finish-mode");
     let mut v = view("Dear ");
@@ -1188,8 +1199,70 @@ fn finish_preserves_standing_target_mode() {
         assert!(text.contains("Dear Grace"), "merged content: {text:?}");
     }
 
+    // Batch 359: the standing group
+    // stands too. Stand the target
+    // under a second group when this
+    // process has one and name the
+    // branch that ran, as batch 358.
+    {
+        let egid = unsafe { libc::getegid() };
+        let alternate = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("Groups:"))
+                    .map(|line| {
+                        line["Groups:".len()..]
+                            .split_whitespace()
+                            .filter_map(|g| g.parse::<u32>().ok())
+                            .collect::<Vec<_>>()
+                    })
+            })
+            .and_then(|groups| groups.into_iter().find(|g| *g != egid));
+        let grouped = dir.join("grouped.docx");
+        std::fs::write(&grouped, b"sentinel").unwrap();
+        std::fs::set_permissions(&grouped, std::fs::Permissions::from_mode(0o640)).unwrap();
+        if let Some(gid) = alternate {
+            println!("WC_MERGE_GID_BRANCH alternate-group");
+            let c_path = std::ffi::CString::new(grouped.as_os_str().as_encoded_bytes()).unwrap();
+            let rc = unsafe { libc::chown(c_path.as_ptr(), !0, gid) };
+            assert_eq!(rc, 0, "fixture stands under the alternate group");
+            assert_eq!(
+                std::fs::metadata(&grouped).unwrap().gid(),
+                gid,
+                "grouped fixture group read back before finish"
+            );
+        } else {
+            println!("WC_MERGE_GID_BRANCH same-group");
+        }
+        let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
+        assert_eq!(v.finish_mail_merge(&grouped, false).unwrap(), 2);
+        assert_eq!(
+            std::fs::metadata(&grouped).unwrap().gid(),
+            standing_gid,
+            "finish keeps the standing group owner"
+        );
+        assert_eq!(
+            std::fs::metadata(&grouped).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "grouped mode stands across finish"
+        );
+        let text = body_text(&DocumentView::open_path(&grouped).unwrap());
+        assert!(text.contains("Dear Ada"), "merged content: {text:?}");
+    }
+
     // A fresh target is still created.
     let fresh = dir.join("fresh.docx");
     assert_eq!(v.finish_mail_merge(&fresh, false).unwrap(), 2);
     assert!(fresh.is_file(), "missing target created");
+
+    // No staging file is left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".wordcraft-merge-"))
+        .collect();
+    assert!(leftovers.is_empty(), "staging cleaned up: {leftovers:?}");
 }
