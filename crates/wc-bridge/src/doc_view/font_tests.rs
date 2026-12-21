@@ -878,6 +878,165 @@ fn refused_formatting_acts_keep_seeded_redo() {
 }
 
 #[test]
+fn refused_repeat_keeps_autocap_pronoun_continuation() {
+    // Batch 397, Dot PR #415 P3: batch 396's
+    // fixture only repeated at editable
+    // selections, so deleting the refusal
+    // preflight in `repeat_last` still passed
+    // it. Here the recorded act (the typed
+    // space) stands refused at the locked
+    // caret: the preflight must refuse before
+    // `edit.repeat` runs, because the pure
+    // repeat command's own failure clears the
+    // AutoCorrect continuation behind the
+    // auto-capitalised `I ` (the batch-85
+    // class) even though the nested act never
+    // lands. The consumer is Backspace: it
+    // still restores the lowercase `i`.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    assert_eq!(
+        v.session.last_command.as_ref().map(|(id, _)| id.as_str()),
+        Some("text.insert"),
+        "the typed space is the recorded act F4 would repeat"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let recorded = v.session.last_command.clone();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.repeat_last().unwrap_err();
+    assert!(
+        err.contains("text.insert") && err.contains("protected"),
+        "refusal names the recorded act and the protection: {err}"
+    );
+    assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusal leaves the caret exact"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+    assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+    assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusal save-counts nothing");
+    assert_eq!(
+        v.session.last_command, recorded,
+        "refusal keeps the recorded act for a later F4"
+    );
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusal"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused repeat"
+    );
+}
+
+#[test]
+fn refused_repeat_keeps_seeded_redo() {
+    // Batch 397, Dot PR #415 P3, the seeded
+    // sibling: the autocap case above stands
+    // with no redo stack, so a refused repeat
+    // that cleared a populated one would pass
+    // it. Record Bold, undo it to seed redo,
+    // move to a fresh selection, lock the
+    // document, and refuse the repeat there.
+    // The consumers are Redo itself — it still
+    // reapplies exactly the undone Bold — and
+    // a later F4, which still repeats Bold at
+    // the selection the refusal stood on.
+    let mut v = view("alpha beta");
+    select(&mut v, 0, 5);
+    v.toggle_bold().unwrap();
+    assert!(v.format_state().bold, "alpha bold, act recorded");
+    v.undo().unwrap();
+    assert!(v.can_redo(), "bold undone, redo seeded");
+    select(&mut v, 6, 10);
+    assert!(!v.format_state().bold, "beta starts plain");
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let recorded = v.session.last_command.clone();
+    assert_eq!(
+        recorded.as_ref().map(|(id, _)| id.as_str()),
+        Some("format.bold"),
+        "undo never becomes the recorded act"
+    );
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.repeat_last().unwrap_err();
+    assert!(
+        err.contains("format.bold") && err.contains("protected"),
+        "refusal names the recorded act and the protection: {err}"
+    );
+    assert!(v.can_redo(), "refused repeat keeps the seeded redo");
+    assert_eq!(v.body_text(), "alpha beta", "refusal edits nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (6, 10),
+        "refusal leaves the locked selection exact"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+    assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusal save-counts nothing");
+    assert_eq!(
+        v.session.last_command, recorded,
+        "refusal keeps the recorded act for a later F4"
+    );
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusal"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    v.redo().unwrap();
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+    select(&mut v, 0, 5);
+    assert!(v.format_state().bold, "redo reapplies the undone bold");
+    select(&mut v, 6, 10);
+    assert!(!v.format_state().bold, "beta still plain before the repeat");
+    v.repeat_last().unwrap();
+    assert!(
+        v.format_state().bold,
+        "F4 after the refusal still repeats bold over beta"
+    );
+    assert_eq!(
+        v.body_text(),
+        "alpha beta",
+        "repeat formats, never edits text"
+    );
+}
+
+#[test]
 fn refused_formatting_acts_keep_pending_caret_format() {
     // Batch 85, Dot PR #102 P3: the autocap and
     // seeded-redo fixtures check text, alignment,
