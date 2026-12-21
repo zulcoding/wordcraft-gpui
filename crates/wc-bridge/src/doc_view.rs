@@ -3377,6 +3377,45 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
     }
 }
 
+/// [`load_preferences`] with the
+/// file's provenance named (batch
+/// 351): a standing record this app
+/// owns by resolver default keeps
+/// no group/world bits through the
+/// startup load — the file this app
+/// saves is private 0600, but one
+/// created before that under a
+/// permissive umask, or widened
+/// externally since, otherwise
+/// stayed group/world-readable at
+/// every launch until a preference
+/// change happened to republish
+/// it, wherever the folder itself
+/// could not be tightened (batch
+/// 349: a symlinked folder, or a
+/// folder shared with an override
+/// sibling). Only a record that
+/// actually loaded is tightened: a
+/// missing file has nothing to
+/// tighten, and an unusable one
+/// stands exactly as it stood for
+/// the user to repair. A file the
+/// user named through
+/// `WC_PREFERENCES` (`file_app_owned`
+/// false) and a symlinked
+/// arrangement keep their standing
+/// mode exactly. Content is never
+/// touched; the plain
+/// [`load_preferences`] claims no
+/// ownership and tightens nothing.
+pub fn load_preferences_file_owned(path: &Path, file_app_owned: bool) -> PreferencesLoad {
+    let loaded = load_preferences(path);
+    if file_app_owned && matches!(loaded, PreferencesLoad::Loaded(_)) {
+        tighten_standing_app_file(path);
+    }
+    loaded
+}
+
 /// Create a config file's parent folder
 /// when it does not stand (batch 328):
 /// folders this app creates are private
@@ -3546,22 +3585,27 @@ fn create_dictionary_file_private(path: &Path) -> std::io::Result<()> {
 /// the folder itself could not be
 /// tightened (a symlinked config
 /// folder, batch 349). The
-/// preferences beside it never had
-/// this hole: every save republishes
-/// at 0600. Callers reach here only
-/// with resolver provenance that
-/// the folder is this app's own
-/// default; a dictionary the user
-/// named through an override keeps
-/// its standing mode exactly
+/// preferences beside it had the
+/// same hole until batch 351:
+/// every save republishes at 0600,
+/// but a widened standing file
+/// loaded at every launch stayed
+/// wide until the user happened to
+/// change a preference. Callers
+/// reach here only with resolver
+/// provenance that the file is this
+/// app's own default; a file the
+/// user named through an override
+/// keeps its standing mode exactly
 /// (batch 334). Through an
 /// `O_NOFOLLOW` handle, regular
 /// files only, best effort — a
 /// foreign-owned file refuses and
 /// keeps its mode. Acting paths
-/// only: wiring and the coordinated
-/// acts, never discovery.
-fn tighten_standing_dictionary_file(path: &Path) {
+/// only: dictionary wiring/acts and
+/// preferences startup load, never
+/// discovery.
+fn tighten_standing_app_file(path: &Path) {
     #[cfg(not(unix))]
     let _ = path;
     #[cfg(unix)]
@@ -17973,7 +18017,7 @@ impl DocumentView {
             self.custom_dictionary_app_owned = folder_app_owned;
             self.custom_dictionary_file_app_owned = file_app_owned;
             if file_app_owned {
-                tighten_standing_dictionary_file(path);
+                tighten_standing_app_file(path);
             }
             return Ok(());
         }
@@ -18052,7 +18096,7 @@ impl DocumentView {
         self.custom_dictionary_app_owned = folder_app_owned;
         self.custom_dictionary_file_app_owned = file_app_owned;
         if file_app_owned {
-            tighten_standing_dictionary_file(path);
+            tighten_standing_app_file(path);
         }
         self.dictionary_disk_words = Self::dictionary_disk_state(path);
         self.refresh_proofing_paint();
@@ -24865,7 +24909,7 @@ impl DocumentView {
         // with app-owned provenance; an
         // override keeps its mode exactly.
         if self.custom_dictionary_file_app_owned {
-            tighten_standing_dictionary_file(&path);
+            tighten_standing_app_file(&path);
         }
         let Some(last) = self.dictionary_disk_words.clone() else {
             self.dictionary_disk_words = Some(disk);

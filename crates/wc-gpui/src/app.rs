@@ -40,7 +40,7 @@ use wc_bridge::doc_view::{
     ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_existing_lock_file,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_file_owned, open_existing_lock_file,
     open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
     recovery_file_matches_content_hash, save_preferences_owned, untitled_recovery_app_owned,
 };
@@ -8650,6 +8650,16 @@ impl Shell {
         let dictionary_file_app_owned = dictionary_resolved
             .as_ref()
             .is_some_and(|(_, owned)| *owned);
+        // Batch 351: same for the
+        // preferences file — its own
+        // provenance survives the
+        // folder exception, so a
+        // widened default file in a
+        // shared folder tightens at
+        // startup load.
+        let preferences_file_app_owned = preferences_resolved
+            .as_ref()
+            .is_some_and(|(_, owned)| *owned);
         let dictionary_path = dictionary_resolved.map(|(path, _)| path);
         let preferences_path = preferences_resolved.map(|(path, _)| path);
         // Load preferences once at startup
@@ -8691,51 +8701,53 @@ impl Shell {
                     },
                     None,
                 ),
-                Some(path) => match load_preferences(&path) {
-                    // A loaded record is the last
-                    // verified saved snapshot; a
-                    // missing file has verified
-                    // nothing yet, and the wording
-                    // says will-save, not saved,
-                    // until the first preference change
-                    // actually saves (Dot PR #59 P2).
-                    PreferencesLoad::Loaded(prefs) => {
-                        doc.restore_preferences(prefs.clone());
-                        (
-                            PreferencesPersistence::Active {
+                Some(path) => {
+                    match load_preferences_file_owned(&path, preferences_file_app_owned) {
+                        // A loaded record is the last
+                        // verified saved snapshot; a
+                        // missing file has verified
+                        // nothing yet, and the wording
+                        // says will-save, not saved,
+                        // until the first preference change
+                        // actually saves (Dot PR #59 P2).
+                        PreferencesLoad::Loaded(prefs) => {
+                            doc.restore_preferences(prefs.clone());
+                            (
+                                PreferencesPersistence::Active {
+                                    path,
+                                    saved: Some(Box::new(prefs)),
+                                },
+                                None,
+                            )
+                        }
+                        PreferencesLoad::Missing(prefs) => {
+                            doc.restore_preferences(prefs);
+                            (PreferencesPersistence::Active { path, saved: None }, None)
+                        }
+                        // Blocked, not session-only for
+                        // good: the file stands
+                        // untouched, and once it is
+                        // fixed or removed the next
+                        // preference change saves again —
+                        // the commit-time check in
+                        // save_preferences protects
+                        // whatever stands then, so no
+                        // restart is owed.
+                        PreferencesLoad::Unusable(reason) => (
+                            PreferencesPersistence::Blocked {
                                 path,
-                                saved: Some(Box::new(prefs)),
+                                reason: reason.clone(),
+                                saved: None,
                             },
-                            None,
-                        )
-                    }
-                    PreferencesLoad::Missing(prefs) => {
-                        doc.restore_preferences(prefs);
-                        (PreferencesPersistence::Active { path, saved: None }, None)
-                    }
-                    // Blocked, not session-only for
-                    // good: the file stands
-                    // untouched, and once it is
-                    // fixed or removed the next
-                    // preference change saves again —
-                    // the commit-time check in
-                    // save_preferences protects
-                    // whatever stands then, so no
-                    // restart is owed.
-                    PreferencesLoad::Unusable(reason) => (
-                        PreferencesPersistence::Blocked {
-                            path,
-                            reason: reason.clone(),
-                            saved: None,
-                        },
-                        Some(format!(
-                            "Preferences not loaded: {reason} — \
+                            Some(format!(
+                                "Preferences not loaded: {reason} — \
                              preferences live in this session only, not \
                              saved; fix or remove it, then change a \
                              preference to save again"
-                        )),
-                    ),
-                },
+                            )),
+                        ),
+                    }
+                }
             }
         };
         // Wire the custom dictionary before anything
@@ -34404,6 +34416,7 @@ pub fn run(args: Vec<std::ffi::OsString>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wc_bridge::doc_view::load_preferences;
 
     /// The custom dictionary is process-
     /// global and wiring a dictionary file
@@ -64486,6 +64499,16 @@ mod tests {
                 std::fs::Permissions::from_mode(0o644),
             )
             .unwrap();
+            // Batch 351: the preferences
+            // file stands widened too;
+            // only the default file
+            // tightens at startup load.
+            std::fs::write(folder.join("preferences.json"), "{}").unwrap();
+            std::fs::set_permissions(
+                folder.join("preferences.json"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
             let (view, cx) = cx.add_window_view(|_, cx| {
                 Shell::new_launched(
@@ -64506,6 +64529,11 @@ mod tests {
                 mode_of(&folder.join("custom-dictionary.txt")),
                 if dictionary_owned { 0o600 } else { 0o644 },
                 "{label}: default dictionary file tightens, override file stands"
+            );
+            assert_eq!(
+                mode_of(&folder.join("preferences.json")),
+                if preferences_owned { 0o600 } else { 0o644 },
+                "{label}: default preferences file tightens at load, override stands"
             );
             // Re-widened while wired: the
             // next act tightens the default
