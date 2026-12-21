@@ -8756,6 +8756,19 @@ struct Shell {
     /// control on first paint so the focus ring is evidence,
     /// not a claim. Fixture-only, like every demo flag.
     fixture_focus_toolbar: bool,
+    /// Batch 387: provenance tag for the last document
+    /// copy/cut this shell put on the system clipboard.
+    /// The engine retains the rich fragment; the tag
+    /// rides the clipboard entry's metadata, and only a
+    /// paste that reads the same tag back may use the
+    /// fragment. Any other clipboard content — including
+    /// the same text copied by another program, or an
+    /// older copy of this shell's — pastes plain. The
+    /// nonce keeps tags unique across shells and runs;
+    /// the sequence keeps each copy distinct.
+    clipboard_copy_nonce: u128,
+    clipboard_copy_seq: u64,
+    clipboard_copy_token: Option<String>,
 }
 
 impl Shell {
@@ -9177,6 +9190,12 @@ impl Shell {
             render_content_revision: last_content_revision,
             last_change_at: std::time::Instant::now(),
             fixture_focus_toolbar: fixture.is_some_and(|f| f.batch15),
+            clipboard_copy_nonce: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default(),
+            clipboard_copy_seq: 0,
+            clipboard_copy_token: None,
             doc,
             focus: cx.focus_handle(),
             find_bar,
@@ -19651,15 +19670,16 @@ impl Shell {
                     return;
                 }
                 "c" if !extend && !ks.modifiers.alt => {
-                    if let Ok(text) = self.doc.borrow_mut().copy_plain() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    let copied = self.doc.borrow_mut().copy_plain();
+                    if let Ok(text) = copied {
+                        self.write_document_clipboard(text, cx);
                     }
                     return;
                 }
                 "x" if !extend && !ks.modifiers.alt => {
                     let cut = self.doc.borrow_mut().cut_plain();
                     if let Ok(text) = cut {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.write_document_clipboard(text, cx);
                         self.scroll_to_caret();
                     }
                     self.caret_on.set(true);
@@ -20673,10 +20693,16 @@ impl Shell {
     /// pasteable. Clipboard picture bytes and plain
     /// text are the Linux paste paths. Next a clipboard
     /// picture inserts at the caret from its bytes.
-    /// Plain text pastes last, exactly as before.
-    /// Reveal only on a successful edit (Dot PR
-    /// #181 P2): a refused paste must not steal the
-    /// reading position.
+    /// Text pastes last (batch 387): when the entry's
+    /// metadata still carries this shell's copy tag,
+    /// the engine pastes the rich fragment it retained
+    /// for that copy — formatting, pictures, and
+    /// tables survive copy/paste inside the app — and
+    /// any other text, including the same words copied
+    /// by another program, pastes plain and never
+    /// resurrects a stale fragment. Reveal only on a
+    /// successful edit (Dot PR #181 P2): a refused
+    /// paste must not steal the reading position.
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             self.status =
@@ -20714,21 +20740,57 @@ impl Shell {
             }
         }
         let mut text = String::new();
+        let mut metadata = None;
+        let mut string_entries = 0usize;
         for entry in item.entries() {
             if let ClipboardEntry::String(string) = entry {
+                string_entries += 1;
                 text.push_str(&string.text);
+                metadata = string.metadata.clone();
             }
         }
-        if text.is_empty() {
+        // Batch 387: the rich fragment is used only
+        // when the single text entry still carries
+        // this shell's latest copy tag. A private copy
+        // may have empty plain text (a picture with no
+        // alt text, empty table cells) and still
+        // paste; an external empty entry may not.
+        let private_clipboard =
+            string_entries == 1 && metadata.is_some() && metadata == self.clipboard_copy_token;
+        if text.is_empty() && !private_clipboard {
             self.status =
                 "the clipboard is empty of anything pasteable — copy text or a picture".into();
             return;
         }
-        let result = self.doc.borrow_mut().paste_plain(&text);
+        let result = self
+            .doc
+            .borrow_mut()
+            .paste_clipboard_text(&text, private_clipboard);
         match result {
             Ok(()) => self.scroll_to_caret(),
             Err(e) => self.status = e,
         }
+    }
+
+    /// Put a document copy/cut on the system clipboard
+    /// (batch 387): the plain text other programs
+    /// read, tagged with a fresh provenance token in
+    /// the entry metadata. The engine keeps the rich
+    /// fragment; a paste that reads this exact tag
+    /// back may use it, and every later copy replaces
+    /// the tag, so an older copy restored by a
+    /// clipboard manager pastes plain instead of
+    /// resurrecting its fragment over the newer copy.
+    fn write_document_clipboard(&mut self, text: String, cx: &mut Context<Self>) {
+        self.clipboard_copy_seq = self.clipboard_copy_seq.wrapping_add(1);
+        let token = format!(
+            "wordcraft-gpui:copy:{}:{}:{}",
+            std::process::id(),
+            self.clipboard_copy_nonce,
+            self.clipboard_copy_seq
+        );
+        self.clipboard_copy_token = Some(token.clone());
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, token));
     }
 
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
@@ -69389,6 +69451,168 @@ mod tests {
             assert!(
                 shell.doc.borrow().body_text().contains("PASTEDTEXT"),
                 "text paste stands"
+            );
+        });
+    }
+
+    /// Batch 387: Ctrl+V pasted the system clipboard
+    /// as plain text even for this app's own copy, so
+    /// formatting and pictures were lost between
+    /// Ctrl+C and Ctrl+V inside the document. The
+    /// copy now tags its clipboard entry; a paste
+    /// reading that tag back uses the engine's
+    /// retained rich fragment, while the same text
+    /// from another program — or an older copy of
+    /// this shell's restored after a newer copy —
+    /// pastes plain and never resurrects the stale
+    /// fragment.
+    #[gpui::test]
+    fn paste_own_copy_keeps_formatting_and_picture(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let image = fixture_image().expect("fixture bmp");
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Bold plain tail"),
+                "batch387".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(0, 4);
+            doc.toggle_bold().unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Copy the bold word: plain text for other
+        // programs, provenance tag in the metadata.
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        let copied = cx.read_from_clipboard().expect("clipboard filled");
+        assert_eq!(copied.text().as_deref(), Some("Bold"));
+        assert!(
+            matches!(
+                copied.entries(),
+                [ClipboardEntry::String(string)] if string.metadata.is_some()
+            ),
+            "own copy is tagged: {:?}",
+            copied.entries()
+        );
+
+        // Paste it back: the rich fragment lands, bold.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "Bold plain tailBold");
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(end - 4, end);
+            assert!(doc.format_state().bold, "own paste keeps bold");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // The same text from another program (no tag)
+        // pastes plain at a plain destination.
+        cx.write_to_clipboard(ClipboardItem::new_string("Bold".into()));
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(5, 5);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "Bold Boldplain tailBold");
+            doc.set_paragraph_selection_bytes(5, 9);
+            assert!(!doc.format_state().bold, "external paste is plain");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // A copied picture pastes as a picture, not as
+        // its alt text.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_image(&image).unwrap();
+            let at = doc
+                .body_text_with_picture_markers()
+                .find('\u{fffc}')
+                .expect("picture placed");
+            doc.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        let picture_copy = cx.read_from_clipboard().expect("picture copy filled");
+        // A sole picture's plain text is empty; the
+        // tag is what makes this copy pasteable.
+        assert_eq!(picture_copy.text(), None);
+        assert!(
+            matches!(
+                picture_copy.entries(),
+                [ClipboardEntry::String(string)] if string.metadata.is_some()
+            ),
+            "picture copy is tagged: {:?}",
+            picture_copy.entries()
+        );
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp", "fixture.bmp"],
+                "own paste duplicates the picture"
+            );
+        });
+
+        // A newer copy replaces the tag: restoring the
+        // older picture copy afterwards cannot paste
+        // its stale fragment — its plain text is
+        // empty, so nothing pastes at all.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 4);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        cx.write_to_clipboard(picture_copy);
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["fixture.bmp", "fixture.bmp"],
+                "stale copy does not resurrect its fragment"
+            );
+            assert!(
+                shell.status.contains("empty of anything pasteable"),
+                "stale copy pastes nothing: {}",
+                shell.status
             );
         });
     }

@@ -19652,12 +19652,20 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Plain-text copy: returns text for the system clipboard.
+    /// Copy: returns the plain text for the system
+    /// clipboard. The engine also retains the rich
+    /// fragment (formatting, pictures, tables) in the
+    /// session; the shell tags the system clipboard
+    /// entry so a later paste can prove the clipboard
+    /// still holds this copy before using that fragment
+    /// (batch 387).
     pub fn copy_plain(&mut self) -> Result<String, String> {
         self.run("edit.copy", serde_json::json!({}))?;
         Ok(self.session.clipboard_text.clone())
     }
 
+    /// Cut, as [`Self::copy_plain`]: plain text for the
+    /// system clipboard, rich fragment retained.
     pub fn cut_plain(&mut self) -> Result<String, String> {
         self.run("edit.cut", serde_json::json!({}))?;
         Ok(self.session.clipboard_text.clone())
@@ -19668,6 +19676,36 @@ impl DocumentView {
             return Err("the clipboard is empty".into());
         }
         self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    /// Paste the system clipboard's text (batch 387).
+    /// `private_clipboard` is the shell's proof that the
+    /// clipboard still holds this session's own copy:
+    /// only then may the engine paste its retained rich
+    /// fragment instead of the plain text, so formatting
+    /// and pictures survive a copy/paste inside the app
+    /// while the same text copied by another program
+    /// pastes plain and never resurrects a stale
+    /// fragment. Empty text is pasteable only as a
+    /// private copy (a picture with no alt text, empty
+    /// table cells); an external empty clipboard is an
+    /// error, as before.
+    pub fn paste_clipboard_text(
+        &mut self,
+        text: &str,
+        private_clipboard: bool,
+    ) -> Result<(), String> {
+        if text.is_empty() && !private_clipboard {
+            return Err("the clipboard is empty".into());
+        }
+        self.run(
+            "edit.paste",
+            serde_json::json!({
+                "text": text,
+                "privateClipboard": private_clipboard,
+            }),
+        )?;
         Ok(())
     }
 
