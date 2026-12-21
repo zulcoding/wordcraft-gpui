@@ -41515,6 +41515,133 @@ mod tests {
         assert!(!recovery.exists(), "recovery cleared only after success");
     }
 
+    /// Dot PR #394 P3: batch 375's shell fixture only
+    /// called `PendingLossy::target_current` and the
+    /// bridge fixture called the bound writers directly,
+    /// so both still passed if `confirm_pending_lossy`
+    /// skipped the re-arm and wrote through a plain
+    /// writer. Drive the real Confirm handler: a version
+    /// landing while the warning stands survives the
+    /// first confirm untouched (dirty, working path, and
+    /// recovery unchanged, fresh warning shown for the
+    /// landed version), and confirming that fresh warning
+    /// then writes.
+    // Unix-only: the standing token
+    // binds nothing on other platforms
+    // (batch 375).
+    #[cfg(unix)]
+    #[gpui::test]
+    fn gpui_confirm_rearms_when_target_changed_while_warning_stood(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("shell-lossy-rearm");
+        let md = dir.join("notes.md");
+        std::fs::write(&md, "Hello plain.\n").unwrap();
+        let doc = DocumentView::open_path(&md).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.run_until_parked();
+        // Dirty edit + autosaved recovery copy.
+        let recovery = view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.doc.borrow_mut().insert_text("Edited. ").unwrap();
+            let target = shell
+                .recovery
+                .autosave_target(&mut shell.doc.borrow_mut())
+                .expect("session recovery slot");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            cx.notify();
+            target
+        });
+        cx.run_until_parked();
+        let recovery_before = std::fs::read(&recovery).unwrap();
+
+        // Arm the lossy warning for a Save As target's
+        // standing version, then a newer version lands
+        // while it stands. (A different target than the
+        // working path: overwriting the working file
+        // itself stays refused by the batch 371
+        // changed-on-disk guard even after re-arming.)
+        let target = dir.join("other.md");
+        std::fs::write(&target, "standing\n").unwrap();
+        view.update(cx, |shell, cx| {
+            shell.request_save_as(target.clone());
+            assert!(shell.pending_lossy.is_some(), "warning armed");
+            cx.notify();
+        });
+        let landed = "Landed while the warning stood, longer.\n";
+        std::fs::write(&target, landed).unwrap();
+
+        // First confirm writes nothing: the landed version
+        // stands, the document stays dirty on the same
+        // path with its recovery intact and no consent
+        // recorded, and a fresh warning bound to the
+        // landed version is shown instead.
+        view.update(cx, |shell, cx| {
+            shell.confirm_pending_lossy();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            landed,
+            "landed version not overwritten under stale consent"
+        );
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            recovery_before,
+            "recovery intact after re-arm"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Target changed since the warning"),
+                "status: {}",
+                shell.status
+            );
+            let pending = shell
+                .pending_lossy
+                .as_ref()
+                .expect("fresh warning shown for the landed version");
+            assert!(
+                pending.target_current(),
+                "fresh warning binds the landed version"
+            );
+            assert!(shell.markdown_confirmed.is_none(), "no consent recorded");
+            assert!(shell.doc.borrow().dirty(), "still dirty after re-arm");
+            assert_eq!(
+                shell.doc.borrow().path(),
+                Some(md.as_path()),
+                "working path unchanged"
+            );
+        });
+
+        // Confirming the fresh warning writes over the
+        // version it was shown for.
+        view.update(cx, |shell, cx| {
+            shell.confirm_pending_lossy();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            std::fs::read_to_string(&target)
+                .unwrap()
+                .contains("Edited."),
+            "confirmed fresh warning writes"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.pending_lossy.is_none(), "warning consumed");
+            assert!(!shell.doc.borrow().dirty(), "saved document is clean");
+            assert_eq!(
+                shell.doc.borrow().path(),
+                Some(target.as_path()),
+                "working path switches only on the confirmed write"
+            );
+        });
+        assert!(!recovery.exists(), "recovery cleared only after success");
+    }
+
     #[test]
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
