@@ -4555,7 +4555,7 @@ fn capture_standing_acl_file(file: &std::fs::File) -> Result<StandingAcl, String
                 return Ok(None);
             }
             return Err(format!(
-                "backup source cannot be inspected for its ACL: {error} — nothing was overwritten"
+                "opened file cannot be inspected for its ACL: {error} — nothing was overwritten"
             ));
         }
         if size == 0 {
@@ -4563,7 +4563,7 @@ fn capture_standing_acl_file(file: &std::fs::File) -> Result<StandingAcl, String
         }
         if size > 65536 {
             return Err(
-                "backup source carries an implausibly large ACL — nothing was overwritten".into(),
+                "opened file carries an implausibly large ACL — nothing was overwritten".into(),
             );
         }
         let mut bytes = vec![0u8; size as usize];
@@ -4583,7 +4583,7 @@ fn capture_standing_acl_file(file: &std::fs::File) -> Result<StandingAcl, String
                 return Ok(None);
             }
             return Err(format!(
-                "backup source cannot be inspected for its ACL: {error} — nothing was overwritten"
+                "opened file cannot be inspected for its ACL: {error} — nothing was overwritten"
             ));
         }
         bytes.truncate(read as usize);
@@ -32489,7 +32489,18 @@ impl DocumentView {
                 .map_err(|e| format!("{} could not be made private: {e}", path.display()))?;
             strip_private_acl(&file, false)
                 .map_err(|e| format!("{} could not be made private: {e}", path.display()))?;
-            if capture_standing_acl(path).ok().flatten().is_some() {
+            // Dot PR #384 R2 P3: verify
+            // absence on the held
+            // descriptor and propagate a
+            // read error — the pathname
+            // check swallowed it as
+            // verified absence. Pathname
+            // identity is re-checked
+            // separately below.
+            if capture_standing_acl_file(&file)
+                .map_err(|e| format!("{} could not be made private: {e}", path.display()))?
+                .is_some()
+            {
                 return Err(format!("{} could not be made private", path.display()));
             }
             let _ = opened;
