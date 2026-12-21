@@ -30738,6 +30738,21 @@ impl DocumentView {
         Ok(self.find_status())
     }
 
+    /// Adopt a remembered query without selecting
+    /// anything (batch 417): the find-step chords
+    /// step from the standing selection through the
+    /// last search after the bar closed and cleared
+    /// its state, so the matches must stand again
+    /// first — but adopting must not itself land on
+    /// a match the way `find` does, or the step
+    /// would skip one.
+    pub fn find_adopt(&mut self, query: &str, match_case: bool) -> Result<FindStatus, String> {
+        self.find_query = query.to_string();
+        self.find_match_case = match_case;
+        self.find_refresh_matches()?;
+        Ok(self.find_status())
+    }
+
     /// Set the query (typing in the find bar, or toggling
     /// Match Case): highlight every match and select the
     /// first match at or after the current selection start,

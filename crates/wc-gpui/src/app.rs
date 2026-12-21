@@ -19041,6 +19041,57 @@ impl Shell {
         }
     }
 
+    /// Find-step chords (batch 417: Ctrl+G /
+    /// Ctrl+PageDown / Shift+F4 next, Ctrl+PageUp
+    /// previous — the engine declares edit.findNext
+    /// and edit.findPrevious on them, but the shell
+    /// never wired them, so they did nothing in the
+    /// document and the find bar alike). With the
+    /// bar open this is its own step, status and
+    /// reveal gate included. With the bar closed
+    /// the last search steps again from the
+    /// standing selection without reopening the
+    /// bar: the remembered query is adopted
+    /// (matches stand, nothing selected by the
+    /// adoption itself), the step lands, and the
+    /// status names the count with the bar's own
+    /// label. No search yet names itself and moves
+    /// nothing; a step that lands nowhere keeps
+    /// the reading position, like the bar's.
+    fn find_step_chord(&mut self, next: bool) {
+        if self.find_bar.is_some() {
+            self.find_step(next);
+            return;
+        }
+        let (query, _, match_case) = self.last_find.clone();
+        if query.is_empty() {
+            self.status = "No search yet — Ctrl+F finds first".into();
+            return;
+        }
+        let before = self.doc.borrow().selection_key();
+        let result = {
+            let mut doc = self.doc.borrow_mut();
+            doc.find_adopt(&query, match_case).and_then(|_| {
+                if next {
+                    doc.find_next()
+                } else {
+                    doc.find_previous()
+                }
+            })
+        };
+        match result {
+            Ok(status) => {
+                let reveal =
+                    status.current.is_some() && self.doc.borrow().selection_key() != before;
+                self.status = format!("Find: {}", find_count_label(&query, status));
+                if reveal {
+                    self.scroll_to_caret();
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     fn find_replace_one(&mut self) {
         let Some(bar) = &self.find_bar else {
             return;
@@ -19189,6 +19240,29 @@ impl Shell {
                 }
                 "h" if !extend && !ev.is_held => {
                     self.open_find_bar(true, window, cx);
+                    return;
+                }
+                // Find step (batch 417): Ctrl+G /
+                // Ctrl+PageDown next, Ctrl+PageUp
+                // previous, exactly the F3 /
+                // Shift+F3 step below — navigation,
+                // so a held repeat steps again.
+                // Ctrl+Shift+G stays word count in
+                // the document and acts on nothing
+                // here.
+                "g" if !extend && !ks.modifiers.alt => {
+                    self.find_step(true);
+                    cx.notify();
+                    return;
+                }
+                "pagedown" if !extend && !ks.modifiers.alt => {
+                    self.find_step(true);
+                    cx.notify();
+                    return;
+                }
+                "pageup" if !extend && !ks.modifiers.alt => {
+                    self.find_step(false);
+                    cx.notify();
                     return;
                 }
                 // Save is deliberate (batch 106): a held
@@ -19341,6 +19415,14 @@ impl Shell {
             }
             "f3" => {
                 self.find_step(!extend);
+                cx.notify();
+                return;
+            }
+            // Shift+F4 find next (batch 417),
+            // the document chord's twin here;
+            // plain F4 acts on nothing in the bar.
+            "f4" if extend && !ks.modifiers.alt => {
+                self.find_step(true);
                 cx.notify();
                 return;
             }
@@ -19668,9 +19750,11 @@ impl Shell {
                 // never reaches here (cmd_mod).
                 "f5" => extend && !ks.modifiers.alt,
                 // F4 repeat (batch 396) re-runs the
-                // last mutating command, so it waits
-                // for Esc like the chords above.
-                "f4" => !extend && !ks.modifiers.alt,
+                // last mutating command, and Shift+F4
+                // find next (batch 417) moves the
+                // selection, so both wait for Esc
+                // like the chords above.
+                "f4" => !ks.modifiers.alt,
                 // F12 Save As (batch 398) is not
                 // guarded here: Ctrl+Shift+S routes
                 // to the open panel's handler below
@@ -20162,6 +20246,17 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Find next (batch 417, Shift+F4): the
+        // engine declares edit.findNext on it
+        // beside Ctrl+G. Navigation, so a held
+        // repeat steps again like F3 in the find
+        // bar; the panel guard above makes it
+        // wait for Esc behind an open panel.
+        if ks.key == "f4" && extend && !cmd_mod && !ks.modifiers.alt {
+            self.find_step_chord(true);
+            cx.notify();
+            return;
+        }
         // Save As (Word: F12, batch 398): the same
         // dialog as Ctrl+Shift+S, deliberate — a held
         // repeat would stack Save As dialogs.
@@ -20612,6 +20707,32 @@ impl Shell {
                 // statistics mode likewise.
                 "g" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Statistics, window, cx);
+                    return;
+                }
+                // Find step (batch 417): Ctrl+G and
+                // Ctrl+PageDown next, Ctrl+PageUp
+                // previous — the engine declares
+                // edit.findNext / edit.findPrevious
+                // on them, but the shell never wired
+                // them. Navigation, so a held repeat
+                // steps again; the panel guard above
+                // makes all three wait for Esc
+                // behind an open panel, and plain
+                // PageUp/PageDown below stay page
+                // navigation.
+                "g" if !extend && !ks.modifiers.alt => {
+                    self.find_step_chord(true);
+                    cx.notify();
+                    return;
+                }
+                "pagedown" if !extend && !ks.modifiers.alt => {
+                    self.find_step_chord(true);
+                    cx.notify();
+                    return;
+                }
+                "pageup" if !extend && !ks.modifiers.alt => {
+                    self.find_step_chord(false);
+                    cx.notify();
                     return;
                 }
                 // Print panel (Word: Ctrl+P, batch 30):
@@ -58222,8 +58343,10 @@ mod tests {
             "ctrl-alt-down",
             "ctrl-alt-home",
             "ctrl-alt-end",
-            "ctrl-pageup",
-            "ctrl-pagedown",
+            // Ctrl+PageUp/PageDown left this list
+            // in batch 417: they step the find
+            // results now (and name the missing
+            // search when there is none).
             "cmd-left",
             "cmd-up",
             "cmd-home",
@@ -71860,6 +71983,165 @@ mod tests {
         assert!(!spiked(cx), "and empties there");
     }
 
+    /// Batch 417: find-step chords — Ctrl+G /
+    /// Ctrl+PageDown / Shift+F4 next,
+    /// Ctrl+PageUp previous (the engine
+    /// declares edit.findNext / edit.findPrevious
+    /// on them; the shell never wired them).
+    /// In the find bar they step exactly as
+    /// F3 / Shift+F3; with the bar closed the
+    /// last search steps again from the
+    /// standing selection without reopening
+    /// it, the status naming the count. No
+    /// search yet refuses by name; held
+    /// repeat steps again (navigation);
+    /// inexact variants act on nothing;
+    /// behind an open panel all wait for Esc.
+    #[gpui::test]
+    fn find_step_chords_ctrl_g_pagedown_shift_f4(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta alpha gamma alpha"),
+                "batch417".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let sel = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.doc.borrow().paragraph_selection_bytes()
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // No search yet: Ctrl+G names itself
+        // and moves nothing.
+        cx.simulate_keystrokes("ctrl-g");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (0, 0), "no search yet moves nothing");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "No search yet — Ctrl+F finds first");
+            assert!(shell.find_bar.is_none(), "the bar stays closed");
+        });
+
+        // In the bar: each chord steps like
+        // F3 / Shift+F3, held repeat included.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("a l p h a");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (0, 5), "query lands on first match");
+        cx.simulate_keystrokes("ctrl-g");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (11, 16), "Ctrl+G second match");
+        cx.simulate_keystrokes("ctrl-pagedown");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (23, 28), "Ctrl+PageDown third match");
+        cx.simulate_keystrokes("ctrl-pageup");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (11, 16), "Ctrl+PageUp back to second");
+        cx.simulate_keystrokes("shift-f4");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (23, 28), "Shift+F4 third match");
+        held(cx, "ctrl-g");
+        assert_eq!(sel(cx), (0, 5), "held Ctrl+G wraps to first");
+
+        // Bar closed: the last search steps
+        // again from the standing selection,
+        // bar stays closed, status counts.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+        });
+        cx.simulate_keystrokes("ctrl-g");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (11, 16), "closed-bar Ctrl+G second match");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Find: 2 of 3");
+            assert!(shell.find_bar.is_none(), "stepping reopens nothing");
+        });
+        cx.simulate_keystrokes("ctrl-pageup");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (0, 5), "closed-bar Ctrl+PageUp first match");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Find: 1 of 3");
+        });
+        cx.simulate_keystrokes("shift-f4");
+        cx.run_until_parked();
+        assert_eq!(sel(cx), (11, 16), "closed-bar Shift+F4 second match");
+
+        // Inexact variants act on nothing.
+        for chord in ["ctrl-alt-g", "ctrl-shift-pagedown", "alt-shift-f4"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (11, 16), "{chord} steps nowhere");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{chord} acts on nothing");
+            });
+        }
+
+        // Behind an open panel with the
+        // document focused, the chords wait
+        // for Esc, selection exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-g", "ctrl-pagedown", "ctrl-pageup", "shift-f4"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (11, 16), "{chord} steps nowhere behind a panel");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "find steps bump no revision"
+            );
+            assert_eq!(
+                shell.doc.borrow().body_text(),
+                "alpha beta alpha gamma alpha"
+            );
+        });
+    }
+
     /// Batch 409: special-character chords
     /// (Word) — Ctrl+Shift+Space nonbreaking
     /// space, Ctrl+Shift+Hyphen nonbreaking
@@ -73267,6 +73549,9 @@ mod tests {
             );
         });
         cx.run_until_parked();
+        // Shift+F4 is find next since batch
+        // 417 — with no search standing it
+        // names that and repeats nothing.
         for chord in ["shift-f4", "alt-f4"] {
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
