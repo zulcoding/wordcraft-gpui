@@ -20204,11 +20204,13 @@ impl Shell {
                 }
                 // Reset character formatting (Word:
                 // Ctrl+Space, batch 402): direct
-                // character props return to the
-                // style's, paragraph formatting
-                // exact. Deliberate like the
-                // toggles; Ctrl+Shift+Space is not
-                // this chord.
+                // character props are cleared so
+                // the standing character style
+                // (over the paragraph style)
+                // governs again, paragraph
+                // formatting exact. Deliberate
+                // like the toggles; Ctrl+Shift+
+                // Space is not this chord.
                 "space" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let result = self.doc.borrow_mut().reset_char_formatting();
                     self.apply_format(result, true);
@@ -71296,6 +71298,118 @@ mod tests {
         }
         let st = state(cx);
         assert!(st.bold && st.caps, "panel-guarded chords change no format");
+    }
+
+    /// Batch 403: Ctrl+Space at a collapsed
+    /// caret (Dot PR #421 P3) — the engine's
+    /// caret-only branch clears the pending
+    /// format, not a selected range. The
+    /// batch-402 fixture always selected
+    /// "alpha", so a caret-only dispatch
+    /// regression could pass it: here pending
+    /// Bold + Caps are set behind a bold
+    /// "alpha", reset must leave the caret
+    /// collapsed and "alpha" bold, and the
+    /// next typed character inherits the
+    /// style, not the pending format.
+    #[gpui::test]
+    fn ctrl_space_caret_clears_pending_format(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha "),
+                "batch403".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+
+        // "alpha" bold as standing text, then a
+        // collapsed caret behind the space with
+        // pending Bold + Caps for the next
+        // typed character.
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 6);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-b");
+        cx.simulate_keystrokes("ctrl-shift-a");
+        cx.run_until_parked();
+        let st = state(cx);
+        assert!(
+            st.bold && st.caps,
+            "pending Bold + Caps set at caret: {st:?}"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (6, 6));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha ");
+        });
+
+        // Reset clears only the pending format:
+        // caret stays collapsed (not expanded
+        // over "alpha"), text exact.
+        cx.simulate_keystrokes("ctrl-space");
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            Default::default(),
+            "Ctrl+Space clears pending format at caret"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                (6, 6),
+                "reset does not expand the caret"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha ");
+        });
+
+        // The next typed character inherits the
+        // style, not the cleared pending
+        // format; standing "alpha" keeps its
+        // bold and never took the caps.
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), "alpha z");
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (7, 7));
+        });
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 7);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            Default::default(),
+            "typed character inherits style after reset"
+        );
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let st = state(cx);
+        assert!(
+            st.bold && !st.caps,
+            "standing text keeps bold, never took pending caps: {st:?}"
+        );
     }
 
     /// Batch 395: Shift+F5 go back (Word) — the

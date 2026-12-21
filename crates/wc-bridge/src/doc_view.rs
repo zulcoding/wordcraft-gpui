@@ -20054,9 +20054,11 @@ impl DocumentView {
     /// 402, Word Ctrl+Space): direct
     /// character props on the selection —
     /// or the pending format at a collapsed
-    /// caret — return to the paragraph
-    /// style's, leaving paragraph formatting
-    /// and the text itself exact.
+    /// caret — are cleared, so the standing
+    /// character style (over the paragraph
+    /// style, where one stands) governs the
+    /// range again; paragraph formatting
+    /// and the text itself stay exact.
     pub fn reset_char_formatting(&mut self) -> Result<(), String> {
         self.run_formatting("format.resetChar", serde_json::json!({}))
     }
