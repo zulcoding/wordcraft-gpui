@@ -20245,6 +20245,40 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // One-point font step (Word:
+                // Ctrl+] / Ctrl+[, batch 410):
+                // a flat point per press instead
+                // of the size list above, repeat-
+                // by-design like the list step.
+                // The shifted twins (Ctrl+Shift+]
+                // / [) are not these chords.
+                "]" if !extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().grow_font_1();
+                    self.apply_font_changed(result, false);
+                    cx.notify();
+                    return;
+                }
+                "[" if !extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().shrink_font_1();
+                    self.apply_font_changed(result, false);
+                    cx.notify();
+                    return;
+                }
+                // Hidden text (Word: Ctrl+Shift+H,
+                // batch 410): the last Font-group
+                // toggle the engine declares that
+                // the shell never wired. One flip
+                // per deliberate press like B/I/U;
+                // plain Ctrl+H above stays
+                // Replace, and the panel guard
+                // makes it wait for Esc behind an
+                // open panel.
+                "h" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().toggle_hidden();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
                 // Headings (Word: Ctrl+Alt+1/2/3) and Normal
                 // (Ctrl+Shift+N). Plain Ctrl+1/2/3 stay unbound.
                 "1" if ks.modifiers.alt && !extend && !ev.is_held => {
@@ -71558,8 +71592,9 @@ mod tests {
     /// hyphen, Ctrl+Alt+C/R/T copyright /
     /// registered / trademark, Ctrl+Alt+.
     /// ellipsis. Typed text: repeat-by-design,
-    /// a selection is replaced, one undo per
-    /// character; inexact variants are not
+    /// a selection is replaced, and the run
+    /// coalesces into one undo step; inexact
+    /// variants are not
     /// the chords, plain Ctrl+- stays zoom,
     /// and behind an open panel every one
     /// waits for Esc.
@@ -71730,6 +71765,143 @@ mod tests {
             para(cx),
             "alpha\u{a0}\u{2011}\u{a9}\u{ae}\u{2122}\u{2026}\u{a9} beta",
             "panel-guarded chords insert nothing"
+        );
+    }
+
+    /// Batch 410: Ctrl+Shift+H hidden text
+    /// and Ctrl+] / Ctrl+[ one-point font
+    /// step (Word) — engine chords the shell
+    /// never wired, so they did nothing in
+    /// the document. Hidden flips once per
+    /// deliberate press; the point step
+    /// repeats like the size-list step;
+    /// inexact variants are not the chords,
+    /// plain Ctrl+H stays Replace, and
+    /// behind an open panel every one waits
+    /// for Esc.
+    #[gpui::test]
+    fn hidden_and_font_point_chords(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch410".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+        let size = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().toolbar_state().1.size)
+        };
+
+        // Hidden flips on, then back off,
+        // selection and text standing.
+        cx.simulate_keystrokes("ctrl-shift-h");
+        cx.run_until_parked();
+        assert!(state(cx).hidden, "ctrl-shift-h hides the selection");
+        cx.simulate_keystrokes("ctrl-shift-h");
+        cx.run_until_parked();
+        assert_eq!(state(cx), Default::default(), "second press unhides");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+
+        // Held repeat never flips it back.
+        let keystroke = gpui::Keystroke::parse("ctrl-shift-h").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(state(cx), Default::default(), "held repeat is inert");
+
+        // One point per press, held repeat
+        // included; Ctrl+[ steps back down.
+        let before = size(cx).expect("uniform size");
+        cx.simulate_keystrokes("ctrl-]");
+        cx.run_until_parked();
+        assert_eq!(size(cx), Some(before + 1.0), "ctrl-] grows one point");
+        let keystroke = gpui::Keystroke::parse("ctrl-]").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(size(cx), Some(before + 2.0), "held ctrl-] repeats");
+        cx.simulate_keystrokes("ctrl-[");
+        cx.run_until_parked();
+        assert_eq!(size(cx), Some(before + 1.0), "ctrl-[ shrinks one point");
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(size(cx), Some(before + 2.0), "one undo removes one step");
+
+        // Inexact variants are not the chords:
+        // revision stands exact.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in ["ctrl-alt-shift-h", "ctrl-alt-]", "ctrl-alt-["] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "inexact chords bump no revision"
+            );
+        });
+
+        // Behind an open panel with the
+        // document focused, every chord waits
+        // for Esc: status names it, state
+        // exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-shift-h", "ctrl-]", "ctrl-["] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        assert_eq!(state(cx), Default::default(), "guarded hidden never flips");
+        assert_eq!(
+            size(cx),
+            Some(before + 2.0),
+            "guarded point step never lands"
         );
     }
 
