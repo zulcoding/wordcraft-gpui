@@ -14,10 +14,10 @@ use std::rc::Rc;
 
 use gpui::{
     AnyView, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent, TextRenderingMode, Toggled,
-    UTF16Selection, Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb,
-    rgba, size,
+    ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent, TextRenderingMode,
+    Toggled, UTF16Selection, Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px,
+    rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
@@ -4979,6 +4979,11 @@ enum DiscardAction {
     /// round 3 P2): arming Recover for candidate 1 must never
     /// authorize the first click on candidate 2.
     Recover(PathBuf),
+    /// Drop-to-open is bound to the exact dropped path
+    /// (Dot PR #400 P2): arming by dropping A must never
+    /// authorize dropping a different file B, and the
+    /// picker Open token is a different consent.
+    DropOpen(PathBuf),
 }
 
 /// Discard confirmation bound to one action on one document at
@@ -20602,6 +20607,45 @@ impl Shell {
     /// branch's combine was unpinned). Batch 377: the
     /// landing is pinned — a document edited or replaced
     /// while the picker stood is never discarded by it.
+    /// A file dropped on the window (batch 381): the
+    /// same Open act as the picker, minus the picker.
+    /// This is a single-document shell, so a multi-file
+    /// drop refuses whole instead of opening one and
+    /// silently ignoring the rest. The discard guard is
+    /// the Open guard: a dirty document arms on the
+    /// first drop and only a second drop of the same
+    /// file over the same standing document/revision
+    /// discards it — edits after arming, or a different
+    /// dropped file, need their own confirmation, the
+    /// picker Open token is separate consent, and the
+    /// landed act still runs under a fresh pin.
+    fn drop_open_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let [path] = paths else {
+            if !paths.is_empty() {
+                self.status = format!(
+                    "Nothing opened: {} files dropped — drop one .docx or .md at a time",
+                    paths.len()
+                );
+                cx.notify();
+            }
+            return;
+        };
+        if !discard_allowed(
+            &self.doc.borrow(),
+            &self.confirm_discard,
+            DiscardAction::DropOpen(path.clone()),
+        ) {
+            self.status =
+                "Unsaved changes — Ctrl+S to save, or drop the file again to discard".into();
+            cx.notify();
+            return;
+        }
+        *self.confirm_discard.borrow_mut() = None;
+        let pin = OpenPickerPin::capture(&self.doc.borrow());
+        self.open_document_path(path, &pin, cx);
+        cx.notify();
+    }
+
     fn open_document_path(&mut self, path: &Path, pin: &OpenPickerPin, cx: &mut Context<Self>) {
         if !pin.is_current(&self.doc.borrow()) {
             self.status = "Nothing opened: the document changed while the picker was \
@@ -33344,6 +33388,12 @@ LinksMode::AutoCorrect => {
             .flex_col()
             .bg(rgb(palette::APP_BG))
             .track_focus(&self.focus)
+            // Batch 381: dropping a file on the
+            // window opens it under the same
+            // discard guard as the Open picker.
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                s.drop_open_paths(paths.paths(), cx)
+            }))
             // Batch 144 (Dot PR #162 P2): a deliberate
             // keystroke while a rejected button is
             // held supersedes its focus capture —
@@ -68578,6 +68628,137 @@ mod tests {
             reopened.body_text().contains("EditedWhilePickerStood"),
             "the edit made while the picker stood is in the saved file"
         );
+    }
+
+    /// Batch 381: dropping a file on the window is
+    /// the Open act without the picker — one file
+    /// opens, a multi-file drop refuses whole, an
+    /// unsupported file surfaces the open error, and
+    /// a dirty document needs the same second-attempt
+    /// discard confirmation as Open, bound to the
+    /// standing revision: editing after arming
+    /// re-arms instead of discarding newer edits.
+    #[gpui::test]
+    fn drop_opens_one_file_under_the_open_discard_guard(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch381-drop-to-open");
+        let mut b_path = dir.join("b.docx");
+        let mut c_path = dir.join("c.docx");
+        for (path, marker) in [
+            (&mut b_path, "DroppedFirstMarker "),
+            (&mut c_path, "DroppedSecondMarker "),
+        ] {
+            let mut opened = DocumentView::sample();
+            opened.nav("caret.docStart", false).unwrap();
+            opened.insert_text(marker).unwrap();
+            opened.save_to(path).unwrap();
+        }
+        let pdf_path = dir.join("notes.pdf");
+        std::fs::write(&pdf_path, b"%PDF-fixture").unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Multi-file and unsupported drops open nothing.
+        view.update(cx, |shell, cx| {
+            shell.drop_open_paths(&[b_path.clone(), c_path.clone()], cx);
+            assert!(
+                shell.status.contains("2 files dropped"),
+                "status: {}",
+                shell.status
+            );
+            shell.drop_open_paths(std::slice::from_ref(&pdf_path), cx);
+            assert!(
+                shell.status.starts_with("Open failed:"),
+                "status: {}",
+                shell.status
+            );
+            assert!(
+                !shell
+                    .doc
+                    .borrow()
+                    .body_text()
+                    .contains("DroppedFirstMarker"),
+                "nothing opened by refused drops"
+            );
+            // One file on a clean document opens.
+            shell.drop_open_paths(std::slice::from_ref(&b_path), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Opened b.docx");
+            assert!(
+                shell
+                    .doc
+                    .borrow()
+                    .body_text()
+                    .contains("DroppedFirstMarker")
+            );
+        });
+        // Dirty: first drop arms, edits stand; an edit
+        // after arming re-arms; only the next drop of
+        // the same standing revision discards.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("UnsavedDropEdit ").unwrap();
+            drop(doc);
+            shell.drop_open_paths(std::slice::from_ref(&c_path), cx);
+            assert!(
+                shell.status.starts_with("Unsaved changes"),
+                "status: {}",
+                shell.status
+            );
+            assert!(shell.doc.borrow().dirty(), "edit stands dirty");
+            assert!(
+                shell.doc.borrow().body_text().contains("UnsavedDropEdit"),
+                "edit not discarded by arming drop"
+            );
+            let mut doc = shell.doc.borrow_mut();
+            doc.insert_text("NewerDropEdit ").unwrap();
+            drop(doc);
+            shell.drop_open_paths(std::slice::from_ref(&c_path), cx);
+            assert!(
+                shell.status.starts_with("Unsaved changes"),
+                "newer edit re-arms: {}",
+                shell.status
+            );
+            assert!(
+                shell.doc.borrow().body_text().contains("NewerDropEdit"),
+                "newer edit not discarded under stale consent"
+            );
+            // A different dropped file is not the file
+            // the warning named (Dot PR #400 P2): it
+            // re-arms for itself, edits stand, and the
+            // drop token never authorizes picker Open.
+            shell.drop_open_paths(std::slice::from_ref(&b_path), cx);
+            assert!(
+                shell.status.starts_with("Unsaved changes"),
+                "different file re-arms: {}",
+                shell.status
+            );
+            assert!(
+                shell.doc.borrow().body_text().contains("NewerDropEdit"),
+                "dirty document preserved across A-then-B drops"
+            );
+            assert!(
+                !discard_armed(
+                    &shell.doc.borrow(),
+                    &shell.confirm_discard,
+                    &DiscardAction::Open
+                ),
+                "drop consent is not picker Open consent"
+            );
+            // Only a repeat of that same file discards.
+            shell.drop_open_paths(std::slice::from_ref(&b_path), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Opened b.docx");
+            let doc = shell.doc.borrow();
+            assert!(doc.body_text().contains("DroppedFirstMarker"));
+            assert!(!doc.dirty(), "dropped document clean");
+        });
     }
 
     /// Batch 312: a launch document that fails
