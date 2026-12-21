@@ -19372,6 +19372,12 @@ impl Shell {
                 // bar's own Shift+F3 (previous
                 // match) never reaches here.
                 "f3" => extend && !ks.modifiers.alt,
+                // Shift+F5 go back (batch 395) moves
+                // the caret behind an open panel, so
+                // it waits for Esc like the chords
+                // above; Ctrl+Shift+F5 bookmark
+                // never reaches here (cmd_mod).
+                "f5" => extend && !ks.modifiers.alt,
                 "f10" => extend && !ks.modifiers.alt,
                 "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
@@ -19730,6 +19736,27 @@ impl Shell {
             if !ev.is_held {
                 let result = self.doc.borrow_mut().change_case();
                 self.apply_format(result, true);
+            }
+            cx.notify();
+            return;
+        }
+        // Go Back (Word: Shift+F5, batch 395):
+        // caret to the last edit location,
+        // repeated presses cycle the edit marks.
+        // Pure navigation — reveal only when the
+        // caret actually moves, so a refusal (no
+        // edits yet) or a mark already under the
+        // caret keeps the reading position and
+        // names itself in the status. Held
+        // repeat steps like a deliberate press
+        // would cycle marks at repeat rate, so
+        // it is inert. Plain F5 stays unbound;
+        // Ctrl+Shift+F5 is the bookmark panel.
+        if ks.key == "f5" && extend && !cmd_mod && !ks.modifiers.alt {
+            if !ev.is_held {
+                let before = self.caret_state();
+                let result = self.doc.borrow_mut().go_back();
+                self.apply_format_moved(result, before);
             }
             cx.notify();
             return;
@@ -50825,12 +50852,15 @@ mod tests {
                 )
             })
         };
-        const CHORDS: [&str; 8] = [
+        const CHORDS: [&str; 9] = [
             "f7",
             "shift-f7",
             // Shift+F3 change case (batch 394)
             // edits, so it waits too.
             "shift-f3",
+            // Shift+F5 go back (batch 395) moves
+            // the caret, so it waits too.
+            "shift-f5",
             "shift-f10",
             "alt-shift-x",
             "alt-shift-i",
@@ -70772,6 +70802,107 @@ mod tests {
             "alpha beta alpha",
             "find-bar Shift+F3 edits nothing"
         );
+    }
+
+    /// Batch 395: Shift+F5 go back (Word) — the
+    /// caret returns to the last edit location,
+    /// repeated presses cycle the edit marks,
+    /// and with nothing edited it refuses
+    /// without moving. Pure navigation: body
+    /// and revision stand exact throughout.
+    #[gpui::test]
+    fn shift_f5_goes_back_to_last_edits(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha\nbeta\ngamma"),
+                "batch395".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let caret = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.doc.borrow().paragraph_selection_bytes()
+            })
+        };
+
+        // Nothing edited yet: refusal names
+        // itself, caret and document stand.
+        cx.simulate_keystrokes("shift-f5");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("no edits"),
+                "refusal named: {:?}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha\nbeta\ngamma");
+        });
+        assert_eq!(caret(cx), (0, 0));
+
+        // Edit the first paragraph, then the
+        // last; park the caret in the middle.
+        cx.simulate_keystrokes("x");
+        cx.simulate_keystrokes("ctrl-end");
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), "xalpha\nbeta\ngammay");
+        });
+        cx.simulate_keystrokes("ctrl-home");
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // First press lands on the newest edit
+        // (end of "gammay"), the next cycles to
+        // the older one (after the typed "x").
+        cx.simulate_keystrokes("shift-f5");
+        cx.run_until_parked();
+        assert_eq!(caret(cx), (6, 6), "newest edit first");
+        cx.simulate_keystrokes("shift-f5");
+        cx.run_until_parked();
+        assert_eq!(caret(cx), (1, 1), "then the older edit");
+
+        // Held repeat and inexact variants are
+        // not the chord; navigation bumped no
+        // revision.
+        let keystroke = gpui::Keystroke::parse("shift-f5").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        for chord in ["f5", "alt-shift-f5"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(caret(cx), (1, 1), "{chord} goes nowhere");
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "go back is navigation, not an edit"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "xalpha\nbeta\ngammay");
+        });
     }
 
     /// Batch 391: copying exactly one picture puts
