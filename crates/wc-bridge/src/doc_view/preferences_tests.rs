@@ -446,7 +446,7 @@ fn fresh_config_creation_installs_private_modes() {
             // differing-group and
             // failure legs are pinned
             // deterministically in
-            // `standing_group_applied_before_mode_and_failure_refuses`.
+            // `standing_owner_group_applied_before_mode_and_failure_refuses`.
             if let Some(gid) = alternate {
                 println!("WC_PREFS_GID_BRANCH alternate-group");
                 let c_path =
@@ -462,7 +462,13 @@ fn fresh_config_creation_installs_private_modes() {
                 println!("WC_PREFS_GID_BRANCH same-group");
             }
             let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
+            let standing_uid = std::fs::metadata(&grouped).unwrap().uid();
             save_preferences(&grouped, &Preferences::default()).unwrap();
+            assert_eq!(
+                std::fs::metadata(&grouped).unwrap().uid(),
+                standing_uid,
+                "override save keeps the standing owner"
+            );
             assert_eq!(
                 std::fs::metadata(&grouped).unwrap().gid(),
                 standing_gid,
@@ -606,7 +612,7 @@ fn fresh_config_creation_installs_private_modes() {
 
 #[cfg(unix)]
 #[test]
-fn standing_group_applied_before_mode_and_failure_refuses() {
+fn standing_owner_group_applied_before_mode_and_failure_refuses() {
     // Batch 357 (Dot PR #375 P3): the
     // grouped leg in
     // `fresh_config_creation_installs_private_modes`
@@ -642,6 +648,16 @@ fn standing_group_applied_before_mode_and_failure_refuses() {
     // with the standing gid, before
     // the mode widens to 0640.
     let tmp = fresh_tmp("tmp-differing");
+    let tmp_uid = tmp.metadata().unwrap().uid();
+    let standing_uid = if tmp_uid == u32::MAX {
+        tmp_uid - 1
+    } else {
+        tmp_uid + 1
+    };
+    assert_ne!(
+        standing_uid, tmp_uid,
+        "standing uid differs by construction"
+    );
     let tmp_gid = tmp.metadata().unwrap().gid();
     let standing_gid = if tmp_gid == u32::MAX {
         tmp_gid - 1
@@ -653,15 +669,22 @@ fn standing_group_applied_before_mode_and_failure_refuses() {
         "standing gid differs by construction"
     );
     let calls = std::cell::RefCell::new(Vec::new());
-    apply_standing_group_and_mode_with(&path, &tmp, standing_gid, 0o640, |file, gid| {
-        calls.borrow_mut().push((gid, mode_of(file)));
-        Ok(())
-    })
+    apply_standing_owner_group_and_mode_with(
+        &path,
+        &tmp,
+        standing_uid,
+        standing_gid,
+        0o640,
+        |file, uid, gid| {
+            calls.borrow_mut().push((uid, gid, mode_of(file)));
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(
         *calls.borrow(),
-        [(standing_gid, 0o600)],
-        "standing group applied exactly once, while the tmp still stands private"
+        [(standing_uid, standing_gid, 0o600)],
+        "standing owner and group applied exactly once, while the tmp still stands private"
     );
     assert_eq!(
         mode_of(&tmp),
@@ -675,14 +698,22 @@ fn standing_group_applied_before_mode_and_failure_refuses() {
     // another group.
     let tmp = fresh_tmp("tmp-failure");
     let calls = std::cell::Cell::new(0);
-    let err = apply_standing_group_and_mode_with(&path, &tmp, standing_gid, 0o640, |_, gid| {
-        assert_eq!(gid, standing_gid, "failure leg chowns the standing gid");
-        calls.set(calls.get() + 1);
-        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-    })
+    let err = apply_standing_owner_group_and_mode_with(
+        &path,
+        &tmp,
+        standing_uid,
+        standing_gid,
+        0o640,
+        |_, uid, gid| {
+            assert_eq!(uid, standing_uid, "failure leg chowns the standing uid");
+            assert_eq!(gid, standing_gid, "failure leg chowns the standing gid");
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        },
+    )
     .unwrap_err();
     assert!(
-        err.contains("cannot keep its group") && err.contains("nothing was overwritten"),
+        err.contains("cannot keep its owner and group") && err.contains("nothing was overwritten"),
         "group failure refuses before replace: {err}"
     );
     assert_eq!(calls.get(), 1, "group attempted exactly once");
@@ -695,9 +726,10 @@ fn standing_group_applied_before_mode_and_failure_refuses() {
     // Same group: no chown at all,
     // mode still applied.
     let tmp = fresh_tmp("tmp-same");
+    let same_uid = tmp.metadata().unwrap().uid();
     let same_gid = tmp.metadata().unwrap().gid();
-    apply_standing_group_and_mode_with(&path, &tmp, same_gid, 0o640, |_, _| {
-        panic!("same-group tmp must not be chowned")
+    apply_standing_owner_group_and_mode_with(&path, &tmp, same_uid, same_gid, 0o640, |_, _, _| {
+        panic!("same-owner/group tmp must not be chowned")
     })
     .unwrap();
     assert_eq!(mode_of(&tmp), 0o640, "same-group standing mode applied");

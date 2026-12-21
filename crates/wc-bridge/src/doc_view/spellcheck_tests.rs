@@ -554,11 +554,13 @@ fn dictionary_access_restored_group_before_mode() {
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, "zxqdictorderzz\n").unwrap();
     std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let euid = unsafe { libc::geteuid() };
     let egid = unsafe { libc::getegid() };
     // Standing group differs by
     // construction; capture must strip
     // group bits before any publish.
     let mut standing = super::dictionary_standing_access(&dict).unwrap().unwrap();
+    assert_eq!(standing.uid, euid);
     assert_eq!(standing.gid, egid);
     assert_eq!(standing.mode, 0o640);
     assert_eq!(standing.acl, None);
@@ -572,11 +574,13 @@ fn dictionary_access_restored_group_before_mode() {
         0o600,
         "capture makes publication private regardless of standing group"
     );
+    standing.uid = euid + 1;
     standing.gid = egid + 1;
     super::restore_dictionary_access_with(
         &dict,
         Some(standing),
-        |file, gid| {
+        |file, uid, gid| {
+            assert_eq!(uid, euid + 1);
             assert_eq!(gid, egid + 1);
             assert_eq!(
                 file.metadata().unwrap().permissions().mode() & 0o7777,
@@ -605,7 +609,7 @@ fn dictionary_access_restored_group_before_mode() {
     super::restore_dictionary_access_with(
         &dict,
         Some(standing),
-        |_, _| false,
+        |_, _, _| false,
         super::apply_user_xattrs,
     )
     .unwrap();
@@ -620,7 +624,7 @@ fn dictionary_access_restored_group_before_mode() {
     // the engine writer can run;
     // standing bytes/mode intact.
     std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
-    let refused = super::dictionary_standing_access_with(&dict, egid + 1, |_, _| {
+    let refused = super::dictionary_standing_access_with(&dict, euid, egid + 1, |_, _| {
         Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
     });
     assert!(refused.is_err(), "precondition failure refuses the save");
@@ -742,7 +746,7 @@ fn dictionary_xattr_failure_rolls_back_old_contents() {
     let refused = super::restore_dictionary_access_with(
         &dict,
         standing,
-        |_, _| true,
+        |_, _, _| true,
         |file, xattrs| {
             super::apply_user_xattrs(file, &xattrs[..1].to_vec())?;
             Err("injected xattr failure".into())
@@ -779,6 +783,79 @@ fn dictionary_xattr_failure_rolls_back_old_contents() {
         std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
         0o640,
         "mode stands"
+    );
+    assert!(
+        std::fs::read_dir(&dir).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".wc-dict-reserve-")),
+        "no reserve name lingers"
+    );
+}
+
+/// Batch 369: an owner that cannot
+/// be restored on the landed
+/// dictionary inode must not stand
+/// as a saved dictionary under the
+/// saver's uid — the reserved
+/// standing inode renames back and
+/// the error propagates, exactly
+/// as the xattr failure above.
+#[cfg(target_os = "linux")]
+#[test]
+fn dictionary_owner_failure_rolls_back_old_contents() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = super::test_support::temp_dir("dict-owner-rollback");
+    let dict = dir.join("owned-dictionary.txt");
+    std::fs::write(&dict, "zxqdictownoldzz\n").unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o640)).unwrap();
+    // A user xattr makes capture
+    // reserve the standing inode,
+    // as a differing owner does in
+    // production; the standing uid
+    // then differs by construction.
+    super::test_support::set_user_xattr(&dict, b"user.wordcraft_tag\0", b"team");
+    let standing_meta = std::fs::metadata(&dict).unwrap();
+    let standing_identity = (standing_meta.dev(), standing_meta.ino());
+    let mut standing = super::dictionary_standing_access(&dict).unwrap().unwrap();
+    standing.uid = standing_meta.uid() + 1;
+    let landed = dir.join("landed-tmp.txt");
+    std::fs::write(&landed, "zxqdictownoldzz\nzxqdictownnewzz\n").unwrap();
+    std::fs::set_permissions(&landed, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&landed, &dict).unwrap();
+    let refused = super::restore_dictionary_access_with(
+        &dict,
+        Some(standing),
+        |_, _, _| false,
+        super::apply_user_xattrs,
+    );
+    let err = refused.unwrap_err();
+    assert!(
+        err.contains("owner could not be kept")
+            && err.contains("previous contents and attributes were restored"),
+        "owner failure propagates with rollback: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        "zxqdictownoldzz\n",
+        "old contents stand, not the landed bytes"
+    );
+    let restored_meta = std::fs::metadata(&dict).unwrap();
+    assert_eq!(
+        (restored_meta.dev(), restored_meta.ino()),
+        standing_identity,
+        "rollback restores the reserved standing inode itself"
+    );
+    assert_eq!(
+        restored_meta.permissions().mode() & 0o7777,
+        0o640,
+        "mode stands"
+    );
+    assert_eq!(
+        super::test_support::user_xattr_of(&dict, c"user.wordcraft_tag"),
+        Some(b"team".to_vec()),
+        "user xattr stands"
     );
     assert!(
         std::fs::read_dir(&dir).unwrap().all(|entry| !entry
