@@ -626,3 +626,46 @@ fn refused_special_char_keeps_autocap_continuation() {
         "caret behind the two-byte nonbreaking space"
     );
 }
+
+#[test]
+fn refused_new_paragraph_keeps_autocap_continuation() {
+    // Batch 420: plain Enter was the last
+    // keyboard edit without the batch-85
+    // refusal-first preflight — running
+    // `text.newParagraph` into the
+    // protection guard cleared the
+    // AutoCorrect continuation behind the
+    // auto-capitalised `I ` (and the redo
+    // stack) before refusing, and the shell
+    // discarded the error, so a read-only
+    // Enter looked like a harmless no-op
+    // while eating state. The refusal is
+    // asked first now; the landed leg pins
+    // the paragraph split itself.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(v.paragraph_text(), "I Tail");
+    let selection = v.paragraph_selection_bytes();
+    let revision = v.content_revision();
+    let dirty = v.dirty();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.new_paragraph().unwrap_err();
+    assert!(
+        err.contains("text.newParagraph") && err.contains("protected"),
+        "refusal names the command and the protection: {err}"
+    );
+    assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+    assert_eq!(v.dirty(), dirty);
+    v.session.doc.settings.protection = None;
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused Enter"
+    );
+    assert!(v.new_paragraph().unwrap(), "paragraph split lands");
+    assert_eq!(v.paragraph_text(), "Tail", "caret in the new paragraph");
+}

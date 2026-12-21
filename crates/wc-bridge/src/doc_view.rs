@@ -10606,7 +10606,16 @@ impl DocumentView {
     }
 
     pub fn new_paragraph(&mut self) -> Result<bool, String> {
-        self.run_landed("text.newParagraph")
+        // Batch 420: refusal-first, like the
+        // break chords below — running
+        // `text.newParagraph` into the
+        // protection guard would clear the
+        // AutoCorrect continuation and the
+        // redo stack before the engine
+        // refuses, so a read-only Enter
+        // silently ate state it never
+        // edited.
+        self.insert_break("text.newParagraph")
     }
 
     /// Insert a break at the caret (batch 406):
