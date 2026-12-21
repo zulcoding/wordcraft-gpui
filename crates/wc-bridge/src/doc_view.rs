@@ -8830,6 +8830,27 @@ pub struct ClipboardCarry {
     rtf: String,
 }
 
+/// The session building-block store a document
+/// switch carries into the next document (batch
+/// 408): Quick Parts / AutoText entries saved to
+/// the session and the Spike's collected pieces.
+/// Upstream keeps one session for every open
+/// document and shares this store across them —
+/// Word's Spike likewise lives in the template,
+/// not the document — while this shell builds a
+/// session per document, so `replace_doc` hands
+/// the store over explicitly. Without the carry
+/// a Spike collected in one document was gone
+/// after Open, and session entries saved from
+/// the panel vanished with the document they
+/// were saved from. The document's own glossary
+/// is not part of the carry: it travels in its
+/// file. Opaque to the shell: it only moves
+/// the value between documents.
+pub struct BuildingBlocksCarry {
+    blocks: std::collections::BTreeMap<String, wordcraft_engine::doc::edit::Fragment>,
+}
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -19908,6 +19929,27 @@ impl DocumentView {
         self.session.clipboard_rtf = carry.rtf;
     }
 
+    /// Snapshot the session building-block store
+    /// for a document switch (batch 408). The
+    /// fragments clone with their media (shared
+    /// byte stores), so a collected picture
+    /// survives the switch.
+    pub fn building_blocks_snapshot(&self) -> BuildingBlocksCarry {
+        BuildingBlocksCarry {
+            blocks: self.session.building_blocks.clone(),
+        }
+    }
+
+    /// Install a carried building-block store
+    /// into this document's session (batch 408),
+    /// replacing whatever session entries it
+    /// held: the store follows the shell, as the
+    /// clipboard does, and this document's own
+    /// glossary stands untouched beside it.
+    pub fn restore_building_blocks(&mut self, carry: BuildingBlocksCarry) {
+        self.session.building_blocks = carry.blocks;
+    }
+
     pub fn paste_plain(&mut self, text: &str) -> Result<(), String> {
         if text.is_empty() {
             return Err("the clipboard is empty".into());
@@ -20242,6 +20284,37 @@ impl DocumentView {
         }
         self.run("edit.repeat", serde_json::json!({}))?;
         Ok(())
+    }
+
+    /// Spike (batch 408, Word Ctrl+F3): cut the
+    /// selection onto the end of the Spike, the
+    /// engine's AutoText entry of that name, so
+    /// pieces collected one by one insert back
+    /// together, in order, with Ctrl+Shift+F3.
+    /// The system clipboard is left alone. The
+    /// refusal is asked first, at the standing
+    /// selection (the batch-85 rule), so a
+    /// collapsed caret or a protected target
+    /// refuses before the run can clear the
+    /// AutoCorrect continuation or a seeded redo
+    /// stack. One undo step restores the cut
+    /// piece; the collected copy stands either
+    /// way, as in Word.
+    pub fn spike_cut(&mut self) -> Result<(), String> {
+        self.run_formatting("edit.spike", serde_json::json!({}))
+    }
+
+    /// Insert Spike (batch 408, Word
+    /// Ctrl+Shift+F3): insert everything the
+    /// Spike collected, in collection order,
+    /// replacing the selection, and empty it.
+    /// An empty Spike refuses by name before
+    /// anything runs; the insert is one undo
+    /// step, and undoing it does not refill the
+    /// Spike (the engine empties the entry as
+    /// part of the act), as in Word.
+    pub fn insert_spike(&mut self) -> Result<(), String> {
+        self.run_formatting("edit.insertSpike", serde_json::json!({}))
     }
 
     /// Rich font state (batch 12) from the same engine
