@@ -72083,6 +72083,19 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(fields(cx).4, revision, "held ctrl-f11 is inert");
+        // Batch 412 (Dot PR #430 P3): a second
+        // deliberate press in the standing state
+        // edits nothing — no revision bump behind
+        // the same status, either direction.
+        cx.simulate_keystrokes("ctrl-f11");
+        cx.run_until_parked();
+        assert_eq!(fields(cx).1, 1, "re-lock keeps the lock");
+        assert_eq!(fields(cx).4, revision, "re-lock bumps no revision");
+        assert!(
+            fields(cx).3.starts_with("Locked 1 field"),
+            "re-lock status names the act: {}",
+            fields(cx).3
+        );
         cx.simulate_keystrokes("ctrl-shift-f11");
         cx.run_until_parked();
         assert_eq!(fields(cx).1, 0, "ctrl-shift-f11 unlocks");
@@ -72091,6 +72104,11 @@ mod tests {
             "unlock status names the act: {}",
             fields(cx).3
         );
+        let revision = fields(cx).4;
+        cx.simulate_keystrokes("ctrl-shift-f11");
+        cx.run_until_parked();
+        assert_eq!(fields(cx).1, 0, "re-unlock keeps the unlock");
+        assert_eq!(fields(cx).4, revision, "re-unlock bumps no revision");
 
         // Plain and Alt F11 are not the chords:
         // selection, lock state, and revision stand.

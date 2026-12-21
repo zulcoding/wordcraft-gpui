@@ -655,3 +655,92 @@ fn field_act_inside_editable_region_still_lands() {
     let state = v.fields_state();
     assert_eq!((state.body_fields, state.body_locked), (2, 1));
 }
+
+#[test]
+fn relocking_or_reunlocking_standing_state_edits_nothing() {
+    // Batch 412 (Dot PR #430 P3): re-applying the
+    // standing lock state routed through the
+    // mutating engine command, which assigned the
+    // same value and answered Ok — so the bridge
+    // bumped the content revision and the
+    // save/autosave edit counters for an act that
+    // changed nothing. Both directions now return
+    // the selected count without the run, and no
+    // phantom undo step stands behind them; a
+    // mixed selection still acts.
+    let mut v = view("alpha beta");
+    v.session.doc.core.creator = "Ada".into();
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(v.insert_field(FieldKind::Author).unwrap(), "AUTHOR");
+    assert_eq!(v.insert_field(FieldKind::Page).unwrap(), "PAGE");
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.go_to_field(true).unwrap().instr, "AUTHOR");
+    let counters = |v: &DocumentView| {
+        (
+            v.content_revision(),
+            v.paint_generation(),
+            v.edits_since_save(),
+            v.edits_since_autosave(),
+            v.dirty(),
+        )
+    };
+
+    // Unlocking the already-unlocked field: the
+    // count stands, nothing else moves.
+    let before = counters(&v);
+    assert_eq!(v.set_selected_fields_locked(false).unwrap(), 1);
+    assert_eq!(counters(&v), before, "re-unlock edits nothing");
+
+    // Lock for real, then lock again: the second
+    // press is the no-op, and one undo reaches
+    // the real lock — no phantom step between.
+    assert_eq!(v.set_selected_fields_locked(true).unwrap(), 1);
+    assert_ne!(counters(&v), before, "the real lock edits");
+    let before = counters(&v);
+    assert_eq!(v.set_selected_fields_locked(true).unwrap(), 1);
+    assert_eq!(counters(&v), before, "re-lock edits nothing");
+    assert_eq!(v.fields_state().body_locked, 1);
+    v.undo().unwrap();
+    assert_eq!(
+        v.fields_state().body_locked,
+        0,
+        "one undo undoes the real lock, not a phantom re-lock"
+    );
+    v.redo().unwrap();
+    assert_eq!(v.fields_state().body_locked, 1);
+
+    // The same in the other direction.
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.go_to_field(true).unwrap().instr, "AUTHOR");
+    assert_eq!(v.set_selected_fields_locked(false).unwrap(), 1);
+    let before = counters(&v);
+    assert_eq!(v.set_selected_fields_locked(false).unwrap(), 1);
+    assert_eq!(counters(&v), before, "re-unlock edits nothing");
+    v.undo().unwrap();
+    assert_eq!(
+        v.fields_state().body_locked,
+        1,
+        "one undo undoes the real unlock, not a phantom re-unlock"
+    );
+
+    // A mixed selection still acts: AUTHOR stands
+    // locked, PAGE does not, and locking the pair
+    // locks both; only then does re-locking the
+    // pair become the no-op, count and all.
+    v.select_all().unwrap();
+    assert_eq!(v.fields_state().selected.len(), 2);
+    let before = counters(&v);
+    assert_eq!(v.set_selected_fields_locked(true).unwrap(), 2);
+    assert_ne!(counters(&v), before, "the mixed lock edits");
+    assert_eq!(v.fields_state().body_locked, 2);
+    v.select_all().unwrap();
+    let before = counters(&v);
+    assert_eq!(v.set_selected_fields_locked(true).unwrap(), 2);
+    assert_eq!(counters(&v), before, "re-locking the pair edits nothing");
+    assert_eq!(v.set_selected_fields_locked(false).unwrap(), 2);
+    assert_eq!(v.fields_state().body_locked, 0);
+    v.select_all().unwrap();
+    let before = counters(&v);
+    assert_eq!(v.set_selected_fields_locked(false).unwrap(), 2);
+    assert_eq!(counters(&v), before, "re-unlocking the pair edits nothing");
+}
