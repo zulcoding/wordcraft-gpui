@@ -31854,6 +31854,39 @@ pub fn provision_untitled_recovery_dir_owned(
     }
 }
 
+/// Tighten the untitled recovery
+/// folder only if it already stands
+/// (batch 355, Dot PR #373 note):
+/// the valid-session pass (batch
+/// 354) guarded the provisioning
+/// helper with `is_dir`, but that
+/// helper can also create the
+/// folder, so a folder deleted
+/// between the check and the call
+/// would be recreated before the
+/// batch-337 validity check and
+/// mask the deletion invalidation.
+/// This helper only opens a
+/// standing folder (`O_NOFOLLOW`
+/// handle in
+/// `tighten_standing_app_dir`): a
+/// missing folder, a symlink, or a
+/// non-folder is left exactly and
+/// nothing is ever created, so the
+/// no-create guarantee is direct,
+/// not a check-then-act race.
+/// Creation stays on the invalid
+/// path through
+/// [`provision_untitled_recovery_dir_owned`].
+/// Provenance is the caller's
+/// derivation (batch 349): without
+/// `app_owned` nothing is touched.
+pub fn tighten_standing_untitled_recovery_dir(recovery: &Path, app_owned: bool) {
+    if app_owned && let Some(parent) = recovery.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tighten_standing_app_dir(parent);
+    }
+}
+
 /// Autosave policy (#15): dirty, idle at least 2s, and either
 /// 30s since the last autosave or 50 edits since save.
 pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u64) -> bool {
@@ -35770,6 +35803,43 @@ mod tests {
                 .file_type()
                 .is_symlink(),
             "the link itself stands"
+        );
+        // Batch 355 (Dot PR #373 note):
+        // the tighten-only helper the
+        // valid-session pass uses must
+        // never create the folder — a
+        // missing folder stays missing
+        // (batch-337 deletion
+        // invalidation depends on it),
+        // a standing widened folder
+        // tightens, no provenance
+        // stands exact, and a symlink
+        // or regular file at the
+        // folder path is left exactly.
+        let missing = base.join("missing").join("wordcraft-gpui");
+        tighten_standing_untitled_recovery_dir(&missing.join("copy.docx"), true);
+        assert!(
+            std::fs::symlink_metadata(&missing).is_err(),
+            "tighten-only never creates the folder"
+        );
+        let standing = base.join("standing").join("wordcraft-gpui");
+        std::fs::create_dir_all(&standing).unwrap();
+        set_mode(&standing, 0o775);
+        tighten_standing_untitled_recovery_dir(&standing.join("copy.docx"), false);
+        assert_eq!(mode_of(&standing), 0o775, "no provenance stands exact");
+        tighten_standing_untitled_recovery_dir(&standing.join("copy.docx"), true);
+        assert_eq!(mode_of(&standing), 0o700, "standing widened tightened");
+        tighten_standing_untitled_recovery_dir(&link.join("copy.docx"), true);
+        assert_eq!(mode_of(&target), 0o775, "symlink target untouched");
+        let file_parent = base.join("file-parent");
+        std::fs::write(&file_parent, b"sentinel").unwrap();
+        set_mode(&file_parent, 0o644);
+        tighten_standing_untitled_recovery_dir(&file_parent.join("copy.docx"), true);
+        assert_eq!(mode_of(&file_parent), 0o644, "regular file untouched");
+        assert_eq!(
+            std::fs::read(&file_parent).unwrap(),
+            b"sentinel",
+            "regular file bytes exact"
         );
     }
 
