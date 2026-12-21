@@ -1427,8 +1427,14 @@ fn widened_app_preferences_tightened_at_load_override_preserved() {
     // and an override file stand
     // exactly, a symlinked
     // arrangement's target is never
-    // re-moded, and an unusable file
-    // stands untouched for repair.
+    // re-moded. Batch 352: an
+    // unusable default file tightens
+    // too — it is never overwritten,
+    // so no save would ever
+    // republish it private — while
+    // its bytes stand for repair and
+    // an unusable override stands
+    // exact.
     use std::os::unix::fs::PermissionsExt;
     let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
     let dir = TempDir::new("widened-load");
@@ -1464,13 +1470,19 @@ fn widened_app_preferences_tightened_at_load_override_preserved() {
         PreferencesLoad::Loaded(_)
     ));
     assert_eq!(mode_of(&target), 0o644, "link target stands exact");
-    // Unusable stands untouched.
+    // Unusable default tightens;
+    // bytes stand for repair.
     std::fs::write(&path, "not json").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        load_preferences_file_owned(&path, false),
+        PreferencesLoad::Unusable(_)
+    ));
+    assert_eq!(mode_of(&path), 0o644, "unusable override stands exact");
     assert!(matches!(
         load_preferences_file_owned(&path, true),
         PreferencesLoad::Unusable(_)
     ));
-    assert_eq!(mode_of(&path), 0o644, "unusable file stands exact");
+    assert_eq!(mode_of(&path), 0o600, "unusable default tightens at load");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
 }
