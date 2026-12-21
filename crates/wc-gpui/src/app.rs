@@ -20398,6 +20398,66 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Paragraph-group chords (batch
+                // 404): Word's Ctrl+Shift+J
+                // distributed, Ctrl+1/5/2 line
+                // spacing, Ctrl+T / Ctrl+Shift+T
+                // hanging indent, and Ctrl+Q reset
+                // paragraph formatting — engine
+                // commands the shell never wired,
+                // so the chords did nothing in the
+                // document. Explicit sets are
+                // deliberate like alignment above
+                // (re-applying the standing value
+                // changes nothing and keeps the
+                // reading position); hanging indent
+                // repeats by design like Ctrl+M.
+                // Ctrl+Alt+1/2/3 headings above keep
+                // their route, and the panel guard
+                // makes every one wait for Esc
+                // behind an open panel.
+                "j" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().distribute_alignment();
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "1" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().set_line_spacing(1.0);
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "5" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().set_line_spacing(1.5);
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "2" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().set_line_spacing(2.0);
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "t" if extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().remove_hanging_indent();
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "t" if !extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().hanging_indent();
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
+                "q" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().reset_para_formatting();
+                    self.apply_format_changed(result);
+                    cx.notify();
+                    return;
+                }
                 "z" if extend && !ks.modifiers.alt => {
                     let edited = undo_redo_click(&mut self.doc.borrow_mut(), true);
                     if edited {
@@ -71410,6 +71470,179 @@ mod tests {
             st.bold && !st.caps,
             "standing text keeps bold, never took pending caps: {st:?}"
         );
+    }
+
+    /// Batch 404: Paragraph-group chords
+    /// (Word) — Ctrl+Shift+J distributed,
+    /// Ctrl+1/5/2 line spacing, Ctrl+T /
+    /// Ctrl+Shift+T hanging indent, Ctrl+Q
+    /// reset paragraph formatting. Explicit
+    /// sets are deliberate; hanging repeats
+    /// by design; inexact variants are not
+    /// the chords.
+    #[gpui::test]
+    fn paragraph_group_chords_spacing_hanging_reset(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch404".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let geometry = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().caret_para_geometry())
+        };
+        let align = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment_exact())
+        };
+        let initial = geometry(cx);
+        assert_eq!(align(cx), "left");
+
+        // Line spacing: double, 1.5, single.
+        for (chord, multiple) in [("ctrl-2", 2.0), ("ctrl-5", 1.5), ("ctrl-1", 1.0)] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                geometry(cx).4,
+                Some(multiple),
+                "{chord} sets {multiple} spacing"
+            );
+        }
+
+        // Distributed is its own alignment,
+        // not Justify (the toolbar's lossy
+        // view still reports Justify); plain
+        // Ctrl+J then really justifies.
+        cx.simulate_keystrokes("ctrl-shift-j");
+        cx.run_until_parked();
+        assert_eq!(align(cx), "distribute");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().alignment(), Alignment::Justify);
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert_eq!(align(cx), "justify");
+
+        // Hanging indent steps half an inch
+        // per press, first line hung back;
+        // Ctrl+Shift+T walks it back to the
+        // floor and stays there.
+        cx.simulate_keystrokes("ctrl-t");
+        cx.simulate_keystrokes("ctrl-t");
+        cx.run_until_parked();
+        assert_eq!((geometry(cx).0, geometry(cx).1), (72.0, -36.0));
+        cx.simulate_keystrokes("ctrl-shift-t");
+        cx.run_until_parked();
+        assert_eq!((geometry(cx).0, geometry(cx).1), (36.0, 0.0));
+        cx.simulate_keystrokes("ctrl-shift-t");
+        cx.simulate_keystrokes("ctrl-shift-t");
+        cx.run_until_parked();
+        assert_eq!(
+            (geometry(cx).0, geometry(cx).1),
+            (0.0, 0.0),
+            "remove hanging floors at zero"
+        );
+
+        // Ctrl+Q resets direct paragraph
+        // formatting to the style's: center +
+        // double + hanging all go, geometry
+        // back to the standing initial, text
+        // exact; one undo restores the reset.
+        cx.simulate_keystrokes("ctrl-e");
+        cx.simulate_keystrokes("ctrl-2");
+        cx.simulate_keystrokes("ctrl-t");
+        cx.run_until_parked();
+        assert_eq!(align(cx), "center");
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        assert_eq!(align(cx), "left", "Ctrl+Q resets alignment");
+        assert_eq!(geometry(cx), initial, "Ctrl+Q resets geometry");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(align(cx), "center", "one undo restores the reset");
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_eq!(align(cx), "left", "redo re-applies the reset");
+
+        // Held explicit sets flip nothing and
+        // inexact variants are not the chords:
+        // revision stands exact. (Ctrl+Alt+1/2
+        // are headings, not inexact spacing.)
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in ["ctrl-q", "ctrl-2", "ctrl-shift-j"] {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+        }
+        cx.run_until_parked();
+        for chord in [
+            "ctrl-shift-q",
+            "ctrl-alt-q",
+            "ctrl-shift-1",
+            "ctrl-shift-5",
+            "ctrl-alt-j",
+            "ctrl-alt-t",
+            "ctrl-alt-shift-t",
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "held and inexact chords bump no revision"
+            );
+        });
+        assert_eq!(geometry(cx), initial);
+
+        // Behind an open panel with the
+        // document focused, the chords wait
+        // for Esc like alignment: status
+        // names it, geometry exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-q", "ctrl-2", "ctrl-t", "ctrl-shift-j"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        assert_eq!(geometry(cx), initial, "panel-guarded chords change nothing");
+        assert_eq!(align(cx), "left");
     }
 
     /// Batch 395: Shift+F5 go back (Word) — the
