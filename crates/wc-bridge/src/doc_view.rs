@@ -10689,6 +10689,33 @@ impl DocumentView {
         )
     }
 
+    /// Insert a picture from in-memory bytes at the
+    /// caret (batch 386, clipboard paste): same engine
+    /// command and magic-byte probe as
+    /// [`Self::insert_image`], with the bytes carried
+    /// base64 in the command instead of a pathname, so
+    /// a pasted picture never needs a temp file. Empty
+    /// bytes and bytes over the engine's 200 MB cap are
+    /// refused here before any command runs, so no
+    /// dirty flag, revision bump, or undo step.
+    /// Undoable; a protected document refuses through
+    /// the engine guard.
+    pub fn insert_image_bytes(&mut self, bytes: &[u8], alt: &str) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Err("the clipboard picture is empty".into());
+        }
+        if bytes.len() > 200 << 20 {
+            return Err("the clipboard picture is larger than 200 MB".into());
+        }
+        self.run_picture(
+            "insert.picture",
+            serde_json::json!({
+                "data": wordcraft_engine::cmd::insert::base64_encode(bytes),
+                "alt": alt,
+            }),
+        )
+    }
+
     /// The picture the panel may resize / re-describe
     /// (batch 19, see [`PictureState`]). Read-only: the
     /// scan mirrors engine `selected()` targeting — the
