@@ -428,6 +428,82 @@ pub(super) fn make_file_unreadable(file: &Path) -> bool {
     }
 }
 
+/// Batch 360 (Dot PR #378 P3): a grouped
+/// fixture can only stand under a second
+/// group when the process has one; on a
+/// same-group runner the gid assertions
+/// pass even if the writer lost a
+/// standing alternate group, and the
+/// branch `println!` is captured by the
+/// harness, so the log never shows which
+/// leg ran. Re-run the named test in a
+/// child with `--nocapture` and require
+/// its branch marker in the child's
+/// stdout, as batch 357 did for
+/// preferences: a same-group run is named
+/// as such and cannot read as a
+/// differing-group proof, and a renamed
+/// test or dropped marker fails here
+/// instead of passing vacuously. The
+/// differing-group and refusal legs
+/// themselves are pinned deterministically
+/// in preferences_tests
+/// (`standing_group_applied_before_mode_and_failure_refuses`).
+#[cfg(unix)]
+pub(super) fn gid_branch_named_in_child(test: &str, marker: &str) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(test)
+        .arg("--exact")
+        .arg("--nocapture")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                // Child output is a few harness
+                // lines plus the marker, far
+                // below the pipe buffer, so
+                // reading after exit cannot
+                // deadlock. Read it before
+                // asserting the status so a
+                // child panic is reported,
+                // not swallowed.
+                let mut out = String::new();
+                use std::io::Read;
+                child
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut out)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "gid child {test} failed: {status}; stdout:\n{out}"
+                );
+                assert!(
+                    out.contains("1 passed; 0 failed"),
+                    "gid child {test} did not report exactly \
+                     one passed test; stdout:\n{out}"
+                );
+                assert!(
+                    out.contains(&format!("{marker} alternate-group"))
+                        || out.contains(&format!("{marker} same-group")),
+                    "gid child {test} did not name its gid branch; stdout:\n{out}"
+                );
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("gid child {test} hung past the deadline");
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
