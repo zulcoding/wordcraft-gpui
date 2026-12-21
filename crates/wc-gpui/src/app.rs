@@ -19548,6 +19548,13 @@ impl Shell {
             // below and wait for Esc.
             let panel_key = if cmd_mod {
                 !ks.modifiers.alt
+                    // Ctrl+Shift+A/X are document
+                    // format chords since batch 402
+                    // (all caps / strikethrough),
+                    // not field chords: they fall
+                    // to the guard below and wait
+                    // for Esc like Ctrl+B.
+                    && !(extend && matches!(ks.key.as_str(), "a" | "x"))
                     && matches!(
                         ks.key.as_str(),
                         "a" | "c"
@@ -19609,6 +19616,14 @@ impl Shell {
             // for Esc, draft and document exact.
             let panel_key = if cmd_mod {
                 !ks.modifiers.alt
+                    // Ctrl+Shift+A/X/K are document
+                    // format chords since batch 402
+                    // (all caps / strikethrough /
+                    // small caps), not field or
+                    // panel chords: they fall to
+                    // the guard below and wait for
+                    // Esc like Ctrl+B.
+                    && !(extend && matches!(ks.key.as_str(), "a" | "x" | "k"))
                     && matches!(
                         ks.key.as_str(),
                         "a" | "c"
@@ -19678,6 +19693,10 @@ impl Shell {
         // meet the exact-modifier guard below.
         let field_panel_key = if cmd_mod {
             !ks.modifiers.alt
+                // Batch 402: Ctrl+Shift+A/X wait
+                // for Esc, as in the comments
+                // routing above.
+                && !(extend && matches!(ks.key.as_str(), "a" | "x"))
                 && matches!(
                     ks.key.as_str(),
                     "a" | "c"
@@ -20133,6 +20152,65 @@ impl Shell {
                 }
                 "u" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let result = self.doc.borrow_mut().toggle_underline();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                // Font-group character chords (batch
+                // 402): Word's Ctrl+Shift+A all caps,
+                // Ctrl+Shift+K small caps,
+                // Ctrl+Shift+X strikethrough,
+                // Ctrl+Shift+D double underline, and
+                // Ctrl+Shift+W underline words only —
+                // engine commands the shell never
+                // wired, so the chords did nothing
+                // in the document. Toggles flip once
+                // per deliberate press like B/I/U
+                // above; the underline variants set
+                // their style. Plain twins keep
+                // their acts (Ctrl+A select all,
+                // Ctrl+K link, Ctrl+X cut), and the
+                // panel guard above makes every one
+                // wait for Esc behind an open panel.
+                "a" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().toggle_all_caps();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                "k" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().toggle_small_caps();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                "x" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().toggle_strikethrough();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                "d" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().double_underline();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                "w" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().word_underline();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                // Reset character formatting (Word:
+                // Ctrl+Space, batch 402): direct
+                // character props return to the
+                // style's, paragraph formatting
+                // exact. Deliberate like the
+                // toggles; Ctrl+Shift+Space is not
+                // this chord.
+                "space" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().reset_char_formatting();
                     self.apply_format(result, true);
                     cx.notify();
                     return;
@@ -57956,12 +58034,15 @@ mod tests {
         };
 
         // --- Document, focused. ---
+        // Ctrl+Shift+X/A left this list in batch
+        // 402 (strikethrough / all caps now act
+        // in the document); the panel legs below
+        // keep them — a focused panel still
+        // swallows both.
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         let before = doc_state(cx);
         for key in [
-            "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-a",
             "ctrl-shift-b",
             "ctrl-shift-i",
             "ctrl-shift-u",
@@ -58070,12 +58151,18 @@ mod tests {
                 ("alpha beta", 5, Some(0), 0),
                 "unfocused Ctrl+Shift+X cuts no draft"
             );
+            // Batch 402: Ctrl+Shift+X is the
+            // document strikethrough chord, no
+            // longer routed to the panel by key
+            // name — it waits for Esc like
+            // Ctrl+B, draft and document exact.
             assert_eq!(
-                shell.status, "sentinel",
-                "the routed chord is swallowed by the panel, not refused"
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "the format chord waits for Esc, not swallowed by the panel"
             );
         });
         assert_eq!(doc_state(cx), before, "unfocused chord edits no document");
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
         let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
         cx.update(|window, cx| window.focus(&comments_focus, cx));
         cx.run_until_parked();
@@ -71039,6 +71126,176 @@ mod tests {
             "alpha beta alpha",
             "find-bar Shift+F3 edits nothing"
         );
+    }
+
+    /// Batch 402: Font-group character chords
+    /// (Word) — Ctrl+Shift+A/K/X toggle all
+    /// caps / small caps / strikethrough,
+    /// Ctrl+Shift+D/W set double / words-only
+    /// underline, Ctrl+Space resets direct
+    /// character formatting to the style's.
+    /// One flip per deliberate press; inexact
+    /// variants are not the chords.
+    #[gpui::test]
+    fn font_group_chords_caps_strike_underline_reset(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch402".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+        let underline = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.doc.borrow().selection_underline_style()
+            })
+        };
+
+        // Each toggle flips on, then back off,
+        // selection standing over "alpha".
+        for (chord, on) in [
+            ("ctrl-shift-a", "all caps"),
+            ("ctrl-shift-k", "small caps"),
+            ("ctrl-shift-x", "strikethrough"),
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            let st = state(cx);
+            assert!(
+                match on {
+                    "all caps" => st.caps,
+                    "small caps" => st.small_caps,
+                    _ => st.strike,
+                },
+                "{chord} turns {on} on"
+            );
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(state(cx), Default::default(), "{chord} flips {on} back off");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+                assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            });
+        }
+
+        // Underline variants set their style;
+        // a repeat press keeps it (the engine
+        // sets the named style, plain Ctrl+U
+        // is the toggle).
+        cx.simulate_keystrokes("ctrl-shift-d");
+        cx.run_until_parked();
+        assert_eq!(underline(cx), Some("double"));
+        cx.simulate_keystrokes("ctrl-shift-d");
+        cx.run_until_parked();
+        assert_eq!(underline(cx), Some("double"), "repeat keeps double");
+        cx.simulate_keystrokes("ctrl-shift-w");
+        cx.run_until_parked();
+        assert_eq!(underline(cx), Some("words"));
+
+        // Ctrl+Space resets every direct
+        // character prop at once — bold and
+        // caps set first — text and selection
+        // exact, one undo restores the reset.
+        cx.simulate_keystrokes("ctrl-b");
+        cx.simulate_keystrokes("ctrl-shift-a");
+        cx.run_until_parked();
+        let st = state(cx);
+        assert!(st.bold && st.caps && st.underline);
+        cx.simulate_keystrokes("ctrl-space");
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            Default::default(),
+            "Ctrl+Space resets char format"
+        );
+        assert_eq!(underline(cx), Some("none"));
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let st = state(cx);
+        assert!(st.bold && st.caps, "one undo restores the reset");
+
+        // Held repeats flip nothing, and
+        // inexact variants are not the chords:
+        // revision stands exact.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in ["ctrl-shift-a", "ctrl-space"] {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+        }
+        cx.run_until_parked();
+        for chord in [
+            "ctrl-alt-shift-a",
+            "ctrl-alt-shift-k",
+            "ctrl-alt-shift-x",
+            "ctrl-alt-shift-d",
+            "ctrl-alt-shift-w",
+            "ctrl-shift-space",
+            "ctrl-alt-space",
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "held and inexact chords bump no revision"
+            );
+        });
+        let st = state(cx);
+        assert!(st.bold && st.caps, "held/inexact chords change no format");
+
+        // Behind an open panel with the document
+        // focused, the chords wait for Esc like
+        // B/I/U (the command-chord panel guard):
+        // status names it, format exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-shift-a", "ctrl-shift-x", "ctrl-space"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+            });
+        }
+        let st = state(cx);
+        assert!(st.bold && st.caps, "panel-guarded chords change no format");
     }
 
     /// Batch 395: Shift+F5 go back (Word) — the

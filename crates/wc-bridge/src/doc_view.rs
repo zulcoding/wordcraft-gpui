@@ -28,6 +28,13 @@ pub struct FormatState {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Batch 402: the Font-group toggles the
+    /// engine `format.state` already reports
+    /// beside B/I/U, carried so their chords
+    /// (and a future toolbar) read one state.
+    pub caps: bool,
+    pub small_caps: bool,
+    pub strike: bool,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -19873,6 +19880,9 @@ impl DocumentView {
             bold: get("bold"),
             italic: get("italic"),
             underline: get("underline"),
+            caps: get("caps"),
+            small_caps: get("smallCaps"),
+            strike: get("strike"),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20007,6 +20017,80 @@ impl DocumentView {
     }
     pub fn toggle_underline(&mut self) -> Result<(), String> {
         self.run_formatting("format.underline", serde_json::json!({}))
+    }
+
+    /// Font-group character toggles (batch
+    /// 402): the engine commands behind
+    /// Word's Ctrl+Shift+A/K/X — all caps,
+    /// small caps, strikethrough — through
+    /// the same refusal-first formatting
+    /// route as B/I/U, so a protected target
+    /// refuses before anything runs.
+    pub fn toggle_all_caps(&mut self) -> Result<(), String> {
+        self.run_formatting("format.allCaps", serde_json::json!({}))
+    }
+    pub fn toggle_small_caps(&mut self) -> Result<(), String> {
+        self.run_formatting("format.smallCaps", serde_json::json!({}))
+    }
+    pub fn toggle_strikethrough(&mut self) -> Result<(), String> {
+        self.run_formatting("format.strikethrough", serde_json::json!({}))
+    }
+
+    /// Underline variants (batch 402): Word's
+    /// Ctrl+Shift+D double underline and
+    /// Ctrl+Shift+W underline-words-only.
+    /// The engine sets the named style (a
+    /// repeat press keeps it, unlike plain
+    /// Ctrl+U's toggle); Ctrl+U or Ctrl+Space
+    /// clears it.
+    pub fn double_underline(&mut self) -> Result<(), String> {
+        self.run_formatting("format.doubleUnderline", serde_json::json!({}))
+    }
+    pub fn word_underline(&mut self) -> Result<(), String> {
+        self.run_formatting("format.wordUnderline", serde_json::json!({}))
+    }
+
+    /// Reset character formatting (batch
+    /// 402, Word Ctrl+Space): direct
+    /// character props on the selection —
+    /// or the pending format at a collapsed
+    /// caret — return to the paragraph
+    /// style's, leaving paragraph formatting
+    /// and the text itself exact.
+    pub fn reset_char_formatting(&mut self) -> Result<(), String> {
+        self.run_formatting("format.resetChar", serde_json::json!({}))
+    }
+
+    /// The uniform resolved underline style
+    /// over a same-paragraph selection, by
+    /// its OOXML name (`"double"`, `"words"`,
+    /// `"single"`, `"none"`, …), or `None`
+    /// when the selection is collapsed,
+    /// spans paragraphs/stories, or mixes
+    /// styles (batch 402: `format.state`
+    /// reports only underlined-or-not, so
+    /// the double/words variants need this
+    /// to be told apart).
+    pub fn selection_underline_style(&self) -> Option<&'static str> {
+        let (a, b) = self.session.sel.ordered();
+        if a.story != b.story || a.path != b.path || a.off == b.off {
+            return None;
+        }
+        let para = self.session.doc.para_at(&a)?;
+        let style = para.props.style.as_deref();
+        let mut found = None;
+        for (range, props) in para.run_ranges() {
+            if range.end <= a.off || range.start >= b.off {
+                continue;
+            }
+            let underline = self.session.doc.styles.resolve_char(style, props).underline;
+            match found {
+                None => found = Some(underline),
+                Some(prev) if prev == underline => {}
+                Some(_) => return None,
+            }
+        }
+        found.map(|u| u.ooxml())
     }
 
     /// Change Case (batch 394, Word Shift+F3):
@@ -36334,7 +36418,8 @@ mod tests {
             FormatState {
                 bold: true,
                 italic: true,
-                underline: true
+                underline: true,
+                ..FormatState::default()
             }
         );
         assert_eq!(v.selected_text(), selected);
@@ -36374,7 +36459,8 @@ mod tests {
             FormatState {
                 bold: true,
                 italic: true,
-                underline: true
+                underline: true,
+                ..FormatState::default()
             }
         );
         assert_eq!(v.paragraph_text(), "plain");
@@ -36387,7 +36473,8 @@ mod tests {
             FormatState {
                 bold: true,
                 italic: true,
-                underline: true
+                underline: true,
+                ..FormatState::default()
             }
         );
 
@@ -39829,7 +39916,8 @@ mod tests {
             FormatState {
                 bold: true,
                 italic: true,
-                underline: true
+                underline: true,
+                ..FormatState::default()
             },
             "#12 acceptance: B/I/U survive save/reopen"
         );
