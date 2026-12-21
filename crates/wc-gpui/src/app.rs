@@ -19378,6 +19378,10 @@ impl Shell {
                 // above; Ctrl+Shift+F5 bookmark
                 // never reaches here (cmd_mod).
                 "f5" => extend && !ks.modifiers.alt,
+                // F4 repeat (batch 396) re-runs the
+                // last mutating command, so it waits
+                // for Esc like the chords above.
+                "f4" => !extend && !ks.modifiers.alt,
                 "f10" => extend && !ks.modifiers.alt,
                 "x" | "i" => extend && ks.modifiers.alt,
                 "=" | "f8" => !extend && ks.modifiers.alt,
@@ -19756,6 +19760,28 @@ impl Shell {
             if !ev.is_held {
                 let before = self.caret_state();
                 let result = self.doc.borrow_mut().go_back();
+                self.apply_format_moved(result, before);
+            }
+            cx.notify();
+            return;
+        }
+        // Repeat (Word: F4, batch 396): re-run
+        // the last mutating command at the
+        // standing selection — bold the next
+        // word, insert the same picture again,
+        // delete the next stretch. One repeat
+        // per deliberate press: a held chord's
+        // key-repeat would stack the act at
+        // repeat rate. Reveal only when it
+        // landed (revision or caret moved), so
+        // "nothing to repeat" and other refusals
+        // keep the reading position and name
+        // themselves in the status. Shift/Alt
+        // variants are not the chord.
+        if ks.key == "f4" && !extend && !cmd_mod && !ks.modifiers.alt {
+            if !ev.is_held {
+                let before = self.caret_state();
+                let result = self.doc.borrow_mut().repeat_last();
                 self.apply_format_moved(result, before);
             }
             cx.notify();
@@ -50852,7 +50878,7 @@ mod tests {
                 )
             })
         };
-        const CHORDS: [&str; 9] = [
+        const CHORDS: [&str; 10] = [
             "f7",
             "shift-f7",
             // Shift+F3 change case (batch 394)
@@ -50861,6 +50887,9 @@ mod tests {
             // Shift+F5 go back (batch 395) moves
             // the caret, so it waits too.
             "shift-f5",
+            // F4 repeat (batch 396) re-runs the
+            // last mutating command, so it waits.
+            "f4",
             "shift-f10",
             "alt-shift-x",
             "alt-shift-i",
@@ -70903,6 +70932,121 @@ mod tests {
             );
             assert_eq!(shell.doc.borrow().body_text(), "xalpha\nbeta\ngammay");
         });
+    }
+
+    /// Batch 396: F4 repeat (Word) — the last
+    /// mutating command runs again at the new
+    /// selection; with nothing recorded it
+    /// refuses without changing anything; held
+    /// repeat and inexact variants are inert.
+    #[gpui::test]
+    fn f4_repeats_last_command_at_new_selection(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta gamma"),
+                "batch396".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let select = |cx: &mut gpui::VisualTestContext, start: usize, end: usize| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(start, end);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let bold = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state().bold)
+        };
+
+        // Nothing recorded yet: refusal names
+        // itself, document and revision stand.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("f4");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("nothing to repeat"),
+                "refusal named: {:?}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta gamma");
+        });
+        assert!(!bold(cx));
+
+        // Bold alpha, then F4 over beta repeats
+        // the bold act there — and only there.
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert!(bold(cx), "alpha bold");
+        select(cx, 6, 10);
+        assert!(!bold(cx), "beta starts plain");
+        cx.simulate_keystrokes("f4");
+        cx.run_until_parked();
+        assert!(bold(cx), "F4 repeats bold over beta");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (6, 10));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta gamma");
+        });
+
+        // Held repeat and inexact variants are
+        // not the chord: gamma stands plain and
+        // the revision exact, until a fresh F4.
+        select(cx, 11, 16);
+        assert!(!bold(cx), "gamma starts plain");
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let keystroke = gpui::Keystroke::parse("f4").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        for chord in ["shift-f4", "alt-f4"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert!(!bold(cx), "{chord} repeats nothing");
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "held and inexact chords bump no revision"
+            );
+        });
+        cx.simulate_keystrokes("f4");
+        cx.run_until_parked();
+        assert!(bold(cx), "fresh F4 repeats over gamma");
+
+        // The repeat is its own undo step: one
+        // undo un-bolds gamma, beta stays bold.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        select(cx, 11, 16);
+        assert!(!bold(cx), "one undo removes the gamma repeat");
+        select(cx, 6, 10);
+        assert!(bold(cx), "beta repeat stands");
     }
 
     /// Batch 391: copying exactly one picture puts
