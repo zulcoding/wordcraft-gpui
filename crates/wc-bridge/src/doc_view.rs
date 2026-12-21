@@ -30642,6 +30642,27 @@ impl DocumentView {
             .join("\n")
     }
 
+    /// Batch 384: the alt text of every inline
+    /// body picture in document order, so a
+    /// multi-picture drop snapshot can tell the
+    /// pictures landed in drop order (the file
+    /// name becomes the alt text on insert) from
+    /// the same count landed in another order.
+    pub fn body_picture_alts(&self) -> Vec<String> {
+        use wordcraft_engine::doc::InlineObject;
+        self.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| self.session.doc.para(StoryRef::Body, path))
+            .flat_map(|para| para.objects.iter())
+            .filter_map(|object| match object {
+                InlineObject::Image { alt, .. } => Some(alt.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Batch 207: every body field instruction,
     /// so a generated-list settings change that
     /// leaves the result text standing (index
