@@ -3995,7 +3995,7 @@ fn apply_standing_group_and_mode_with(
     if tmp_gid != Some(standing_gid) {
         chown(tmp_file, standing_gid).map_err(|e| {
             format!(
-                "preferences file {} cannot keep its group while saving: {e} — \
+                "file {} cannot keep its group while saving: {e} — \
                  nothing was overwritten",
                 path.display()
             )
@@ -4003,7 +4003,7 @@ fn apply_standing_group_and_mode_with(
     }
     tmp_file
         .set_permissions(std::fs::Permissions::from_mode(standing_mode))
-        .map_err(|e| format!("preferences file {} cannot be written: {e}", path.display()))
+        .map_err(|e| format!("file {} cannot be written: {e}", path.display()))
 }
 
 /// [`apply_standing_group_and_mode_with`]
@@ -32309,8 +32309,9 @@ fn write_backup_copy(
     target: &Path,
     bak: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
+    expected: Option<StandingTarget>,
 ) -> Result<(), String> {
-    write_backup_copy_observed(target, bak, candidates, |_, _| {})
+    write_backup_copy_observed(target, bak, candidates, expected, |_, _| {}, |_, _| {})
 }
 
 /// The production backup copy, with a
@@ -32327,7 +32328,9 @@ fn write_backup_copy_observed(
     target: &Path,
     bak: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
+    expected: Option<StandingTarget>,
     before_copy: impl FnOnce(&Path, &std::fs::File),
+    before_publish: impl FnOnce(&Path, &std::fs::File),
 ) -> Result<(), String> {
     // Batch 272: the backup source is
     // opened non-blocking on Unix and the
@@ -32363,6 +32366,30 @@ fn write_backup_copy_observed(
             target.display()
         ));
     }
+    // Batch 358 round 2 (Dot PR #377
+    // P2): the backup is bound to the
+    // standing snapshot the save
+    // captured. The backup runs before
+    // the pre-rename revalidation, so
+    // a swap, chmod, or chgrp landing
+    // after capture would otherwise be
+    // copied into `.bak` at the
+    // replacement's mode and group —
+    // and stand there even when the
+    // save itself then refuses. The
+    // opened object must be exactly
+    // the captured one, and is
+    // rechecked after the copy below
+    // before the backup rename.
+    #[cfg(unix)]
+    if expected.is_some_and(|expected| standing_target(&metadata) != expected) {
+        return Err(format!(
+            "{} changed while saving — it was not overwritten; save again",
+            target.display()
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = expected;
     let permissions = metadata.permissions();
     // Created private (0600) before the
     // first byte lands, whatever the
@@ -32374,6 +32401,48 @@ fn write_backup_copy_observed(
     // for the published `.bak` below.
     let (tmp, mut tmp_file) = create_exclusive_tmp_with_mode(candidates, Some(0o600))?;
     before_copy(&tmp, &tmp_file);
+    // Batch 358: the backup keeps the
+    // source group as well as its mode
+    // — a group-readable document's
+    // `.bak` under the creator's group
+    // silently changed who may read
+    // it. Group first through the kept
+    // handle, refuse before the rename
+    // when it cannot be kept.
+    #[cfg(unix)]
+    let copied = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // Round 3 (Dot PR #377 P2): the
+        // tmp stays private 0600 through
+        // the copy and the sync, and the
+        // source is revalidated before
+        // any publish permission lands —
+        // applying the captured group/
+        // mode first would stand the
+        // copied bytes at the old wider
+        // mode under a named tmp even
+        // when a concurrent tightening
+        // then refuses the rename.
+        std::io::copy(&mut source, &mut tmp_file)
+            .map_err(|e| e.to_string())
+            .and_then(|_| tmp_file.sync_all().map_err(|e| e.to_string()))
+            .and_then(|()| {
+                before_publish(&tmp, &tmp_file);
+                if let Some(expected) = expected {
+                    let now = source.metadata().map_err(|e| e.to_string())?;
+                    if standing_target(&now) != expected {
+                        return Err(format!(
+                            "{} changed while saving — it was not overwritten; save again",
+                            target.display()
+                        ));
+                    }
+                }
+                apply_standing_group_and_mode(bak, &tmp_file, metadata.gid(), permissions.mode())
+            })
+    };
+    #[cfg(not(unix))]
+    let _ = before_publish;
+    #[cfg(not(unix))]
     let copied = std::io::copy(&mut source, &mut tmp_file)
         .and_then(|_| tmp_file.set_permissions(permissions))
         .and_then(|()| tmp_file.sync_all())
@@ -32416,7 +32485,7 @@ fn write_backup_copy_observed(
 /// write carries; it cannot tear
 /// the file, and the mode it could
 /// publish is the one just verified.
-type StandingTarget = (u64, u64, u64, i64, i64, i64, i64, u32);
+type StandingTarget = (u64, u64, u64, i64, i64, i64, i64, u32, u32);
 
 /// The standing state a private
 /// recovery write was authorized
@@ -32448,6 +32517,7 @@ fn standing_target(meta: &std::fs::Metadata) -> StandingTarget {
         meta.ctime(),
         meta.ctime_nsec(),
         meta.permissions().mode() & 0o7777,
+        meta.gid(),
     )
 }
 
@@ -32861,6 +32931,10 @@ fn atomic_write_format_hooked(
         // a planted symlink there would be
         // followed and its target truncated
         // with the document bytes.
+        #[cfg(unix)]
+        let expected_backup = standing;
+        #[cfg(not(unix))]
+        let expected_backup = None;
         let backed_up = write_backup_copy(
             target,
             &bak,
@@ -32871,6 +32945,7 @@ fn atomic_write_format_hooked(
                     NEXT_TMP.fetch_add(1, Ordering::Relaxed)
                 ))
             }),
+            expected_backup,
         );
         if let Err(e) = backed_up {
             #[cfg(unix)]
@@ -32927,18 +33002,41 @@ fn atomic_write_format_hooked(
         // freshly validated standing
         // mode, or the create default
         // for a new target.
-        let publish_mode = if private {
-            Some(0o600)
+        // Batch 358: an ordinary write
+        // also keeps the standing group
+        // (batch 356 round 2 closed the
+        // same hole for preferences) —
+        // the fresh tmp inode takes the
+        // creator's group, so mode alone
+        // kept 0640 while changing who
+        // may read, and the `.bak` copy
+        // had the same gap. Group first,
+        // through the kept handle; a
+        // group that cannot be kept
+        // refuses before the rename,
+        // standing file untouched, never
+        // publish under another group.
+        // A private recovery copy is
+        // 0600 whoever its group is, so
+        // it keeps the create group.
+        let publish = if private {
+            Some((None, 0o600))
         } else {
-            standing.map(|(_, _, _, _, _, _, _, mode)| mode & 0o777)
+            standing.map(|(_, _, _, _, _, _, _, mode, gid)| (Some(gid), mode & 0o777))
         };
-        if let Some(mode) = publish_mode {
+        if let Some((gid, mode)) = publish {
             use std::os::unix::fs::PermissionsExt;
-            if let Err(e) = tmp_file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+            let applied = match gid {
+                Some(gid) => apply_standing_group_and_mode(target, &tmp_file, gid, mode),
+                None => tmp_file
+                    .set_permissions(std::fs::Permissions::from_mode(mode))
+                    .map_err(|e| e.to_string()),
+            };
+            if let Err(e) = applied {
                 if tmp_still_ours(&tmp, &tmp_file) {
                     let _ = std::fs::remove_file(&tmp);
                 }
-                return Err(e.to_string());
+                return Err(e);
             }
         }
         // Batch 327 (Dot PR #344 round-4
@@ -35301,6 +35399,74 @@ mod tests {
             "referent bytes untouched"
         );
         assert_eq!(mode_of(&referent), 0o600, "referent mode untouched");
+        // Batch 358: the standing group
+        // stands too, on the document and
+        // its backup — mode alone kept
+        // 0640 while the fresh tmp inode
+        // changed who may read (batch 356
+        // round 2 closed this for
+        // preferences). Stand the target
+        // under a second group when this
+        // process has one and name the
+        // branch that ran; the helper's
+        // differing-group and refusal
+        // legs are pinned deterministically
+        // in preferences_tests.
+        {
+            use std::os::unix::fs::MetadataExt;
+            let egid = unsafe { libc::getegid() };
+            let alternate = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|status| {
+                    status
+                        .lines()
+                        .find(|line| line.starts_with("Groups:"))
+                        .map(|line| {
+                            line["Groups:".len()..]
+                                .split_whitespace()
+                                .filter_map(|g| g.parse::<u32>().ok())
+                                .collect::<Vec<_>>()
+                        })
+                })
+                .and_then(|groups| groups.into_iter().find(|g| *g != egid));
+            let grouped = dir.join("grouped.docx");
+            std::fs::write(&grouped, b"PK\x03\x04old").unwrap();
+            std::fs::set_permissions(&grouped, std::fs::Permissions::from_mode(0o640)).unwrap();
+            if let Some(gid) = alternate {
+                println!("WC_ATOMIC_GID_BRANCH alternate-group");
+                let c_path =
+                    std::ffi::CString::new(grouped.as_os_str().as_encoded_bytes()).unwrap();
+                let rc = unsafe { libc::chown(c_path.as_ptr(), !0, gid) };
+                assert_eq!(rc, 0, "fixture stands under the alternate group");
+                assert_eq!(
+                    std::fs::metadata(&grouped).unwrap().gid(),
+                    gid,
+                    "grouped fixture group read back before the save"
+                );
+            } else {
+                println!("WC_ATOMIC_GID_BRANCH same-group");
+            }
+            let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
+            atomic_write_docx(&grouped, b"PK\x03\x04new", true).unwrap();
+            assert_eq!(
+                std::fs::metadata(&grouped).unwrap().gid(),
+                standing_gid,
+                "save keeps the standing group owner"
+            );
+            assert_eq!(mode_of(&grouped), 0o640, "grouped mode stands");
+            assert_eq!(
+                std::fs::metadata(dir.join("grouped.docx.bak"))
+                    .unwrap()
+                    .gid(),
+                standing_gid,
+                "backup keeps the source group owner"
+            );
+            assert_eq!(
+                mode_of(&dir.join("grouped.docx.bak")),
+                0o640,
+                "backup grouped mode stands"
+            );
+        }
         // Special bits are not republished
         // on fresh bytes (Dot PR #344 P3),
         // conditional on the fixture
@@ -35616,6 +35782,7 @@ mod tests {
             &target,
             &bak,
             [taken.clone(), free.clone()],
+            None,
             move |path, file| {
                 hook_calls_in_hook.set(hook_calls_in_hook.get() + 1);
                 assert_eq!(path, free_in_hook, "next candidate is used");
@@ -35627,6 +35794,7 @@ mod tests {
                 );
                 assert_eq!(metadata.len(), 0, "no byte has landed yet");
             },
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(hook_calls.get(), 1, "pre-copy observer ran exactly once");
@@ -35637,6 +35805,80 @@ mod tests {
             std::fs::metadata(&bak).unwrap().permissions().mode() & 0o7777,
             0o640,
             "backup ends with source permissions restored"
+        );
+        // Batch 358 round 2 (Dot PR #377
+        // P2): a backup bound to a stale
+        // standing snapshot refuses
+        // before copying — the `.bak`
+        // that stands is never replaced
+        // by a replacement's bytes, mode,
+        // or group.
+        let captured = super::standing_target(&std::fs::metadata(&target).unwrap());
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let err = super::write_backup_copy_observed(
+            &target,
+            &bak,
+            [dir.join(".wc-tmp-stale")],
+            Some(captured),
+            |_, _| panic!("stale backup must refuse before the tmp is created"),
+            |_, _| panic!("stale backup must refuse before publish"),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("changed while saving"),
+            "stale snapshot refuses: {err}"
+        );
+        assert_eq!(std::fs::read(&bak).unwrap(), old, "standing .bak untouched");
+        assert_eq!(
+            std::fs::metadata(&bak).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "standing .bak mode untouched"
+        );
+        // Round 3 (Dot PR #377 P2): a
+        // tightening landing during the
+        // copy refuses, and the tmp was
+        // never widened past 0600 before
+        // that refusal — publish
+        // permissions land only after
+        // revalidation.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let captured = super::standing_target(&std::fs::metadata(&target).unwrap());
+        let target_in_hook = target.clone();
+        let publish_calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let publish_calls_in_hook = std::rc::Rc::clone(&publish_calls);
+        let err = super::write_backup_copy_observed(
+            &target,
+            &bak,
+            [dir.join(".wc-tmp-during")],
+            Some(captured),
+            move |_, _| {
+                std::fs::set_permissions(&target_in_hook, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            },
+            move |_, file| {
+                publish_calls_in_hook.set(publish_calls_in_hook.get() + 1);
+                assert_eq!(
+                    file.metadata().unwrap().permissions().mode() & 0o7777,
+                    0o600,
+                    "tmp never widened before revalidation"
+                );
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("changed while saving"),
+            "during-copy tightening refuses: {err}"
+        );
+        assert_eq!(publish_calls.get(), 1, "pre-publish observer ran once");
+        assert_eq!(std::fs::read(&bak).unwrap(), old, "standing .bak untouched");
+        assert_eq!(
+            std::fs::metadata(&bak).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "standing .bak mode untouched"
+        );
+        assert!(
+            !dir.join(".wc-tmp-during").exists(),
+            "refused tmp cleaned up"
         );
     }
 
