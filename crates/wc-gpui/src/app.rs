@@ -10407,7 +10407,12 @@ impl Shell {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
-                "v" if !extend => {
+                // Batch 390: Ctrl+Shift+V pastes
+                // plain here exactly as Ctrl+V —
+                // the field holds no formatting to
+                // strip. Alt variants meet the
+                // handler guard above.
+                "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -10576,7 +10581,12 @@ impl Shell {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
-                "v" if !extend => {
+                // Batch 390: Ctrl+Shift+V pastes
+                // plain here exactly as Ctrl+V —
+                // the field holds no formatting to
+                // strip. Alt variants meet the
+                // handler guard above.
+                "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -11180,7 +11190,12 @@ impl Shell {
                         field_word_key(&mut panel.field, &ks.key, extend);
                     }
                 }
-                "v" if !extend => {
+                // Batch 390: Ctrl+Shift+V pastes
+                // plain here exactly as Ctrl+V —
+                // the field holds no formatting to
+                // strip. Alt variants meet the
+                // handler guard above.
+                "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -17698,7 +17713,12 @@ impl Shell {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
-                "v" if !extend => {
+                // Batch 390: Ctrl+Shift+V pastes
+                // plain here exactly as Ctrl+V —
+                // the field holds no formatting to
+                // strip. Alt variants meet the
+                // handler guard above.
+                "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -18847,7 +18867,12 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "v" if !extend => {
+                // Batch 390: Ctrl+Shift+V pastes
+                // plain here exactly as Ctrl+V —
+                // the field holds no formatting to
+                // strip. Alt variants meet the
+                // handler guard above.
+                "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -19686,8 +19711,23 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Paste as plain text (batch 390,
+                // Ctrl+Shift+V as in LibreOffice /
+                // Google Docs): the clipboard's text
+                // only — an own rich copy lands
+                // unformatted, and pictures or copied
+                // files are refused by name instead
+                // of inserted. Repeat-by-design like
+                // plain paste; Alt variants act on
+                // nothing, as Ctrl+Alt+V does.
+                "v" if extend && !ks.modifiers.alt => {
+                    self.paste_clipboard(true, cx);
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
                 "v" if !extend && !ks.modifiers.alt => {
-                    self.paste_clipboard(cx);
+                    self.paste_clipboard(false, cx);
                     self.caret_on.set(true);
                     cx.notify();
                     return;
@@ -20713,41 +20753,69 @@ impl Shell {
     /// resurrects a stale fragment. Reveal only on a
     /// successful edit (Dot PR #181 P2): a refused
     /// paste must not steal the reading position.
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+    /// Batch 390: `plain_only` is Ctrl+Shift+V —
+    /// text only, never the rich fragment, a
+    /// clipboard picture, or copied files; a
+    /// clipboard holding no text refuses by name
+    /// and changes nothing, and a plain paste does
+    /// not consume the copy tag, so a following
+    /// Ctrl+V still pastes the same copy rich. A
+    /// copied-files offer can also carry its path
+    /// as a String entry (Dot PR #409 P2, pinned
+    /// GPUI macOS pasteboard), so plain paste
+    /// refuses non-empty `ExternalPaths` before
+    /// accumulating text instead of pasting the
+    /// path as prose; a String-only path is
+    /// explicitly copied text and still pastes.
+    fn paste_clipboard(&mut self, plain_only: bool, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
-            self.status =
-                "the clipboard is empty of anything pasteable — copy text or a picture".into();
+            self.status = if plain_only {
+                "Nothing pasted as plain text: the clipboard holds no text".into()
+            } else {
+                "the clipboard is empty of anything pasteable — copy text or a picture".into()
+            };
             return;
         };
-        for entry in item.entries() {
-            if let ClipboardEntry::ExternalPaths(paths) = entry {
-                let paths = paths.paths();
-                if paths.is_empty() {
-                    continue;
+        if !plain_only {
+            for entry in item.entries() {
+                if let ClipboardEntry::ExternalPaths(paths) = entry {
+                    let paths = paths.paths();
+                    if paths.is_empty() {
+                        continue;
+                    }
+                    if paths.iter().all(|path| dropped_picture(path)) {
+                        self.drop_paths(paths, cx);
+                    } else {
+                        self.status = "Nothing pasted: copied files include non-pictures — paste pictures only, or open the document".into();
+                    }
+                    return;
                 }
-                if paths.iter().all(|path| dropped_picture(path)) {
-                    self.drop_paths(paths, cx);
-                } else {
-                    self.status = "Nothing pasted: copied files include non-pictures — paste pictures only, or open the document".into();
+            }
+            for entry in item.entries() {
+                if let ClipboardEntry::Image(image) = entry {
+                    let result = self
+                        .doc
+                        .borrow_mut()
+                        .insert_image_bytes(&image.bytes, "Pasted picture");
+                    match result {
+                        Ok(()) => {
+                            self.scroll_to_caret();
+                            self.status = "Inserted pasted picture".into();
+                        }
+                        Err(e) => self.status = e,
+                    }
+                    return;
                 }
-                return;
             }
         }
-        for entry in item.entries() {
-            if let ClipboardEntry::Image(image) = entry {
-                let result = self
-                    .doc
-                    .borrow_mut()
-                    .insert_image_bytes(&image.bytes, "Pasted picture");
-                match result {
-                    Ok(()) => {
-                        self.scroll_to_caret();
-                        self.status = "Inserted pasted picture".into();
-                    }
-                    Err(e) => self.status = e,
-                }
-                return;
-            }
+        if plain_only
+            && item.entries().iter().any(|entry| {
+                matches!(entry, ClipboardEntry::ExternalPaths(paths) if !paths.paths().is_empty())
+            })
+        {
+            self.status =
+                "Nothing pasted as plain text: the clipboard holds copied files, not text".into();
+            return;
         }
         let mut text = String::new();
         let mut metadata = None;
@@ -20765,11 +20833,20 @@ impl Shell {
         // may have empty plain text (a picture with no
         // alt text, empty table cells) and still
         // paste; an external empty entry may not.
-        let private_clipboard =
-            string_entries == 1 && metadata.is_some() && metadata == self.clipboard_copy_token;
+        // Batch 390: a plain paste never takes the
+        // fragment, so an empty-text private copy
+        // refuses as no text instead of pasting its
+        // picture.
+        let private_clipboard = !plain_only
+            && string_entries == 1
+            && metadata.is_some()
+            && metadata == self.clipboard_copy_token;
         if text.is_empty() && !private_clipboard {
-            self.status =
-                "the clipboard is empty of anything pasteable — copy text or a picture".into();
+            self.status = if plain_only {
+                "Nothing pasted as plain text: the clipboard holds no text".into()
+            } else {
+                "the clipboard is empty of anything pasteable — copy text or a picture".into()
+            };
             return;
         }
         let result = self
@@ -57342,18 +57419,20 @@ mod tests {
 
     /// Batch 140: Shift/Alt variants of the plain
     /// Ctrl chords matched by key name alone.
-    /// Ctrl+Shift+A/C/X/V selected, copied, cut,
-    /// and pasted in every field panel (focused,
-    /// and routed while unfocused) and in the
-    /// document, Ctrl+Shift+B/I/U/Y formatted and
-    /// redid, and Ctrl+Alt variants of Save,
-    /// undo/redo, formatting, and alignment acted
-    /// as the plain chord — while the toolbar
-    /// allowlist already mirrored exact modifiers.
-    /// Every such arm now carries its exact
-    /// modifiers; assigned Shift chords
-    /// (Ctrl+Shift+Z redo, plain Ctrl+Y) and the
-    /// plain chords still act.
+    /// Ctrl+Shift+A/C/X selected, copied, and cut
+    /// in every field panel (focused, and routed
+    /// while unfocused) and in the document,
+    /// Ctrl+Shift+B/I/U/Y formatted and redid, and
+    /// Ctrl+Alt variants of Save, undo/redo,
+    /// formatting, and alignment acted as the
+    /// plain chord — while the toolbar allowlist
+    /// already mirrored exact modifiers. Every
+    /// such arm now carries its exact modifiers;
+    /// assigned Shift chords (Ctrl+Shift+Z redo,
+    /// plain Ctrl+Y, and batch 390's
+    /// Ctrl+Shift+V paste-as-plain-text, pinned
+    /// by its own fixture) and the plain chords
+    /// still act.
     #[gpui::test]
     fn gpui_dispatch_plain_chords_exact_modifiers(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -57398,7 +57477,6 @@ mod tests {
         for key in [
             "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-v",
             "ctrl-shift-a",
             "ctrl-shift-b",
             "ctrl-shift-i",
@@ -57520,7 +57598,6 @@ mod tests {
         for key in [
             "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-v",
             "ctrl-shift-a",
             "ctrl-shift-y",
         ] {
@@ -57583,7 +57660,6 @@ mod tests {
         for key in [
             "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-v",
             "ctrl-shift-a",
             "ctrl-shift-y",
         ] {
@@ -57637,7 +57713,6 @@ mod tests {
         for key in [
             "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-v",
             "ctrl-shift-a",
             "ctrl-shift-y",
         ] {
@@ -57699,7 +57774,6 @@ mod tests {
         for key in [
             "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-v",
             "ctrl-shift-a",
             "ctrl-shift-y",
         ] {
@@ -57752,7 +57826,6 @@ mod tests {
         for key in [
             "ctrl-shift-x",
             "ctrl-shift-c",
-            "ctrl-shift-v",
             "ctrl-shift-a",
             "ctrl-shift-y",
         ] {
@@ -69876,6 +69949,247 @@ mod tests {
                 doc.body_text_with_picture_markers().starts_with("Other"),
                 "picture lands in the new document"
             );
+        });
+    }
+
+    /// Batch 390: Ctrl+Shift+V pastes as plain
+    /// text. Batch 387 made Ctrl+V rich for this
+    /// app's own copy, which left no way to paste
+    /// that copy unformatted — and no paste chord
+    /// that refuses pictures. The plain chord
+    /// takes the clipboard's text only: an own
+    /// bold copy lands plain at a plain caret, a
+    /// following Ctrl+V still pastes the same copy
+    /// rich (the tag is not consumed), a copied
+    /// picture, clipboard picture bytes, and a
+    /// copied-files offer carrying its path as a
+    /// String entry refuse by name with nothing
+    /// changed, and the plain fields (comments,
+    /// find) paste exactly as Ctrl+V does there.
+    #[gpui::test]
+    fn paste_as_plain_text_strips_own_rich_copy(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let image = fixture_image().expect("fixture bmp");
+        let bytes = std::fs::read(&*image).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Bold plain tail"),
+                "batch390".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(0, 4);
+            doc.toggle_bold().unwrap();
+            doc.set_paragraph_selection_bytes(0, 4);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Copy the bold word, then plain-paste it at
+        // a plain caret: the words land, the bold
+        // does not.
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(5, 5);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "Bold Boldplain tail");
+            doc.set_paragraph_selection_bytes(5, 9);
+            assert!(!doc.format_state().bold, "plain paste strips bold");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // The plain paste did not consume the copy:
+        // Ctrl+V still pastes the same copy rich.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "Bold Boldplain tailBold");
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(end - 4, end);
+            assert!(doc.format_state().bold, "rich paste still stands");
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Plain paste replaces a selection, as any
+        // paste does.
+        cx.write_to_clipboard(ClipboardItem::new_string("TEXT".into()));
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(9, 14);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_text(),
+                "Bold BoldTEXT tailBold",
+                "plain paste replaces the selection"
+            );
+        });
+
+        // A copied picture has no text: the plain
+        // chord refuses by name and changes
+        // nothing, and Ctrl+V still pastes it.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_image(&image).unwrap();
+            let at = doc
+                .body_text_with_picture_markers()
+                .find('\u{fffc}')
+                .expect("picture placed");
+            doc.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().revision());
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("holds no text"),
+                "plain paste refuses a picture copy: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "no mutation");
+            assert_eq!(shell.doc.borrow().body_picture_alts(), ["fixture.bmp"]);
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp", "fixture.bmp"],
+                "rich paste still duplicates the picture"
+            );
+        });
+
+        // Clipboard picture bytes and copied files
+        // likewise refuse under the plain chord —
+        // never inserted, never pasted as paths.
+        cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image {
+            format: gpui::ImageFormat::Bmp,
+            bytes,
+            id: 390,
+        }));
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().revision());
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("holds no text"),
+                "plain paste refuses picture bytes: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "no mutation");
+        });
+        // A copied-files offer can carry its path
+        // as a String entry too (Dot PR #409 P2):
+        // the mixed offer refuses whole instead of
+        // pasting the path over the selection.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(9, 13);
+            cx.notify();
+        });
+        let body_before = view.read_with(cx, |shell, _| shell.doc.borrow().body_text());
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(vec![image.to_path_buf()].into())),
+                ClipboardEntry::String(gpui::ClipboardString {
+                    text: image.to_string_lossy().into_owned(),
+                    metadata: None,
+                }),
+            ],
+        });
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("holds copied files, not text"),
+                "plain paste refuses copied files: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "no mutation");
+            assert_eq!(
+                shell.doc.borrow().body_text(),
+                body_before,
+                "path not pasted as prose"
+            );
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                (9, 13),
+                "selection exact"
+            );
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp", "fixture.bmp"],
+                "copied file not inserted"
+            );
+        });
+
+        // The plain fields paste under the chord
+        // exactly as Ctrl+V: a comment draft and
+        // the find query take the text, the
+        // document behind them unchanged.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().revision());
+        cx.write_to_clipboard(ClipboardItem::new_string("draft words".into()));
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("comments open");
+            assert!(
+                panel.field.text.contains("draft words"),
+                "comment draft takes plain paste: {:?}",
+                panel.field.text
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("querywords".into()));
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find open");
+            assert!(
+                bar.query.text.contains("querywords"),
+                "find query takes plain paste: {:?}",
+                bar.query.text
+            );
+            assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
         });
     }
 
