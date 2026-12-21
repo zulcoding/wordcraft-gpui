@@ -4965,6 +4965,25 @@ fn find_count_label(query: &str, status: FindStatus) -> String {
     }
 }
 
+/// Batch 382: does a dropped file route to picture
+/// insert instead of Open? Extension only — the same
+/// formats the Insert picture prompt names, plus the
+/// WMF/EMF the engine also probes. Routing is not
+/// trust: `insert_image` re-probes the magic bytes,
+/// so a renamed non-picture refuses unchanged, and a
+/// picture renamed `.docx` still goes to Open and
+/// fails there honestly.
+fn dropped_picture(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "wmf" | "emf"
+            )
+        })
+}
+
 /// Which destructive action a discard confirmation authorizes.
 /// Dot PR #21 round 2 P1: confirmation used to match only
 /// (document, revision), so arming via one Open click let a
@@ -20619,17 +20638,30 @@ impl Shell {
     /// dropped file, need their own confirmation, the
     /// picker Open token is separate consent, and the
     /// landed act still runs under a fresh pin.
-    fn drop_open_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    /// Batch 382: a dropped picture file is not an
+    /// Open at all — it inserts at the caret through
+    /// the picture landing spot, so a dirty document
+    /// needs no discard consent to receive it. The
+    /// extension only routes the drop; the engine
+    /// still probes the magic bytes and refuses a
+    /// renamed non-picture with nothing changed.
+    fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let [path] = paths else {
             if !paths.is_empty() {
                 self.status = format!(
-                    "Nothing opened: {} files dropped — drop one .docx or .md at a time",
+                    "Nothing done: {} files dropped — drop one document or picture at a time",
                     paths.len()
                 );
                 cx.notify();
             }
             return;
         };
+        if dropped_picture(path) {
+            let pin = ImagePickerPin::capture(&self.doc.borrow());
+            self.insert_image_path(path, &pin);
+            cx.notify();
+            return;
+        }
         if !discard_allowed(
             &self.doc.borrow(),
             &self.confirm_discard,
@@ -33388,11 +33420,13 @@ LinksMode::AutoCorrect => {
             .flex_col()
             .bg(rgb(palette::APP_BG))
             .track_focus(&self.focus)
-            // Batch 381: dropping a file on the
-            // window opens it under the same
-            // discard guard as the Open picker.
+            // Batch 381: dropping a document on
+            // the window opens it under the same
+            // discard guard as the Open picker;
+            // batch 382: a dropped picture
+            // inserts at the caret instead.
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
-                s.drop_open_paths(paths.paths(), cx)
+                s.drop_paths(paths.paths(), cx)
             }))
             // Batch 144 (Dot PR #162 P2): a deliberate
             // keystroke while a rejected button is
@@ -68659,13 +68693,13 @@ mod tests {
         cx.run_until_parked();
         // Multi-file and unsupported drops open nothing.
         view.update(cx, |shell, cx| {
-            shell.drop_open_paths(&[b_path.clone(), c_path.clone()], cx);
+            shell.drop_paths(&[b_path.clone(), c_path.clone()], cx);
             assert!(
                 shell.status.contains("2 files dropped"),
                 "status: {}",
                 shell.status
             );
-            shell.drop_open_paths(std::slice::from_ref(&pdf_path), cx);
+            shell.drop_paths(std::slice::from_ref(&pdf_path), cx);
             assert!(
                 shell.status.starts_with("Open failed:"),
                 "status: {}",
@@ -68680,7 +68714,7 @@ mod tests {
                 "nothing opened by refused drops"
             );
             // One file on a clean document opens.
-            shell.drop_open_paths(std::slice::from_ref(&b_path), cx);
+            shell.drop_paths(std::slice::from_ref(&b_path), cx);
             cx.notify();
         });
         cx.run_until_parked();
@@ -68702,7 +68736,7 @@ mod tests {
             doc.nav("caret.docStart", false).unwrap();
             doc.insert_text("UnsavedDropEdit ").unwrap();
             drop(doc);
-            shell.drop_open_paths(std::slice::from_ref(&c_path), cx);
+            shell.drop_paths(std::slice::from_ref(&c_path), cx);
             assert!(
                 shell.status.starts_with("Unsaved changes"),
                 "status: {}",
@@ -68716,7 +68750,7 @@ mod tests {
             let mut doc = shell.doc.borrow_mut();
             doc.insert_text("NewerDropEdit ").unwrap();
             drop(doc);
-            shell.drop_open_paths(std::slice::from_ref(&c_path), cx);
+            shell.drop_paths(std::slice::from_ref(&c_path), cx);
             assert!(
                 shell.status.starts_with("Unsaved changes"),
                 "newer edit re-arms: {}",
@@ -68730,7 +68764,7 @@ mod tests {
             // the warning named (Dot PR #400 P2): it
             // re-arms for itself, edits stand, and the
             // drop token never authorizes picker Open.
-            shell.drop_open_paths(std::slice::from_ref(&b_path), cx);
+            shell.drop_paths(std::slice::from_ref(&b_path), cx);
             assert!(
                 shell.status.starts_with("Unsaved changes"),
                 "different file re-arms: {}",
@@ -68749,7 +68783,7 @@ mod tests {
                 "drop consent is not picker Open consent"
             );
             // Only a repeat of that same file discards.
-            shell.drop_open_paths(std::slice::from_ref(&b_path), cx);
+            shell.drop_paths(std::slice::from_ref(&b_path), cx);
             cx.notify();
         });
         cx.run_until_parked();
@@ -68759,6 +68793,109 @@ mod tests {
             assert!(doc.body_text().contains("DroppedFirstMarker"));
             assert!(!doc.dirty(), "dropped document clean");
         });
+    }
+
+    /// Batch 382: a dropped picture inserts at the
+    /// caret instead of opening — a dirty document
+    /// needs no discard consent to receive it, its
+    /// edits stand, a renamed non-picture refuses by
+    /// magic bytes with nothing changed, an uppercase
+    /// extension still routes, and a multi-file drop
+    /// refuses whole without inserting either file.
+    #[gpui::test]
+    fn drop_picture_inserts_without_the_discard_guard(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch382-drop-picture");
+        let image = fixture_image().expect("fixture bmp");
+        let upper = dir.join("UPPER.BMP");
+        std::fs::copy(&*image, &upper).unwrap();
+        let fake = dir.join("fake.png");
+        std::fs::write(&fake, b"not a picture").unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let images = |cx: &mut gpui::TestAppContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .unsupported_elements()
+                    .counts
+                    .iter()
+                    .find(|(label, _)| label == "images")
+                    .map(|(_, n)| *n)
+                    .unwrap_or(0)
+            })
+        };
+        assert_eq!(images(cx), 0, "sample starts picture-free");
+
+        // Dirty document: the drop inserts on the
+        // first attempt, edits standing dirty.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("UnsavedDropPictureEdit ").unwrap();
+            drop(doc);
+            shell.drop_paths(std::slice::from_ref(&image.path), cx);
+            assert!(
+                shell.status.starts_with("Inserted picture"),
+                "status: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert!(doc.dirty(), "insert keeps the document dirty");
+            assert!(
+                doc.body_text().contains("UnsavedDropPictureEdit"),
+                "dirty edit not discarded by picture drop"
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(images(cx), 1, "dropped picture inserted");
+
+        // A renamed non-picture refuses by magic
+        // bytes: revision and picture count stand.
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.update(cx, |shell, cx| {
+            shell.drop_paths(std::slice::from_ref(&fake), cx);
+            assert!(
+                !shell.status.starts_with("Inserted"),
+                "refusal is the status: {}",
+                shell.status
+            );
+            assert!(
+                !shell.status.starts_with("Unsaved changes"),
+                "no discard arm for a picture drop: {}",
+                shell.status
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "refused picture changes nothing"
+        );
+        assert_eq!(images(cx), 1, "refused picture inserts nothing");
+
+        // Uppercase extension routes the same; a
+        // multi-file drop refuses whole.
+        view.update(cx, |shell, cx| {
+            shell.drop_paths(std::slice::from_ref(&upper), cx);
+            assert!(
+                shell.status.starts_with("Inserted picture"),
+                "uppercase routes: {}",
+                shell.status
+            );
+            shell.drop_paths(&[upper.clone(), fake.clone()], cx);
+            assert!(
+                shell.status.contains("2 files dropped"),
+                "status: {}",
+                shell.status
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(images(cx), 2, "only the single drops inserted");
     }
 
     /// Batch 312: a launch document that fails
