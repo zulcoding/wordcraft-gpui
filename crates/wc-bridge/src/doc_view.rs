@@ -3778,15 +3778,23 @@ fn tighten_standing_app_file(path: &Path) {
 /// and before the restore.
 #[cfg(unix)]
 struct DictionaryStandingAccess {
+    /// Batch 369: standing owner.
+    /// Mode/group/ACL/xattrs stood
+    /// across the engine replacement
+    /// while its fresh inode silently
+    /// took the saver's uid.
+    uid: u32,
     gid: u32,
     mode: u32,
     acl: StandingAcl,
     source: std::fs::File,
+    source_uid: u32,
     source_gid: u32,
     source_dev: u64,
     source_ino: u64,
     tightened_mode: u32,
     tightened_acl: StandingAcl,
+    landed_uid: u32,
     landed_gid: u32,
     /// Expected ACL of the engine's
     /// fresh inode: `None` outer =
@@ -3820,6 +3828,7 @@ struct DictionaryStandingAccess;
 #[cfg(unix)]
 fn dictionary_standing_access_with(
     path: &Path,
+    euid: u32,
     egid: u32,
     tighten: impl FnOnce(&Path, u32) -> std::io::Result<()>,
 ) -> Result<Option<DictionaryStandingAccess>, String> {
@@ -3878,7 +3887,7 @@ fn dictionary_standing_access_with(
     // cannot be made, refuse while
     // the standing file is intact
     // rather than risk its tags.
-    let reserve = if xattrs.is_empty() {
+    let reserve = if xattrs.is_empty() && meta.uid() == euid {
         None
     } else {
         Some(reserve_dictionary_inode(path)?)
@@ -3942,15 +3951,18 @@ fn dictionary_standing_access_with(
         None => (egid, None),
     };
     Ok(Some(DictionaryStandingAccess {
+        uid: meta.uid(),
         gid: meta.gid(),
         mode,
         acl,
         source,
+        source_uid: meta.uid(),
         source_gid: meta.gid(),
         source_dev: meta.dev(),
         source_ino: meta.ino(),
         tightened_mode,
         tightened_acl,
+        landed_uid: euid,
         landed_gid,
         landed_acl,
         xattrs,
@@ -3960,8 +3972,9 @@ fn dictionary_standing_access_with(
 
 #[cfg(unix)]
 fn dictionary_standing_access(path: &Path) -> Result<Option<DictionaryStandingAccess>, String> {
+    let euid = unsafe { libc::geteuid() };
     let egid = unsafe { libc::getegid() };
-    dictionary_standing_access_with(path, egid, |path, mode| {
+    dictionary_standing_access_with(path, euid, egid, |path, mode| {
         use std::os::unix::fs::PermissionsExt;
         std::fs::File::open(path)?.set_permissions(std::fs::Permissions::from_mode(mode))
     })
@@ -3995,7 +4008,8 @@ fn validate_dictionary_access(
         )
     };
     let source_meta = standing.source.metadata().map_err(|_| changed())?;
-    if source_meta.gid() != standing.source_gid
+    if source_meta.uid() != standing.source_uid
+        || source_meta.gid() != standing.source_gid
         || source_meta.permissions().mode() & 0o7777 != standing.tightened_mode
         || capture_standing_acl_file(&standing.source).map_err(|_| changed())?
             != standing.tightened_acl
@@ -4014,6 +4028,7 @@ fn validate_dictionary_access(
         return Ok(());
     }
     if !landed.is_file()
+        || landed.uid() != standing.landed_uid
         || landed.gid() != standing.landed_gid
         || landed.permissions().mode() & 0o7777 != standing.tightened_mode
     {
@@ -4139,7 +4154,7 @@ fn rollback_dictionary_reserve(
 fn restore_dictionary_access_with(
     path: &Path,
     standing: Option<DictionaryStandingAccess>,
-    chown: impl FnOnce(&std::fs::File, u32) -> bool,
+    chown: impl FnOnce(&std::fs::File, u32, u32) -> bool,
     apply_xattrs: impl FnOnce(&std::fs::File, &StandingXattrs) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -4206,7 +4221,29 @@ fn restore_dictionary_access_with(
             )),
         };
     }
-    let group_standing = meta.gid() == standing.gid || chown(&file, standing.gid);
+    let owner_group_standing = (meta.uid() == standing.uid && meta.gid() == standing.gid)
+        || chown(&file, standing.uid, standing.gid);
+    if !owner_group_standing && meta.uid() != standing.uid {
+        // Batch 369: a group-only
+        // repair failure keeps the
+        // landed file private (batch
+        // 362), but an owner that
+        // cannot be restored must not
+        // stand as a saved dictionary
+        // under the saver's uid. The
+        // standing inode was reserved
+        // for exactly this case.
+        return match rollback_dictionary_reserve(path, &standing, &file) {
+            Ok(()) => Err(format!(
+                "dictionary {} owner could not be kept while saving — the previous contents and attributes were restored",
+                path.display()
+            )),
+            Err(rollback) => Err(format!(
+                "dictionary {} owner could not be kept while saving and the previous contents could not be restored ({rollback}) — the file stands private",
+                path.display()
+            )),
+        };
+    }
     // Batch 364: group first, then the
     // standing ACL (or removal of an
     // inherited default ACL the
@@ -4216,7 +4253,7 @@ fn restore_dictionary_access_with(
     // bits. A failed ACL repair keeps
     // the file private, exactly as a
     // failed group repair does.
-    if group_standing && apply_standing_acl(&file, &standing.acl).is_ok() {
+    if owner_group_standing && apply_standing_acl(&file, &standing.acl).is_ok() {
         let _ = file.set_permissions(std::fs::Permissions::from_mode(standing.mode));
     }
     // The landed replacement stands
@@ -4236,12 +4273,12 @@ fn restore_dictionary_access(
     restore_dictionary_access_with(
         path,
         standing,
-        |file, gid| {
+        |file, uid, gid| {
             use std::os::unix::io::AsRawFd;
             // SAFETY: fchown on the kept
-            // handle; uid (uid_t)-1 leaves
-            // the owner unchanged.
-            (unsafe { libc::fchown(file.as_raw_fd(), !0, gid) }) == 0
+            // handle to the standing
+            // owner and group.
+            (unsafe { libc::fchown(file.as_raw_fd(), uid, gid) }) == 0
         },
         apply_user_xattrs,
     )
@@ -4341,6 +4378,13 @@ struct TargetIdentity {
     /// collaborating group's read.
     #[cfg(unix)]
     gid: u32,
+    /// Owner (batch 369): a chown
+    /// under the save is a change,
+    /// and an override file's
+    /// standing owner is the owner
+    /// its replacement publishes.
+    #[cfg(unix)]
+    uid: u32,
     len: u64,
     modified: Option<std::time::SystemTime>,
 }
@@ -4348,13 +4392,14 @@ struct TargetIdentity {
 fn target_identity(path: &Path) -> Option<TargetIdentity> {
     let meta = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
-    let (dev, ino, mode, gid) = {
+    let (dev, ino, mode, gid, uid) = {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         (
             meta.dev(),
             meta.ino(),
             meta.permissions().mode() & 0o777,
             meta.gid(),
+            meta.uid(),
         )
     };
     Some(TargetIdentity {
@@ -4366,6 +4411,8 @@ fn target_identity(path: &Path) -> Option<TargetIdentity> {
         mode,
         #[cfg(unix)]
         gid,
+        #[cfg(unix)]
+        uid,
         len: meta.len(),
         modified: meta.modified().ok(),
     })
@@ -5290,7 +5337,8 @@ fn strip_private_acl_with(
     Ok(())
 }
 
-/// Apply the standing group, then
+/// Apply the standing owner and
+/// group, then
 /// the standing ACL, then the
 /// standing mode to the filled tmp
 /// (batch 364): group first so
@@ -5306,12 +5354,13 @@ fn strip_private_acl_with(
 fn apply_standing_access(
     path: &Path,
     tmp_file: &std::fs::File,
+    standing_uid: u32,
     standing_gid: u32,
     standing_mode: u32,
     standing_acl: &StandingAcl,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    apply_standing_group(path, tmp_file, standing_gid)?;
+    apply_standing_owner_group(path, tmp_file, standing_uid, standing_gid)?;
     apply_standing_acl(tmp_file, standing_acl).map_err(|e| {
         format!(
             "file {} cannot keep its ACL while saving — nothing was overwritten ({e})",
@@ -5344,33 +5393,63 @@ fn apply_standing_access(
 /// and a real differing-group fixture
 /// cannot stand.
 #[cfg(all(unix, test))]
-fn apply_standing_group_and_mode_with(
+fn apply_standing_owner_group_and_mode_with(
     path: &Path,
     tmp_file: &std::fs::File,
+    standing_uid: u32,
     standing_gid: u32,
     standing_mode: u32,
-    chown: impl FnOnce(&std::fs::File, u32) -> std::io::Result<()>,
+    chown: impl FnOnce(&std::fs::File, u32, u32) -> std::io::Result<()>,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    apply_standing_group_with(path, tmp_file, standing_gid, chown)?;
+    apply_standing_owner_group_with(path, tmp_file, standing_uid, standing_gid, chown)?;
     tmp_file
         .set_permissions(std::fs::Permissions::from_mode(standing_mode))
         .map_err(|e| format!("file {} cannot be written: {e}", path.display()))
 }
 
 #[cfg(unix)]
-fn apply_standing_group_with(
+fn apply_standing_owner_group_with(
     path: &Path,
     tmp_file: &std::fs::File,
+    standing_uid: u32,
     standing_gid: u32,
-    chown: impl FnOnce(&std::fs::File, u32) -> std::io::Result<()>,
+    chown: impl FnOnce(&std::fs::File, u32, u32) -> std::io::Result<()>,
 ) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
-    let tmp_gid = tmp_file.metadata().map(|meta| meta.gid()).ok();
-    if tmp_gid != Some(standing_gid) {
-        chown(tmp_file, standing_gid).map_err(|e| {
+    // Batch 369: owner stands with
+    // group. A shared 0640 file
+    // saved by a collaborator kept
+    // its mode, group, ACL, and
+    // xattrs while the fresh inode
+    // silently took the saver's uid
+    // — the original owner lost
+    // owner rights over their file.
+    // Only the dimension that
+    // differs is chowned ((uid_t)-1
+    // leaves it unchanged), so an
+    // ordinary same-owner save
+    // never needs privilege; an
+    // owner that cannot be kept
+    // refuses before the rename.
+    let (tmp_uid, tmp_gid) = tmp_file
+        .metadata()
+        .map(|meta| (Some(meta.uid()), Some(meta.gid())))
+        .unwrap_or((None, None));
+    if tmp_uid != Some(standing_uid) || tmp_gid != Some(standing_gid) {
+        let uid = if tmp_uid == Some(standing_uid) {
+            !0
+        } else {
+            standing_uid
+        };
+        let gid = if tmp_gid == Some(standing_gid) {
+            !0
+        } else {
+            standing_gid
+        };
+        chown(tmp_file, uid, gid).map_err(|e| {
             format!(
-                "file {} cannot keep its group while saving: {e} — \
+                "file {} cannot keep its owner and group while saving: {e} — \
                  nothing was overwritten",
                 path.display()
             )
@@ -5380,23 +5459,31 @@ fn apply_standing_group_with(
 }
 
 #[cfg(unix)]
-fn apply_standing_group(
+fn apply_standing_owner_group(
     path: &Path,
     tmp_file: &std::fs::File,
+    standing_uid: u32,
     standing_gid: u32,
 ) -> Result<(), String> {
-    apply_standing_group_with(path, tmp_file, standing_gid, |file, gid| {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: fchown on the kept tmp
-        // handle; uid (uid_t)-1 leaves
-        // the owner unchanged.
-        let rc = unsafe { libc::fchown(file.as_raw_fd(), !0, gid) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
-    })
+    apply_standing_owner_group_with(
+        path,
+        tmp_file,
+        standing_uid,
+        standing_gid,
+        |file, uid, gid| {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: fchown on the kept tmp
+            // handle; a (uid_t)-1 dimension
+            // leaves that owner/group
+            // unchanged.
+            let rc = unsafe { libc::fchown(file.as_raw_fd(), uid, gid) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        },
+    )
 }
 
 /// Save preferences to `path` (batch 42):
@@ -5677,9 +5764,14 @@ pub fn save_preferences_provenance(
             // failure refuses here, before
             // the rename, with the
             // standing file untouched.
-            if let Err(e) =
-                apply_standing_access(path, &tmp_file, standing.gid, standing.mode, &standing_acl)
-            {
+            if let Err(e) = apply_standing_access(
+                path,
+                &tmp_file,
+                standing.uid,
+                standing.gid,
+                standing.mode,
+                &standing_acl,
+            ) {
                 let _ = std::fs::remove_file(&tmp_path);
                 return Err(e);
             }
@@ -34127,6 +34219,7 @@ fn write_backup_copy_observed(
                 apply_standing_access(
                     bak,
                     &tmp_file,
+                    metadata.uid(),
                     metadata.gid(),
                     permissions.mode(),
                     &source_acl,
@@ -34178,7 +34271,7 @@ fn write_backup_copy_observed(
 /// write carries; it cannot tear
 /// the file, and the mode it could
 /// publish is the one just verified.
-type StandingTarget = (u64, u64, u64, i64, i64, i64, i64, u32, u32);
+type StandingTarget = (u64, u64, u64, i64, i64, i64, i64, u32, u32, u32);
 
 /// The standing state a private
 /// recovery write was authorized
@@ -34211,6 +34304,7 @@ fn standing_target(meta: &std::fs::Metadata) -> StandingTarget {
         meta.ctime_nsec(),
         meta.permissions().mode() & 0o7777,
         meta.gid(),
+        meta.uid(),
     )
 }
 
@@ -34784,13 +34878,13 @@ fn atomic_write_format_hooked(
         let publish = if private {
             Some((None, 0o600))
         } else {
-            standing.map(|(_, _, _, _, _, _, _, mode, gid)| (Some(gid), mode & 0o777))
+            standing.map(|(_, _, _, _, _, _, _, mode, gid, uid)| (Some((uid, gid)), mode & 0o777))
         };
         if let Some((gid, mode)) = publish {
             use std::os::unix::fs::PermissionsExt;
             let applied = match gid {
-                Some(gid) => apply_user_xattrs(&tmp_file, &standing_xattrs).and_then(|()| {
-                    apply_standing_access(target, &tmp_file, gid, mode, &standing_acl)
+                Some((uid, gid)) => apply_user_xattrs(&tmp_file, &standing_xattrs).and_then(|()| {
+                    apply_standing_access(target, &tmp_file, uid, gid, mode, &standing_acl)
                 }),
                 // Private recovery: strip
                 // any inherited default ACL
@@ -37234,7 +37328,20 @@ mod tests {
                 println!("WC_ATOMIC_GID_BRANCH same-group");
             }
             let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
+            let standing_uid = std::fs::metadata(&grouped).unwrap().uid();
             atomic_write_docx(&grouped, b"PK\x03\x04new", true).unwrap();
+            assert_eq!(
+                std::fs::metadata(&grouped).unwrap().uid(),
+                standing_uid,
+                "save keeps the standing owner"
+            );
+            assert_eq!(
+                std::fs::metadata(dir.join("grouped.docx.bak"))
+                    .unwrap()
+                    .uid(),
+                standing_uid,
+                "backup keeps the source owner"
+            );
             assert_eq!(
                 std::fs::metadata(&grouped).unwrap().gid(),
                 standing_gid,

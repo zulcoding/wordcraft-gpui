@@ -448,7 +448,7 @@ pub(super) fn make_file_unreadable(file: &Path) -> bool {
 /// differing-group and refusal legs
 /// themselves are pinned deterministically
 /// in preferences_tests
-/// (`standing_group_applied_before_mode_and_failure_refuses`).
+/// (`standing_owner_group_applied_before_mode_and_failure_refuses`).
 /// Batch 361 (Dot PR #379 P3): naming
 /// the branch inside the child is not
 /// enough — the parent consumed the

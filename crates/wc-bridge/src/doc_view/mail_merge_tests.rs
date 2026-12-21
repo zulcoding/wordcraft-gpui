@@ -1244,7 +1244,13 @@ fn finish_preserves_standing_target_mode() {
             println!("WC_MERGE_GID_BRANCH same-group");
         }
         let standing_gid = std::fs::metadata(&grouped).unwrap().gid();
+        let standing_uid = std::fs::metadata(&grouped).unwrap().uid();
         assert_eq!(v.finish_mail_merge(&grouped, false).unwrap(), 2);
+        assert_eq!(
+            std::fs::metadata(&grouped).unwrap().uid(),
+            standing_uid,
+            "finish keeps the standing owner"
+        );
         assert_eq!(
             std::fs::metadata(&grouped).unwrap().gid(),
             standing_gid,
