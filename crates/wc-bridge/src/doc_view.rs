@@ -3528,6 +3528,65 @@ fn create_dictionary_file_private(path: &Path) -> std::io::Result<()> {
     options.open(path).map(|_| ())
 }
 
+/// Strip group/world bits from this
+/// app's own standing custom
+/// dictionary (batch 350): the file
+/// this app creates is private 0600
+/// (batch 328) and a deleted one is
+/// recreated private (batch 335),
+/// but a standing file created
+/// before batch 328 under a
+/// permissive umask, or widened
+/// externally since, kept its wide
+/// mode through every add/remove —
+/// the engine saver preserves the
+/// standing mode (batch 334) — so
+/// the user's own words stayed
+/// group/world-readable wherever
+/// the folder itself could not be
+/// tightened (a symlinked config
+/// folder, batch 349). The
+/// preferences beside it never had
+/// this hole: every save republishes
+/// at 0600. Callers reach here only
+/// with resolver provenance that
+/// the folder is this app's own
+/// default; a dictionary the user
+/// named through an override keeps
+/// its standing mode exactly
+/// (batch 334). Through an
+/// `O_NOFOLLOW` handle, regular
+/// files only, best effort — a
+/// foreign-owned file refuses and
+/// keeps its mode. Acting paths
+/// only: wiring and the coordinated
+/// acts, never discovery.
+fn tighten_standing_dictionary_file(path: &Path) {
+    #[cfg(not(unix))]
+    let _ = path;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        let Ok(file) = options.open(path) else {
+            return;
+        };
+        let Ok(metadata) = file.metadata() else {
+            return;
+        };
+        if !metadata.is_file() {
+            return;
+        }
+        let mode = metadata.permissions().mode() & 0o7777;
+        if mode & 0o077 != 0 {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+        }
+    }
+}
+
 /// The file a save must replace (batch 42):
 /// `path` itself, or — when `path` is a
 /// symbolic link to a regular file, a
@@ -17871,6 +17930,9 @@ impl DocumentView {
     ) -> Result<(), String> {
         if self.custom_dictionary.as_deref() == Some(path) {
             self.custom_dictionary_app_owned = app_owned;
+            if app_owned {
+                tighten_standing_dictionary_file(path);
+            }
             return Ok(());
         }
         let Some(path_str) = path.to_str() else {
@@ -17894,7 +17956,9 @@ impl DocumentView {
             // Unix, batch 328) from the first byte —
             // the words added to it are the user's
             // own, like the preferences beside it; a
-            // standing file keeps its mode exactly.
+            // standing file keeps its mode exactly
+            // unless it is this app's own default
+            // dictionary, tightened below (batch 350).
             match create_dictionary_file_private(path) {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -17944,6 +18008,9 @@ impl DocumentView {
         )?;
         self.custom_dictionary = Some(path.to_path_buf());
         self.custom_dictionary_app_owned = app_owned;
+        if app_owned {
+            tighten_standing_dictionary_file(path);
+        }
         self.dictionary_disk_words = Self::dictionary_disk_state(path);
         self.refresh_proofing_paint();
         Ok(())
@@ -24739,7 +24806,7 @@ impl DocumentView {
         // sync or the act that follows
         // can recreate it at the umask
         // default. Create-new only: a
-        // standing file keeps its mode
+        // standing override keeps its mode
         // exactly (batch 334), and a
         // creation that cannot land
         // leaves the act to report not
@@ -24747,6 +24814,16 @@ impl DocumentView {
         // state returned above and
         // creates nothing.
         let _ = create_dictionary_file_private(&path);
+        // Batch 350: a standing dictionary
+        // widened while wired is tightened
+        // back under the lock before the
+        // engine save below can preserve
+        // the wide mode (batch 334) — only
+        // with app-owned provenance; an
+        // override keeps its mode exactly.
+        if self.custom_dictionary_app_owned {
+            tighten_standing_dictionary_file(&path);
+        }
         let Some(last) = self.dictionary_disk_words.clone() else {
             self.dictionary_disk_words = Some(disk);
             return Ok(true);
