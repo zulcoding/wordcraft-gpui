@@ -3707,8 +3707,7 @@ fn tighten_standing_app_file(path: &Path) {
 /// the creator's group until the
 /// restore, and a crash in that
 /// window loses the group for good.
-/// So when the standing group differs
-/// from this process's and the mode
+/// So whenever the standing mode
 /// grants group/world access, strip
 /// those bits from the standing file
 /// before the save — the engine then
@@ -3716,14 +3715,20 @@ fn tighten_standing_app_file(path: &Path) {
 /// save apply group first, then the
 /// standing mode, on the landed file,
 /// all under the dictionary lock the
-/// caller already holds. A crash
-/// mid-save leaves the file private,
-/// never readable by the wrong group.
-/// Best effort: a group this process
-/// cannot chown back to keeps the
-/// saver's group and the mode is
-/// still restored, no worse than
-/// before; words are never touched.
+/// caller already holds. Making the
+/// file private is a strict
+/// precondition: if that fails, refuse
+/// before the engine writer runs and
+/// leave the standing file intact. A
+/// crash mid-save leaves the file
+/// private, never readable by the
+/// wrong group. If this process
+/// cannot chown back to the standing
+/// group, the landed file keeps the
+/// saver's group and stays private:
+/// the standing mode is not restored
+/// under the wrong group. Words are
+/// never touched by the access repair.
 #[cfg(unix)]
 fn dictionary_standing_access_with(
     path: &Path,
