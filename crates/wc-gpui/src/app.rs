@@ -21216,12 +21216,14 @@ impl Shell {
                 // (batch 407): a new paragraph
                 // the engine answers Ok without
                 // making keeps the reading
-                // position; a refusal stays
-                // silent, as before.
-                let edited = self.doc.borrow_mut().new_paragraph().unwrap_or(false);
-                if edited {
-                    self.scroll_to_caret();
-                }
+                // position. Batch 420: a
+                // refusal names itself in the
+                // status, as the delete chords
+                // do since batch 419, instead
+                // of standing silent like a
+                // no-op.
+                let result = self.doc.borrow_mut().new_paragraph();
+                self.apply_format_changed(result);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -72398,6 +72400,9 @@ mod tests {
             "alt-delete",
             "backspace",
             "delete",
+            // Batch 420: plain Enter joins
+            // the refusal-naming chords.
+            "enter",
         ] {
             view.update(cx, |shell, cx| {
                 shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 8);
