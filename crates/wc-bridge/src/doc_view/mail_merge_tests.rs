@@ -1203,7 +1203,14 @@ fn finish_preserves_standing_target_mode() {
     // stands too. Stand the target
     // under a second group when this
     // process has one and name the
-    // branch that ran, as batch 358.
+    // branch that ran, as batch 358;
+    // batch 360 re-runs this test in a
+    // child so the marker is required,
+    // not captured away, and the
+    // helper's differing-group and
+    // refusal legs are pinned
+    // deterministically in
+    // preferences_tests.
     {
         let egid = unsafe { libc::getegid() };
         let alternate = std::fs::read_to_string("/proc/self/status")
@@ -1265,4 +1272,20 @@ fn finish_preserves_standing_target_mode() {
         .filter(|name| name.starts_with(".wordcraft-merge-"))
         .collect();
     assert!(leftovers.is_empty(), "staging cleaned up: {leftovers:?}");
+}
+
+/// Batch 360 (Dot PR #378 P3): the
+/// grouped leg above names its branch,
+/// but the harness captures the marker,
+/// so a same-group CI run read as a
+/// differing-group proof. Re-run it in a
+/// child and require the marker, as
+/// batch 357 did for preferences.
+#[cfg(unix)]
+#[test]
+fn finish_group_branch_is_named_in_child() {
+    super::test_support::gid_branch_named_in_child(
+        "doc_view::mail_merge_tests::finish_preserves_standing_target_mode",
+        "WC_MERGE_GID_BRANCH",
+    );
 }

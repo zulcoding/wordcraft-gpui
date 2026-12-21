@@ -35467,6 +35467,24 @@ mod tests {
         }
     }
 
+    /// Batch 360 sibling of Dot PR #378
+    /// P3: the grouped leg below names
+    /// its branch, but the harness
+    /// captures the marker, so a
+    /// same-group CI run read as a
+    /// differing-group proof. Re-run it
+    /// in a child and require the
+    /// marker, as batch 357 did for
+    /// preferences.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_group_branch_is_named_in_child() {
+        super::test_support::gid_branch_named_in_child(
+            "doc_view::tests::atomic_write_keeps_standing_target_mode",
+            "WC_ATOMIC_GID_BRANCH",
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn atomic_write_keeps_standing_target_mode() {
