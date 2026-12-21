@@ -3690,6 +3690,144 @@ fn tighten_standing_app_file(path: &Path) {
     }
 }
 
+/// Batch 362: the engine dictionary
+/// saver preserves the standing mode
+/// (batch 334) but its fresh inode
+/// takes the creator's group, so a
+/// group-readable override dictionary
+/// (0640 under a collaboration group)
+/// silently changed who could read it
+/// on every add/remove — the batch
+/// 359 mail-merge gap on the
+/// dictionary path, the last engine
+/// pathname writer. Dot PR #381 R1
+/// P2: restoring the group after the
+/// engine publishes still leaves the
+/// landed file group-readable under
+/// the creator's group until the
+/// restore, and a crash in that
+/// window loses the group for good.
+/// So when the standing group differs
+/// from this process's and the mode
+/// grants group/world access, strip
+/// those bits from the standing file
+/// before the save — the engine then
+/// publishes private — and after the
+/// save apply group first, then the
+/// standing mode, on the landed file,
+/// all under the dictionary lock the
+/// caller already holds. A crash
+/// mid-save leaves the file private,
+/// never readable by the wrong group.
+/// Best effort: a group this process
+/// cannot chown back to keeps the
+/// saver's group and the mode is
+/// still restored, no worse than
+/// before; words are never touched.
+#[cfg(unix)]
+fn dictionary_standing_access_with(
+    path: &Path,
+    egid: u32,
+    tighten: impl FnOnce(&Path, u32) -> std::io::Result<()>,
+) -> Result<Option<(u32, u32)>, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let access = (meta.gid(), meta.permissions().mode() & 0o7777);
+    // Dot PR #381 R3 P2: standing gid
+    // == egid does not prove the
+    // replacement inode's group — a
+    // setgid collaboration directory
+    // makes new files inherit the
+    // directory group. Require private
+    // publication whenever the standing
+    // mode grants group/world access,
+    // whatever the standing group.
+    let _ = egid;
+    if access.1 & 0o077 != 0 {
+        // Dot PR #381 R2 P2: private
+        // publication is a precondition,
+        // not best effort. A grouped
+        // file this process cannot chmod
+        // (another user's file in a
+        // writable collaboration folder)
+        // must refuse before the engine
+        // writer runs, standing file
+        // intact, rather than publish
+        // group-readable under the wrong
+        // group.
+        tighten(path, access.1 & !0o077).map_err(|e| {
+            format!(
+                "dictionary {} cannot be made private before saving ({e}) — \
+                 nothing was written",
+                path.display()
+            )
+        })?;
+    }
+    Ok(Some(access))
+}
+
+#[cfg(unix)]
+fn dictionary_standing_access(path: &Path) -> Result<Option<(u32, u32)>, String> {
+    let egid = unsafe { libc::getegid() };
+    dictionary_standing_access_with(path, egid, |path, mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::File::open(path)?.set_permissions(std::fs::Permissions::from_mode(mode))
+    })
+}
+
+#[cfg(unix)]
+fn restore_dictionary_access_with(
+    path: &Path,
+    standing: Option<(u32, u32)>,
+    chown: impl FnOnce(&std::fs::File, u32) -> bool,
+) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some((standing_gid, standing_mode)) = standing else {
+        return;
+    };
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let Ok(meta) = file.metadata() else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    // Dot PR #381 R1: a failed group
+    // repair must not widen the mode
+    // back under the wrong group; the
+    // file stays private instead.
+    let group_standing = meta.gid() == standing_gid || chown(&file, standing_gid);
+    if group_standing && meta.permissions().mode() & 0o7777 != standing_mode {
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(standing_mode));
+    }
+}
+
+#[cfg(unix)]
+fn restore_dictionary_access(path: &Path, standing: Option<(u32, u32)>) {
+    restore_dictionary_access_with(path, standing, |file, gid| {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: fchown on the kept
+        // handle; uid (uid_t)-1 leaves
+        // the owner unchanged.
+        (unsafe { libc::fchown(file.as_raw_fd(), !0, gid) }) == 0
+    });
+}
+
+#[cfg(not(unix))]
+fn dictionary_standing_access(_path: &Path) -> Result<Option<(u32, u32)>, String> {
+    Ok(None)
+}
+
+#[cfg(not(unix))]
+fn restore_dictionary_access(_path: &Path, _standing: Option<(u32, u32)>) {}
+
 /// The file a save must replace (batch 42):
 /// `path` itself, or — when `path` is a
 /// symbolic link to a regular file, a
@@ -18652,10 +18790,18 @@ impl DocumentView {
             self.refresh_proofing_paint();
             return Ok((issue.text, DictionaryPersistence::NotSaved));
         }
-        self.run(
+        let standing_access = match self.custom_dictionary.as_deref() {
+            Some(path) => dictionary_standing_access(path)?,
+            None => None,
+        };
+        let run_result = self.run(
             "review.addToDictionary",
             serde_json::json!({ "word": issue.text }),
-        )?;
+        );
+        if let Some(path) = self.custom_dictionary.clone() {
+            restore_dictionary_access(&path, standing_access);
+        }
+        run_result?;
         self.refresh_proofing_paint();
         // The engine swallows dictionary save failures
         // (word kept in memory, command still Ok), so
@@ -25299,20 +25445,27 @@ impl DocumentView {
             return Ok(true);
         }
         let before = self.options_state()?;
-        for chunk in remove.chunks(1000) {
-            let value = self.run("file.options", serde_json::json!({ "removeWords": chunk }))?;
-            Self::verified_options_answer(&value, &before)?;
-            for word in chunk {
-                Self::verified_dictionary_answer(&value, word, false)?;
+        let standing_access = dictionary_standing_access(&path)?;
+        let sync_result = (|| -> Result<(), String> {
+            for chunk in remove.chunks(1000) {
+                let value =
+                    self.run("file.options", serde_json::json!({ "removeWords": chunk }))?;
+                Self::verified_options_answer(&value, &before)?;
+                for word in chunk {
+                    Self::verified_dictionary_answer(&value, word, false)?;
+                }
             }
-        }
-        for chunk in add.chunks(1000) {
-            let value = self.run("file.options", serde_json::json!({ "addWords": chunk }))?;
-            Self::verified_options_answer(&value, &before)?;
-            for word in chunk {
-                Self::verified_dictionary_answer(&value, word, true)?;
+            for chunk in add.chunks(1000) {
+                let value = self.run("file.options", serde_json::json!({ "addWords": chunk }))?;
+                Self::verified_options_answer(&value, &before)?;
+                for word in chunk {
+                    Self::verified_dictionary_answer(&value, word, true)?;
+                }
             }
-        }
+            Ok(())
+        })();
+        restore_dictionary_access(&path, standing_access);
+        sync_result?;
         // Reconcile pending intent once,
         // after every intermediate save
         // (Dot PR #66 P2): a sync command
@@ -25436,15 +25589,23 @@ impl DocumentView {
             ));
         }
         let before = self.options_state()?;
+        let standing_access = match self.custom_dictionary.as_deref() {
+            Some(path) => dictionary_standing_access(path)?,
+            None => None,
+        };
         let record_before = self.preferences_snapshot();
-        let value = self.run(
+        let run_result = self.run(
             "file.options",
             if add {
                 serde_json::json!({ "addWords": [word] })
             } else {
                 serde_json::json!({ "removeWords": [word] })
             },
-        )?;
+        );
+        if let Some(path) = self.custom_dictionary.clone() {
+            restore_dictionary_access(&path, standing_access);
+        }
+        let value = run_result?;
         Self::verified_options_answer(&value, &before)?;
         Self::verified_dictionary_answer(&value, &word, add)?;
         if self.options_state()? != before {
