@@ -9102,6 +9102,17 @@ impl DocumentView {
         Self::from_session(Session::new(sample::sample_document()), "Sample".into())
     }
 
+    /// A blank untitled document (batch 400,
+    /// Ctrl+N): one empty paragraph, no path,
+    /// clean — Save routes to Save As, whose
+    /// suggested name is the `.docx` primary.
+    pub fn blank() -> Self {
+        Self::from_session(
+            Session::new(wordcraft_engine::doc::Document::from_text("")),
+            "Untitled.docx".into(),
+        )
+    }
+
     /// Wrap an already-built engine document (bench harness,
     /// batch 15: the 46-page fixture is constructed as a
     /// `Document`, and the bench must measure this view's
