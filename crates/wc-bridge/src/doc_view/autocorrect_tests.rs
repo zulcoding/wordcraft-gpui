@@ -744,3 +744,81 @@ fn refused_deletes_keep_autocap_continuation_and_redo() {
     assert!(v.delete_word_back().unwrap(), "word delete lands");
     assert_eq!(v.paragraph_text(), "Xalpha ");
 }
+
+#[test]
+fn refused_typing_and_paste_keep_autocap_continuation_and_redo() {
+    // Batch 422: typing (`insert_text`) was
+    // the last keyboard edit dispatching
+    // straight into the protection guard
+    // (Dot PR #440 note) — a refused
+    // keystroke cleared the AutoCorrect
+    // continuation behind the
+    // auto-capitalised `I ` and the redo
+    // stack before the engine refused.
+    // The refusal is asked first now, for
+    // both insert legs and the paste
+    // siblings; the landed legs pin the
+    // inserts themselves.
+    type Insert = fn(&mut DocumentView) -> Result<(), String>;
+    let inserts: [(&str, Insert); 4] = [
+        ("text.insert", |v| v.insert_text("x").map(|_| ())),
+        ("edit.pasteText", |v| v.insert_text("x\ny").map(|_| ())),
+        ("edit.pasteText", |v| v.paste_plain("x")),
+        ("edit.paste", |v| v.paste_clipboard_text("x", false)),
+    ];
+    for (command, insert) in inserts {
+        let mut v = view("Tail");
+        v.insert_text("i").unwrap();
+        v.insert_text(" ").unwrap();
+        assert_eq!(v.paragraph_text(), "I Tail");
+        let selection = v.paragraph_selection_bytes();
+        let revision = v.content_revision();
+        let dirty = v.dirty();
+        v.session.doc.settings.protection = Some("readOnly".into());
+        let err = insert(&mut v).unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "refusal names {command} and the protection: {err}"
+        );
+        assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+        assert_eq!(v.dirty(), dirty);
+        v.session.doc.settings.protection = None;
+        v.backspace().unwrap();
+        assert_eq!(
+            v.paragraph_text(),
+            "iTail",
+            "the lowercase-i reversal survives the refused {command}"
+        );
+    }
+    // Seeded redo: a refused keystroke must
+    // not clear the stack it never edited.
+    let mut v = view("alpha beta");
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), "Xalpha beta");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha beta");
+    assert!(v.can_redo(), "redo seeded");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_text("y").unwrap_err();
+    assert!(
+        err.contains("text.insert") && err.contains("protected"),
+        "refusal names the insert and the protection: {err}"
+    );
+    v.session.doc.settings.protection = None;
+    assert!(v.can_redo(), "refused typing keeps the redo stack");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), "Xalpha beta", "redo reapplies");
+    // Landed legs: typing and both paste
+    // routes still land once unprotected,
+    // and empty typing is a landed-nothing
+    // no-op, not an error.
+    assert!(!v.insert_text("").unwrap(), "empty typing lands nothing");
+    assert!(v.insert_text("!").unwrap(), "typing lands");
+    assert_eq!(v.paragraph_text(), "X!alpha beta");
+    v.paste_plain("?").unwrap();
+    assert_eq!(v.paragraph_text(), "X!?alpha beta");
+    v.paste_clipboard_text(".", false).unwrap();
+    assert_eq!(v.paragraph_text(), "X!?.alpha beta");
+}

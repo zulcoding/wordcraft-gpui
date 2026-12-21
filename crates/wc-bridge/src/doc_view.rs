@@ -10466,16 +10466,36 @@ impl DocumentView {
     // --- Editing (#11): every mutation is an engine command, so
     // undo/dirty/layout stay engine-owned. `run` bumps revision.
 
-    pub fn insert_text(&mut self, text: &str) -> Result<(), String> {
+    /// Ordinary typing / plain-text insert
+    /// (batch 422): the last keyboard edit
+    /// dispatching straight into the
+    /// protection guard (Dot PR #440 note)
+    /// — a refused keystroke in a read-only
+    /// document cleared the AutoCorrect
+    /// continuation and the redo stack
+    /// before the engine refused. The
+    /// refusal is asked first now, for
+    /// both legs (`text.insert`, and
+    /// `edit.pasteText` when the text
+    /// carries a line break), and the
+    /// landed oracle keeps an engine no-op
+    /// (a check box / list control) from
+    /// bumping the revision or dirtying
+    /// the document; the shell reveals
+    /// only a landed insert.
+    pub fn insert_text(&mut self, text: &str) -> Result<bool, String> {
         if text.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        if text.contains('\n') || text.contains('\r') {
-            self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        let command = if text.contains('\n') || text.contains('\r') {
+            "edit.pasteText"
         } else {
-            self.run("text.insert", serde_json::json!({ "text": text }))?;
+            "text.insert"
+        };
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
         }
-        Ok(())
+        self.run_landed_params(command, serde_json::json!({ "text": text }))
     }
 
     /// Backspace (batch 229): returns whether the
@@ -20057,7 +20077,15 @@ impl DocumentView {
         if text.is_empty() {
             return Err("the clipboard is empty".into());
         }
-        self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        // Batch 422: refusal-first, as typing
+        // — a refused paste must not clear
+        // the AutoCorrect continuation or
+        // the redo stack on its way to the
+        // protection guard.
+        if let Some(refusal) = self.refusal_at("edit.pasteText", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run_landed_params("edit.pasteText", serde_json::json!({ "text": text }))?;
         Ok(())
     }
 
@@ -20081,7 +20109,12 @@ impl DocumentView {
         if text.is_empty() && !private_clipboard {
             return Err("the clipboard is empty".into());
         }
-        self.run(
+        // Batch 422: refusal-first, as typing
+        // and plain paste above.
+        if let Some(refusal) = self.refusal_at("edit.paste", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run_landed_params(
             "edit.paste",
             serde_json::json!({
                 "text": text,

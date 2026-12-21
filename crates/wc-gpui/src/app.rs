@@ -2969,8 +2969,7 @@ fn insert_plain_text(
         }
         return Ok(false);
     }
-    doc.insert_text(text)?;
-    Ok(true)
+    doc.insert_text(text)
 }
 
 /// Text a physical key press contributes on the supported path,
@@ -21333,7 +21332,13 @@ impl Shell {
             }
             let inserted = insert_plain_text(&mut self.doc.borrow_mut(), None, &text);
             match inserted {
-                Ok(_) => self.scroll_to_caret(),
+                // Batch 422: reveal only a landed
+                // insert — an engine no-op (check
+                // box / list control) keeps the
+                // reading position, and a refusal
+                // names itself in the status.
+                Ok(true) => self.scroll_to_caret(),
+                Ok(false) => {}
                 Err(e) => self.status = e,
             }
             self.caret_on.set(true);
