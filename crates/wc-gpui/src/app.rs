@@ -20516,9 +20516,24 @@ impl Shell {
                             (text, picture)
                         })
                     };
-                    if let Ok((text, picture)) = cut {
-                        self.write_document_clipboard(text, picture, cx);
-                        self.scroll_to_caret();
+                    match cut {
+                        Ok((text, picture)) => {
+                            self.write_document_clipboard(text, picture, cx);
+                            self.scroll_to_caret();
+                        }
+                        // Batch 423: a refused cut
+                        // with a selection names
+                        // itself, as the delete
+                        // chords do since batch 419;
+                        // a collapsed cut stays the
+                        // silent no-op it was, and
+                        // the clipboard keeps its
+                        // copy either way.
+                        Err(e) => {
+                            if self.doc.borrow().has_selection() {
+                                self.status = e;
+                            }
+                        }
                     }
                     self.caret_on.set(true);
                     cx.notify();
