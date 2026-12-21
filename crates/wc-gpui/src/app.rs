@@ -69095,6 +69095,109 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Batch 385 (Dot PR #403 P3): the batch 384
+    /// fixture used a collapsed caret, so the
+    /// documented non-empty-selection behavior was
+    /// unproven. With a marker selected and the
+    /// first dropped file refused, the first
+    /// picture that lands replaces only the
+    /// selected marker, the next appends after it
+    /// in drop order, one undo removes only that
+    /// last picture, and the next undo restores
+    /// the selected text.
+    #[gpui::test]
+    fn drop_multiple_pictures_replaces_selection(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch385-drop-selection");
+        let image = fixture_image().expect("fixture bmp");
+        let zzz = dir.join("zzz.bmp");
+        let aaa = dir.join("aaa.bmp");
+        std::fs::copy(&*image, &zzz).unwrap();
+        std::fs::copy(&*image, &aaa).unwrap();
+        let fake = dir.join("fake.png");
+        std::fs::write(&fake, b"not a picture").unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("BeforeSelDropMarker SelectedDropMarker AfterSelDropMarker ")
+                .unwrap();
+            let start = "BeforeSelDropMarker ".len();
+            let end = start + "SelectedDropMarker".len();
+            doc.set_paragraph_selection_bytes(start, end);
+            drop(doc);
+            // The refused first file must not consume
+            // the selection: the first picture that
+            // lands is the one that replaces it.
+            shell.drop_paths(&[fake.clone(), zzz.clone(), aaa.clone()], cx);
+            assert!(
+                shell
+                    .status
+                    .starts_with("Inserted 2 of 3 pictures; 1 refused"),
+                "status: {}",
+                shell.status
+            );
+            assert!(
+                shell.status.contains("fake.png"),
+                "refusal named: {}",
+                shell.status
+            );
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["zzz.bmp", "aaa.bmp"],
+                "pictures landed in drop order after the refusal"
+            );
+            assert!(
+                doc.body_text_with_picture_markers()
+                    .contains("BeforeSelDropMarker \u{fffc}\u{fffc} AfterSelDropMarker"),
+                "both pictures where the selection stood: {:?}",
+                doc.body_text_with_picture_markers()
+            );
+            assert!(
+                !doc.body_text().contains("SelectedDropMarker"),
+                "selected marker replaced, neighbours kept"
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // One undo step per picture: the first undo
+        // removes only the appended picture and the
+        // selected text stays replaced; the second
+        // removes the replacing picture and restores
+        // the selected marker.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().undo().unwrap();
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                doc.body_picture_alts(),
+                ["zzz.bmp"],
+                "one undo removes only the last picture"
+            );
+            assert!(
+                !doc.body_text().contains("SelectedDropMarker"),
+                "selected text not restored by the first undo"
+            );
+            drop(doc);
+            shell.doc.borrow_mut().undo().unwrap();
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.body_picture_alts().is_empty(),
+                "second undo removes the replacing picture"
+            );
+            assert!(
+                doc.body_text_with_picture_markers()
+                    .contains("BeforeSelDropMarker SelectedDropMarker AfterSelDropMarker"),
+                "selected marker restored: {:?}",
+                doc.body_text_with_picture_markers()
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
     /// Batch 312: a launch document that fails
     /// to open fell back to the sample with the
     /// reason only on stderr — a windowed
