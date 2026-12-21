@@ -520,6 +520,54 @@ enum FontMenu {
 
 /// Size as the toolbar shows it: `12`, `10.5` — no trailing
 /// `.0`, half points kept.
+/// The clipboard entries a document copy/cut writes
+/// (batch 391): the tagged plain text always, plus —
+/// only when `export_picture` — the copied picture's
+/// bytes as an image entry for other programs. The
+/// export is scoped to backends whose pinned GPUI
+/// writer actually offers a mixed string+image item
+/// to other programs: Windows does; the macOS writer
+/// drops image entries from a mixed item, and the
+/// Linux X11/Wayland writers offer text (and the
+/// app's own cache) only. Elsewhere the tagged text
+/// stands alone and the rich in-app paste is
+/// unaffected, instead of promising a cross-app
+/// picture those backends never deliver.
+fn document_clipboard_entries(
+    text: String,
+    token: String,
+    picture: Option<(Vec<u8>, &'static str)>,
+    seq: u64,
+    export_picture: bool,
+) -> Vec<ClipboardEntry> {
+    let mut entries = vec![ClipboardEntry::String(gpui::ClipboardString {
+        text,
+        metadata: Some(token),
+    })];
+    if export_picture && let Some((bytes, extension)) = picture {
+        let format = match extension {
+            "png" => Some(gpui::ImageFormat::Png),
+            "jpg" => Some(gpui::ImageFormat::Jpeg),
+            "webp" => Some(gpui::ImageFormat::Webp),
+            "gif" => Some(gpui::ImageFormat::Gif),
+            "svg" => Some(gpui::ImageFormat::Svg),
+            "bmp" => Some(gpui::ImageFormat::Bmp),
+            "tiff" => Some(gpui::ImageFormat::Tiff),
+            "ico" => Some(gpui::ImageFormat::Ico),
+            "pnm" => Some(gpui::ImageFormat::Pnm),
+            _ => None,
+        };
+        if let Some(format) = format {
+            entries.push(ClipboardEntry::Image(gpui::Image {
+                format,
+                bytes,
+                id: seq,
+            }));
+        }
+    }
+    entries
+}
+
 fn font_size_label(size: f32) -> String {
     if size.fract() == 0.0 {
         format!("{}", size as i64)
@@ -19695,16 +19743,22 @@ impl Shell {
                     return;
                 }
                 "c" if !extend && !ks.modifiers.alt => {
-                    let copied = self.doc.borrow_mut().copy_plain();
-                    if let Ok(text) = copied {
-                        self.write_document_clipboard(text, cx);
+                    let copied = {
+                        let mut doc = self.doc.borrow_mut();
+                        doc.copy_plain().map(|text| (text, doc.copied_picture()))
+                    };
+                    if let Ok((text, picture)) = copied {
+                        self.write_document_clipboard(text, picture, cx);
                     }
                     return;
                 }
                 "x" if !extend && !ks.modifiers.alt => {
-                    let cut = self.doc.borrow_mut().cut_plain();
-                    if let Ok(text) = cut {
-                        self.write_document_clipboard(text, cx);
+                    let cut = {
+                        let mut doc = self.doc.borrow_mut();
+                        doc.cut_plain().map(|text| (text, doc.copied_picture()))
+                    };
+                    if let Ok((text, picture)) = cut {
+                        self.write_document_clipboard(text, picture, cx);
                         self.scroll_to_caret();
                     }
                     self.caret_on.set(true);
@@ -20776,7 +20830,36 @@ impl Shell {
             };
             return;
         };
-        if !plain_only {
+        let mut text = String::new();
+        let mut metadata = None;
+        let mut string_entries = 0usize;
+        for entry in item.entries() {
+            if let ClipboardEntry::String(string) = entry {
+                string_entries += 1;
+                text.push_str(&string.text);
+                metadata = string.metadata.clone();
+            }
+        }
+        // Batch 387: the rich fragment is used only
+        // when the single text entry still carries
+        // this shell's latest copy tag. A private copy
+        // may have empty plain text (a picture with no
+        // alt text, empty table cells) and still
+        // paste; an external empty entry may not.
+        // Batch 390: a plain paste never takes the
+        // fragment, so an empty-text private copy
+        // refuses as no text instead of pasting its
+        // picture. Batch 391: a private copy also
+        // skips the copied-files and picture-bytes
+        // legs — its own image entry (written for
+        // other programs) must not pre-empt the rich
+        // fragment, which keeps the picture's size,
+        // alt text, and crop.
+        let private_clipboard = !plain_only
+            && string_entries == 1
+            && metadata.is_some()
+            && metadata == self.clipboard_copy_token;
+        if !plain_only && !private_clipboard {
             for entry in item.entries() {
                 if let ClipboardEntry::ExternalPaths(paths) = entry {
                     let paths = paths.paths();
@@ -20817,30 +20900,6 @@ impl Shell {
                 "Nothing pasted as plain text: the clipboard holds copied files, not text".into();
             return;
         }
-        let mut text = String::new();
-        let mut metadata = None;
-        let mut string_entries = 0usize;
-        for entry in item.entries() {
-            if let ClipboardEntry::String(string) = entry {
-                string_entries += 1;
-                text.push_str(&string.text);
-                metadata = string.metadata.clone();
-            }
-        }
-        // Batch 387: the rich fragment is used only
-        // when the single text entry still carries
-        // this shell's latest copy tag. A private copy
-        // may have empty plain text (a picture with no
-        // alt text, empty table cells) and still
-        // paste; an external empty entry may not.
-        // Batch 390: a plain paste never takes the
-        // fragment, so an empty-text private copy
-        // refuses as no text instead of pasting its
-        // picture.
-        let private_clipboard = !plain_only
-            && string_entries == 1
-            && metadata.is_some()
-            && metadata == self.clipboard_copy_token;
         if text.is_empty() && !private_clipboard {
             self.status = if plain_only {
                 "Nothing pasted as plain text: the clipboard holds no text".into()
@@ -20868,7 +20927,23 @@ impl Shell {
     /// the tag, so an older copy restored by a
     /// clipboard manager pastes plain instead of
     /// resurrecting its fragment over the newer copy.
-    fn write_document_clipboard(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Batch 391: a copy of exactly one picture also
+    /// carries its bytes as an image entry where the
+    /// backend offers mixed items to other programs
+    /// (Windows in the pinned GPUI; see
+    /// `document_clipboard_entries`), so they paste
+    /// the picture instead of its empty plain text.
+    /// On macOS/Linux the image entry is not written
+    /// at all — those writers would drop it — and
+    /// cross-app picture copy stays unsupported there
+    /// until GPUI offers it; this app's own paste
+    /// takes the rich fragment by tag everywhere.
+    fn write_document_clipboard(
+        &mut self,
+        text: String,
+        picture: Option<(Vec<u8>, &'static str)>,
+        cx: &mut Context<Self>,
+    ) {
         self.clipboard_copy_seq = self.clipboard_copy_seq.wrapping_add(1);
         let token = format!(
             "wordcraft-gpui:copy:{}:{}:{}",
@@ -20877,7 +20952,14 @@ impl Shell {
             self.clipboard_copy_seq
         );
         self.clipboard_copy_token = Some(token.clone());
-        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, token));
+        let entries = document_clipboard_entries(
+            text,
+            token,
+            picture,
+            self.clipboard_copy_seq,
+            cfg!(target_os = "windows"),
+        );
+        cx.write_to_clipboard(ClipboardItem { entries });
     }
 
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
@@ -69644,14 +69726,24 @@ mod tests {
         cx.run_until_parked();
         let picture_copy = cx.read_from_clipboard().expect("picture copy filled");
         // A sole picture's plain text is empty; the
-        // tag is what makes this copy pasteable.
+        // tag is what makes this copy pasteable here.
+        // Batch 391's image entry makes it pasteable
+        // in other programs only where the backend
+        // offers mixed items (Windows); elsewhere the
+        // tagged text stands alone.
         assert_eq!(picture_copy.text(), None);
         assert!(
             matches!(
-                picture_copy.entries(),
-                [ClipboardEntry::String(string)] if string.metadata.is_some()
+                picture_copy.entries().first(),
+                Some(ClipboardEntry::String(string)) if string.metadata.is_some()
             ),
             "picture copy is tagged: {:?}",
+            picture_copy.entries()
+        );
+        assert_eq!(
+            picture_copy.entries().len(),
+            if cfg!(target_os = "windows") { 2 } else { 1 },
+            "image entry only on a mixed-item backend: {:?}",
             picture_copy.entries()
         );
         view.update(cx, |shell, cx| {
@@ -69670,8 +69762,12 @@ mod tests {
 
         // A newer copy replaces the tag: restoring the
         // older picture copy afterwards cannot paste
-        // its stale fragment — its plain text is
-        // empty, so nothing pastes at all.
+        // its stale fragment. On a mixed-item backend
+        // (batch 391, Windows) the restored item still
+        // carries the picture's bytes, so it pastes as
+        // an external picture ("Pasted picture", no
+        // alt/size from the fragment); elsewhere its
+        // plain text is empty and nothing pastes.
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 4);
             cx.notify();
@@ -69687,16 +69783,29 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let doc = shell.doc.borrow();
-            assert_eq!(
-                doc.body_picture_alts(),
-                ["fixture.bmp", "fixture.bmp"],
-                "stale copy does not resurrect its fragment"
-            );
-            assert!(
-                shell.status.contains("empty of anything pasteable"),
-                "stale copy pastes nothing: {}",
-                shell.status
-            );
+            if cfg!(target_os = "windows") {
+                assert_eq!(
+                    doc.body_picture_alts(),
+                    ["fixture.bmp", "fixture.bmp", "Pasted picture"],
+                    "stale copy pastes bytes only, not its fragment"
+                );
+                assert!(
+                    shell.status.contains("Inserted pasted picture"),
+                    "stale copy takes the picture-bytes leg: {}",
+                    shell.status
+                );
+            } else {
+                assert_eq!(
+                    doc.body_picture_alts(),
+                    ["fixture.bmp", "fixture.bmp"],
+                    "stale copy does not resurrect its fragment"
+                );
+                assert!(
+                    shell.status.contains("empty of anything pasteable"),
+                    "stale copy pastes nothing: {}",
+                    shell.status
+                );
+            }
         });
     }
 
@@ -69801,12 +69910,23 @@ mod tests {
         });
         let picture_cut = cx.read_from_clipboard().expect("picture cut filled");
         assert_eq!(picture_cut.text(), None);
+        // Batch 391: beside the tagged empty text, a
+        // mixed-item backend (Windows) also carries
+        // the picture's bytes as an image entry for
+        // other programs; elsewhere the tag stands
+        // alone.
         assert!(
             matches!(
-                picture_cut.entries(),
-                [ClipboardEntry::String(string)] if string.metadata.is_some()
+                picture_cut.entries().first(),
+                Some(ClipboardEntry::String(string)) if string.metadata.is_some()
             ),
             "picture cut is tagged: {:?}",
+            picture_cut.entries()
+        );
+        assert_eq!(
+            picture_cut.entries().len(),
+            if cfg!(target_os = "windows") { 2 } else { 1 },
+            "image entry only on a mixed-item backend: {:?}",
             picture_cut.entries()
         );
         view.update(cx, |shell, cx| {
@@ -70191,6 +70311,198 @@ mod tests {
             );
             assert_eq!(shell.doc.borrow().revision(), revision, "document exact");
         });
+    }
+
+    /// Batch 391: copying exactly one picture puts
+    /// its bytes on the system clipboard as an image
+    /// entry beside the tagged text where the
+    /// backend offers mixed items to other programs
+    /// (Windows in the pinned GPUI; the macOS writer
+    /// drops mixed image entries and the Linux
+    /// writers offer text only), so they paste the
+    /// picture instead of its empty plain text.
+    /// Elsewhere the tagged text stands alone and
+    /// cross-app picture copy is unsupported. This
+    /// app's own Ctrl+V still
+    /// takes the rich fragment by tag — the pasted
+    /// picture keeps its alt text, where the
+    /// picture-bytes leg would name it "Pasted
+    /// picture". Cut carries the image entry too;
+    /// a text copy and a mixed text+picture copy
+    /// carry none.
+    #[gpui::test]
+    fn copy_single_picture_writes_clipboard_image(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let image = fixture_image().expect("fixture bmp");
+        let bytes = std::fs::read(&*image).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Before after"),
+                "batch391".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_image(&image).unwrap();
+            let at = doc
+                .body_text_with_picture_markers()
+                .find('\u{fffc}')
+                .expect("picture placed");
+            doc.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let clipboard_image = |cx: &mut gpui::TestAppContext| {
+            let item = cx.read_from_clipboard().expect("clipboard written");
+            let images: Vec<_> = item
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some(image.clone()),
+                    _ => None,
+                })
+                .collect();
+            (item, images)
+        };
+
+        // The entry builder itself, both branches:
+        // export on carries the picture's exact
+        // bytes as an image entry, export off (the
+        // macOS/Linux scope) is tagged text alone.
+        let exported = document_clipboard_entries(
+            String::new(),
+            "tag".into(),
+            Some((bytes.clone(), "bmp")),
+            391,
+            true,
+        );
+        assert_eq!(exported.len(), 2, "tagged text + image entry");
+        assert!(
+            matches!(
+                exported.get(1),
+                Some(ClipboardEntry::Image(image))
+                    if image.format == gpui::ImageFormat::Bmp && image.bytes == bytes
+            ),
+            "exported image entry carries the exact bytes: {exported:?}"
+        );
+        let scoped = document_clipboard_entries(
+            String::new(),
+            "tag".into(),
+            Some((bytes.clone(), "bmp")),
+            391,
+            false,
+        );
+        assert_eq!(scoped.len(), 1, "no export, tagged text alone");
+
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        let (item, images) = clipboard_image(cx);
+        assert_eq!(
+            item.entries().len(),
+            if cfg!(target_os = "windows") { 2 } else { 1 },
+            "image entry only on a mixed-item backend"
+        );
+        assert_eq!(
+            images.len(),
+            if cfg!(target_os = "windows") { 1 } else { 0 },
+            "cross-app image export scoped to Windows"
+        );
+        if cfg!(target_os = "windows") {
+            assert_eq!(images[0].format, gpui::ImageFormat::Bmp);
+            assert_eq!(images[0].bytes, bytes, "the picture's own bytes");
+        }
+        assert!(
+            item.entries().iter().any(|entry| matches!(
+                entry,
+                ClipboardEntry::String(string) if string.metadata.is_some()
+            )),
+            "copy tag still rides the text entry"
+        );
+
+        // Own paste takes the rich fragment, not the
+        // image entry: alt text survives.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp", "fixture.bmp"],
+                "rich paste, not the picture-bytes leg"
+            );
+        });
+
+        // Cut carries the same scoped entries, and
+        // its paste restores the picture rich.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            let at = doc
+                .body_text_with_picture_markers()
+                .find('\u{fffc}')
+                .expect("picture standing");
+            doc.set_paragraph_selection_bytes(at, at + '\u{fffc}'.len_utf8());
+            drop(doc);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        let (_, images) = clipboard_image(cx);
+        assert_eq!(
+            images.len(),
+            if cfg!(target_os = "windows") { 1 } else { 0 },
+            "cut image entry scoped like copy"
+        );
+        if cfg!(target_os = "windows") {
+            assert_eq!(images[0].bytes, bytes);
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_picture_alts(), ["fixture.bmp"]);
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().body_picture_alts(),
+                ["fixture.bmp", "fixture.bmp"],
+                "cut picture pastes back rich"
+            );
+        });
+
+        // A text copy and a mixed copy carry no image
+        // entry: it would misdescribe them.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 6);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        let (item, images) = clipboard_image(cx);
+        assert_eq!(item.entries().len(), 1, "text copy is text only");
+        assert!(images.is_empty());
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(0, end);
+            drop(doc);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        let (_, images) = clipboard_image(cx);
+        assert!(images.is_empty(), "mixed copy carries no image entry");
     }
 
     /// Batch 312: a launch document that fails
