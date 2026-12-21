@@ -693,6 +693,19 @@ pub(super) fn default_acl_of(path: &Path) -> Option<Vec<u8>> {
     xattr_of(path, c"system.posix_acl_default")
 }
 
+/// Stand a `user.*` xattr on a
+/// fixture file (batch 367) and
+/// read it back.
+#[cfg(target_os = "linux")]
+pub(super) fn set_user_xattr(path: &Path, name: &[u8], value: &[u8]) {
+    set_xattr(path, name, value);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn user_xattr_of(path: &Path, name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    xattr_of(path, name)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn acl_of(path: &Path) -> Option<Vec<u8>> {
     xattr_of(path, c"system.posix_acl_access")

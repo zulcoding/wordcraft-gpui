@@ -3795,6 +3795,23 @@ struct DictionaryStandingAccess {
     /// or absence the private publish
     /// produces.
     landed_acl: Option<StandingAcl>,
+    /// Batch 367: standing user
+    /// xattrs, restored with the
+    /// access; a change during the
+    /// save aborts the restore.
+    xattrs: StandingXattrs,
+    /// Batch 367 R3 (Dot PR #386
+    /// P2): hardlink reserving the
+    /// standing inode itself —
+    /// bytes, xattrs, ACL, group —
+    /// while the engine publishes
+    /// its replacement. A failed
+    /// xattr restore renames it
+    /// back in one rename needing
+    /// no space or quota, so even
+    /// a persistent write failure
+    /// never loses the old file.
+    reserve: Option<PathBuf>,
 }
 
 #[cfg(not(unix))]
@@ -3847,6 +3864,25 @@ fn dictionary_standing_access_with(
         ));
     }
     let acl = capture_standing_acl_file(&source)?;
+    let xattrs = capture_user_xattrs_file(&source)?;
+    // Batch 367 R3 (Dot PR #386 P2):
+    // reserve the standing inode
+    // itself under a private
+    // hardlink name before the
+    // engine writer runs. The link
+    // costs no space: bytes, xattrs,
+    // ACL, and group stay allocated
+    // whatever the engine publish
+    // consumes, and rolling back is
+    // a single rename. If the link
+    // cannot be made, refuse while
+    // the standing file is intact
+    // rather than risk its tags.
+    let reserve = if xattrs.is_empty() {
+        None
+    } else {
+        Some(reserve_dictionary_inode(path)?)
+    };
     let mode = meta.permissions().mode() & 0o7777;
     let tightened_mode = mode & !0o077;
     // Dot PR #381 R3 P2: standing gid
@@ -3870,13 +3906,16 @@ fn dictionary_standing_access_with(
         // intact, rather than publish
         // group-readable under the wrong
         // group.
-        tighten(path, tightened_mode).map_err(|e| {
-            format!(
+        if let Err(e) = tighten(path, tightened_mode) {
+            if let Some(reserve) = &reserve {
+                let _ = std::fs::remove_file(reserve);
+            }
+            return Err(format!(
                 "dictionary {} cannot be made private before saving ({e}) — \
                  nothing was written",
                 path.display()
-            )
-        })?;
+            ));
+        }
     }
     let tightened_acl = capture_standing_acl_file(&source)?;
     // Expected landed baseline: the
@@ -3914,6 +3953,8 @@ fn dictionary_standing_access_with(
         tightened_acl,
         landed_gid,
         landed_acl,
+        xattrs,
+        reserve,
     }))
 }
 
@@ -3958,6 +3999,7 @@ fn validate_dictionary_access(
         || source_meta.permissions().mode() & 0o7777 != standing.tightened_mode
         || capture_standing_acl_file(&standing.source).map_err(|_| changed())?
             != standing.tightened_acl
+        || capture_user_xattrs_file(&standing.source).map_err(|_| changed())? != standing.xattrs
     {
         return Err(changed());
     }
@@ -3982,6 +4024,14 @@ fn validate_dictionary_access(
     {
         return Err(changed());
     }
+    // Batch 367: the engine's fresh
+    // inode carries no user xattrs;
+    // any standing there is a newer
+    // decision the restore must not
+    // overwrite.
+    if !capture_user_xattrs(path).map_err(|_| changed())?.is_empty() {
+        return Err(changed());
+    }
     Ok(())
 }
 
@@ -3993,11 +4043,104 @@ fn validate_dictionary_access(
     Ok(())
 }
 
+/// Batch 367 R3 (Dot PR #386 P2):
+/// hardlink the standing dictionary
+/// inode under a private sibling
+/// name. Same folder, so same
+/// filesystem; exclusive names, so
+/// a standing file is never
+/// replaced. The reserve holds the
+/// exact bytes, xattrs, ACL, and
+/// group at zero space cost while
+/// the engine publishes.
+#[cfg(unix)]
+fn reserve_dictionary_inode(path: &Path) -> Result<PathBuf, String> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut last_err = None;
+    for i in 0..16 {
+        let candidate = dir.join(format!(
+            ".wc-dict-reserve-{}-{stamp}-{i}",
+            std::process::id()
+        ));
+        match std::fs::hard_link(path, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+            Err(e) => {
+                return Err(format!(
+                    "dictionary {} cannot be reserved before saving ({e}) — nothing was written",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "dictionary {} cannot be reserved before saving ({}) — nothing was written",
+        path.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+/// Batch 367 R3 (Dot PR #386 P2):
+/// rename the reserved standing
+/// inode back over the landed
+/// replacement — one rename, no
+/// allocation, so it stands even
+/// under the persistent
+/// space/quota failure that broke
+/// the xattr restore — then widen
+/// its tightened mode back to the
+/// standing mode (group, ACL
+/// entries, bytes, and xattrs
+/// never left the inode). The
+/// landed inode must still be the
+/// one the restore opened.
+#[cfg(unix)]
+fn rollback_dictionary_reserve(
+    path: &Path,
+    standing: &DictionaryStandingAccess,
+    landed: &std::fs::File,
+) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(reserve) = &standing.reserve else {
+        return Err("no standing inode was reserved".into());
+    };
+    let landed_meta = landed.metadata().map_err(|e| e.to_string())?;
+    let now = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if now.dev() != landed_meta.dev() || now.ino() != landed_meta.ino() {
+        return Err(format!(
+            "dictionary {} changed while saving — the newer file stands",
+            path.display()
+        ));
+    }
+    std::fs::rename(reserve, path).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
+    // The reserve shares the source
+    // handle's inode: widen through
+    // it, never by pathname.
+    let _ = standing
+        .source
+        .set_permissions(std::fs::Permissions::from_mode(standing.mode));
+    Ok(())
+}
+
 #[cfg(unix)]
 fn restore_dictionary_access_with(
     path: &Path,
     standing: Option<DictionaryStandingAccess>,
     chown: impl FnOnce(&std::fs::File, u32) -> bool,
+    apply_xattrs: impl FnOnce(&std::fs::File, &StandingXattrs) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let Some(standing) = standing else {
@@ -4008,20 +4151,61 @@ fn restore_dictionary_access_with(
     // the save aborts the restore;
     // the captured access never
     // overwrites it.
-    validate_dictionary_access(path, Some(&standing))?;
+    if let Err(e) = validate_dictionary_access(path, Some(&standing)) {
+        // A newer access decision
+        // stands; the reserve must
+        // not linger beside it.
+        if let Some(reserve) = &standing.reserve {
+            let _ = std::fs::remove_file(reserve);
+        }
+        return Err(e);
+    }
     let Ok(file) = std::fs::File::open(path) else {
+        if let Some(reserve) = &standing.reserve {
+            let _ = std::fs::remove_file(reserve);
+        }
         return Ok(());
     };
     let Ok(meta) = file.metadata() else {
+        if let Some(reserve) = &standing.reserve {
+            let _ = std::fs::remove_file(reserve);
+        }
         return Ok(());
     };
     if !meta.is_file() {
+        if let Some(reserve) = &standing.reserve {
+            let _ = std::fs::remove_file(reserve);
+        }
         return Ok(());
     }
     // Dot PR #381 R1: a failed group
     // repair must not widen the mode
     // back under the wrong group; the
     // file stays private instead.
+    // Batch 367 R3 (Dot PR #386 P2):
+    // user xattrs first, while still
+    // private — but a failure is not
+    // suppressed: the reserved
+    // standing inode renames back
+    // over the landed replacement
+    // (no allocation, so persistent
+    // space/quota failure cannot
+    // strand it) and the error
+    // propagates, so a partially
+    // restored dictionary is never
+    // reported saved.
+    if let Err(e) = apply_xattrs(&file, &standing.xattrs) {
+        return match rollback_dictionary_reserve(path, &standing, &file) {
+            Ok(()) => Err(format!(
+                "dictionary {} extended attributes could not be kept while saving ({e}) — the previous contents and attributes were restored",
+                path.display()
+            )),
+            Err(rollback) => Err(format!(
+                "dictionary {} extended attributes could not be kept while saving ({e}) and the previous contents could not be restored ({rollback}) — the file stands private",
+                path.display()
+            )),
+        };
+    }
     let group_standing = meta.gid() == standing.gid || chown(&file, standing.gid);
     // Batch 364: group first, then the
     // standing ACL (or removal of an
@@ -4035,6 +4219,12 @@ fn restore_dictionary_access_with(
     if group_standing && apply_standing_acl(&file, &standing.acl).is_ok() {
         let _ = file.set_permissions(std::fs::Permissions::from_mode(standing.mode));
     }
+    // The landed replacement stands
+    // with its access restored; the
+    // reserved old inode goes.
+    if let Some(reserve) = &standing.reserve {
+        let _ = std::fs::remove_file(reserve);
+    }
     Ok(())
 }
 
@@ -4043,13 +4233,18 @@ fn restore_dictionary_access(
     path: &Path,
     standing: Option<DictionaryStandingAccess>,
 ) -> Result<(), String> {
-    restore_dictionary_access_with(path, standing, |file, gid| {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: fchown on the kept
-        // handle; uid (uid_t)-1 leaves
-        // the owner unchanged.
-        (unsafe { libc::fchown(file.as_raw_fd(), !0, gid) }) == 0
-    })
+    restore_dictionary_access_with(
+        path,
+        standing,
+        |file, gid| {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: fchown on the kept
+            // handle; uid (uid_t)-1 leaves
+            // the owner unchanged.
+            (unsafe { libc::fchown(file.as_raw_fd(), !0, gid) }) == 0
+        },
+        apply_user_xattrs,
+    )
 }
 
 #[cfg(not(unix))]
@@ -4651,6 +4846,313 @@ fn apply_standing_acl(file: &std::fs::File, acl: &StandingAcl) -> Result<(), Str
     }
 }
 
+/// The standing `user.*` extended
+/// attributes (batch 367): mode,
+/// group, and ACL stand across an
+/// inode-replacing save (batches
+/// 326/356/358/362/364), but user
+/// xattrs — tags, ratings, sync
+/// markers other tools keep on
+/// the file — vanished with the
+/// replaced inode on every save.
+/// Only the `user.*` namespace is
+/// carried: `system.*` is the ACL
+/// handling above, and
+/// `security.*`/`trusted.*` are
+/// not this app's to copy.
+/// Sorted by name so equality is
+/// a change check.
+type StandingXattrs = Vec<(Vec<u8>, Vec<u8>)>;
+
+#[cfg(unix)]
+fn capture_user_xattrs_file(file: &std::fs::File) -> Result<StandingXattrs, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        // SAFETY: flistxattr size query
+        // on the kept handle.
+        let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+        if size < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(Vec::new());
+            }
+            return Err(format!(
+                "opened file cannot be inspected for its extended attributes: {error} — nothing was overwritten"
+            ));
+        }
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        if size > 65536 {
+            return Err(
+                "opened file carries implausibly many extended attributes — nothing was overwritten"
+                    .into(),
+            );
+        }
+        let mut names = vec![0u8; size as usize];
+        // SAFETY: the buffer holds
+        // `size` bytes, as queried.
+        let read =
+            unsafe { libc::flistxattr(fd, names.as_mut_ptr() as *mut libc::c_char, names.len()) };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(Vec::new());
+            }
+            return Err(format!(
+                "opened file cannot be inspected for its extended attributes: {error} — nothing was overwritten"
+            ));
+        }
+        names.truncate(read as usize);
+        let mut out = Vec::new();
+        for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+            if !name.starts_with(b"user.") {
+                continue;
+            }
+            let c_name = std::ffi::CString::new(name).map_err(|_| {
+                "opened file carries an unreadable extended attribute name — nothing was overwritten"
+                    .to_string()
+            })?;
+            // SAFETY: fgetxattr size query
+            // on the kept handle.
+            let vsize = unsafe { libc::fgetxattr(fd, c_name.as_ptr(), std::ptr::null_mut(), 0) };
+            if vsize < 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!(
+                    "opened file cannot be inspected for its extended attributes: {error} — nothing was overwritten"
+                ));
+            }
+            if vsize > 65536 {
+                return Err(
+                    "opened file carries an implausibly large extended attribute — nothing was overwritten"
+                        .into(),
+                );
+            }
+            let mut value = vec![0u8; vsize as usize];
+            // SAFETY: the buffer holds
+            // `vsize` bytes, as queried.
+            let vread = unsafe {
+                libc::fgetxattr(
+                    fd,
+                    c_name.as_ptr(),
+                    value.as_mut_ptr() as *mut libc::c_void,
+                    value.len(),
+                )
+            };
+            if vread < 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!(
+                    "opened file cannot be inspected for its extended attributes: {error} — nothing was overwritten"
+                ));
+            }
+            value.truncate(vread as usize);
+            out.push((name.to_vec(), value));
+        }
+        out.sort();
+        Ok(out)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+        Ok(Vec::new())
+    }
+}
+
+/// Capture the user xattrs standing
+/// at `path`, following a symlink
+/// to the referent whose attributes
+/// the replacement inherits, as
+/// mode, group, and ACL do.
+#[cfg(unix)]
+fn capture_user_xattrs(path: &Path) -> Result<StandingXattrs, String> {
+    #[cfg(target_os = "linux")]
+    {
+        // By pathname, not by opening:
+        // a write-only standing file
+        // still saves today, and
+        // listxattr needs no read
+        // permission on it.
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            format!(
+                "file {} cannot be inspected for its extended attributes — nothing was overwritten",
+                path.display()
+            )
+        })?;
+        // SAFETY: listxattr size query
+        // on the NUL-terminated path.
+        let size = unsafe { libc::listxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(Vec::new());
+            }
+            return Err(format!(
+                "file {} cannot be inspected for its extended attributes: {error} — nothing was overwritten",
+                path.display()
+            ));
+        }
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        if size > 65536 {
+            return Err(format!(
+                "file {} carries implausibly many extended attributes — nothing was overwritten",
+                path.display()
+            ));
+        }
+        let mut names = vec![0u8; size as usize];
+        // SAFETY: the buffer holds
+        // `size` bytes, as queried.
+        let read = unsafe {
+            libc::listxattr(
+                c_path.as_ptr(),
+                names.as_mut_ptr() as *mut libc::c_char,
+                names.len(),
+            )
+        };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if acl_absent(&error) {
+                return Ok(Vec::new());
+            }
+            return Err(format!(
+                "file {} cannot be inspected for its extended attributes: {error} — nothing was overwritten",
+                path.display()
+            ));
+        }
+        names.truncate(read as usize);
+        let mut out = Vec::new();
+        for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+            if !name.starts_with(b"user.") {
+                continue;
+            }
+            let c_name = std::ffi::CString::new(name).map_err(|_| {
+                format!(
+                    "file {} carries an unreadable extended attribute name — nothing was overwritten",
+                    path.display()
+                )
+            })?;
+            // SAFETY: getxattr size query
+            // on the NUL-terminated path.
+            let vsize = unsafe {
+                libc::getxattr(c_path.as_ptr(), c_name.as_ptr(), std::ptr::null_mut(), 0)
+            };
+            if vsize < 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!(
+                    "file {} cannot be inspected for its extended attributes: {error} — nothing was overwritten",
+                    path.display()
+                ));
+            }
+            if vsize > 65536 {
+                return Err(format!(
+                    "file {} carries an implausibly large extended attribute — nothing was overwritten",
+                    path.display()
+                ));
+            }
+            let mut value = vec![0u8; vsize as usize];
+            // SAFETY: the buffer holds
+            // `vsize` bytes, as queried.
+            let vread = unsafe {
+                libc::getxattr(
+                    c_path.as_ptr(),
+                    c_name.as_ptr(),
+                    value.as_mut_ptr() as *mut libc::c_void,
+                    value.len(),
+                )
+            };
+            if vread < 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!(
+                    "file {} cannot be inspected for its extended attributes: {error} — nothing was overwritten",
+                    path.display()
+                ));
+            }
+            value.truncate(vread as usize);
+            out.push((name.to_vec(), value));
+        }
+        out.sort();
+        Ok(out)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(Vec::new())
+    }
+}
+
+/// Make the tmp carry exactly the
+/// standing user xattrs (batch
+/// 367): set each captured value
+/// and remove any user xattr the
+/// tmp somehow already carries
+/// that the standing file did
+/// not. Applied while the tmp
+/// still stands private, before
+/// group/ACL/mode; failure
+/// refuses before the rename.
+#[cfg(unix)]
+fn apply_user_xattrs(file: &std::fs::File, xattrs: &StandingXattrs) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        for (name, _) in capture_user_xattrs_file(file)? {
+            if xattrs.iter().any(|(n, _)| n == &name) {
+                continue;
+            }
+            let c_name = std::ffi::CString::new(name.as_slice()).map_err(|_| {
+                "file cannot keep its extended attributes while saving — nothing was overwritten"
+                    .to_string()
+            })?;
+            // SAFETY: fremovexattr on the
+            // kept tmp handle.
+            let rc = unsafe { libc::fremovexattr(fd, c_name.as_ptr()) };
+            if rc != 0 {
+                let error = std::io::Error::last_os_error();
+                if !acl_absent(&error) {
+                    return Err(format!(
+                        "file cannot keep its extended attributes while saving: {error} — nothing was overwritten"
+                    ));
+                }
+            }
+        }
+        for (name, value) in xattrs {
+            let c_name = std::ffi::CString::new(name.as_slice()).map_err(|_| {
+                "file cannot keep its extended attributes while saving — nothing was overwritten"
+                    .to_string()
+            })?;
+            // SAFETY: fsetxattr on the
+            // kept tmp handle with the
+            // captured value slice.
+            let rc = unsafe {
+                libc::fsetxattr(
+                    fd,
+                    c_name.as_ptr(),
+                    value.as_ptr() as *const libc::c_void,
+                    value.len(),
+                    0,
+                )
+            };
+            if rc != 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!(
+                    "file cannot keep its extended attributes while saving: {error} — nothing was overwritten"
+                ));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, xattrs);
+        Ok(())
+    }
+}
+
 /// Strip every named ACL entry
 /// from an object this app keeps
 /// private (batch 365): chmod
@@ -5067,6 +5569,16 @@ pub fn save_preferences_provenance(
         } else {
             None
         };
+        // Batch 367: user xattrs stand
+        // across the save on either
+        // provenance — they are the
+        // user's own tags, not access.
+        #[cfg(unix)]
+        let standing_xattrs = if identity.is_some() {
+            capture_user_xattrs(&target)?
+        } else {
+            Vec::new()
+        };
         let merged = match &standing {
             Some(record) => merge_standing_preferences(path, record, &cleaned)?,
             None => match serde_json::to_value(&cleaned) {
@@ -5123,6 +5635,24 @@ pub fn save_preferences_provenance(
         // rename, so the filled bytes
         // never stand at the wider mode
         // under the tmp name.
+        #[cfg(unix)]
+        if identity.is_some() {
+            match capture_user_xattrs(&target) {
+                Ok(now) if now == standing_xattrs => {}
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    continue;
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
+            }
+            if let Err(e) = apply_user_xattrs(&tmp_file, &standing_xattrs) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+        }
         #[cfg(unix)]
         if !file_app_owned && let Some(standing) = identity {
             // An ACL change under the save
@@ -33409,6 +33939,7 @@ fn write_backup_copy(
     candidates: impl IntoIterator<Item = PathBuf>,
     expected: Option<StandingTarget>,
     expected_acl: Option<&StandingAcl>,
+    expected_xattrs: Option<&StandingXattrs>,
 ) -> Result<(), String> {
     write_backup_copy_observed(
         target,
@@ -33416,6 +33947,7 @@ fn write_backup_copy(
         candidates,
         expected,
         expected_acl,
+        expected_xattrs,
         |_, _| {},
         |_, _| {},
     )
@@ -33431,12 +33963,14 @@ fn write_backup_copy(
 /// the tmp helper directly cannot catch
 /// this caller regressing to the
 /// default-mode wrapper.
+#[allow(clippy::too_many_arguments)]
 fn write_backup_copy_observed(
     target: &Path,
     bak: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
     expected: Option<StandingTarget>,
     expected_acl: Option<&StandingAcl>,
+    expected_xattrs: Option<&StandingXattrs>,
     before_copy: impl FnOnce(&Path, &std::fs::File),
     before_publish: impl FnOnce(&Path, &std::fs::File),
 ) -> Result<(), String> {
@@ -33516,6 +34050,20 @@ fn write_backup_copy_observed(
     }
     #[cfg(not(unix))]
     let _ = expected_acl;
+    // Batch 367: the backup keeps
+    // the source user xattrs, bound
+    // to the captured snapshot.
+    #[cfg(unix)]
+    let source_xattrs = capture_user_xattrs_file(&source)?;
+    #[cfg(unix)]
+    if expected_xattrs.is_some_and(|expected| &source_xattrs != expected) {
+        return Err(format!(
+            "{} changed while saving — it was not overwritten; save again",
+            target.display()
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = expected_xattrs;
     let permissions = metadata.permissions();
     // Created private (0600) before the
     // first byte lands, whatever the
@@ -33569,6 +34117,13 @@ fn write_backup_copy_observed(
                         target.display()
                     ));
                 }
+                if capture_user_xattrs_file(&source)? != source_xattrs {
+                    return Err(format!(
+                        "{} changed while saving — it was not overwritten; save again",
+                        target.display()
+                    ));
+                }
+                apply_user_xattrs(&tmp_file, &source_xattrs)?;
                 apply_standing_access(
                     bak,
                     &tmp_file,
@@ -33914,6 +34469,8 @@ fn atomic_write_format_hooked(
     let mut standing: Option<StandingTarget> = None;
     #[cfg(unix)]
     let mut standing_acl: StandingAcl = None;
+    #[cfg(unix)]
+    let mut standing_xattrs: StandingXattrs = Vec::new();
     // Batch 330 round 2 (Dot PR #348
     // P2): a bound private write
     // refuses when the standing state
@@ -33956,6 +34513,14 @@ fn atomic_write_format_hooked(
                 // identity it belongs to;
                 // rechecked before publish.
                 standing_acl = capture_standing_acl(target)?;
+                // Batch 367: user xattrs
+                // stand with mode/group/ACL
+                // on an ordinary write; a
+                // private recovery copy
+                // publishes clean.
+                if !private {
+                    standing_xattrs = capture_user_xattrs(target)?;
+                }
             }
             #[cfg(not(unix))]
             {
@@ -34084,6 +34649,10 @@ fn atomic_write_format_hooked(
         let expected_backup_acl = Some(&standing_acl);
         #[cfg(not(unix))]
         let expected_backup_acl = None;
+        #[cfg(unix)]
+        let expected_backup_xattrs = Some(&standing_xattrs);
+        #[cfg(not(unix))]
+        let expected_backup_xattrs = None;
         let backed_up = write_backup_copy(
             target,
             &bak,
@@ -34096,6 +34665,7 @@ fn atomic_write_format_hooked(
             }),
             expected_backup,
             expected_backup_acl,
+            expected_backup_xattrs,
         );
         if let Err(e) = backed_up {
             #[cfg(unix)]
@@ -34180,6 +34750,21 @@ fn atomic_write_format_hooked(
         // publishes private with no ACL
         // whatever stands.
         if !private && standing.is_some() {
+            match capture_user_xattrs(target) {
+                Ok(now) if now == standing_xattrs => {}
+                Ok(_) => {
+                    if tmp_still_ours(&tmp, &tmp_file) {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    return Err(changed());
+                }
+                Err(e) => {
+                    if tmp_still_ours(&tmp, &tmp_file) {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                    return Err(e);
+                }
+            }
             match capture_standing_acl(target) {
                 Ok(now) if now == standing_acl => {}
                 Ok(_) => {
@@ -34204,7 +34789,9 @@ fn atomic_write_format_hooked(
         if let Some((gid, mode)) = publish {
             use std::os::unix::fs::PermissionsExt;
             let applied = match gid {
-                Some(gid) => apply_standing_access(target, &tmp_file, gid, mode, &standing_acl),
+                Some(gid) => apply_user_xattrs(&tmp_file, &standing_xattrs).and_then(|()| {
+                    apply_standing_access(target, &tmp_file, gid, mode, &standing_acl)
+                }),
                 // Private recovery: strip
                 // any inherited default ACL
                 // before the 0600 publish.
@@ -36705,7 +37292,20 @@ mod tests {
         std::fs::write(&target, b"PK\x03\x04old").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
         let acl = super::test_support::set_named_user_acl(&target);
+        // Batch 367: user xattrs stand
+        // with mode/group/ACL.
+        super::test_support::set_user_xattr(&target, b"user.wordcraft_tag\0", b"reviewed");
         atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap();
+        assert_eq!(
+            super::test_support::user_xattr_of(&target, c"user.wordcraft_tag"),
+            Some(b"reviewed".to_vec()),
+            "user xattr stands across the save"
+        );
+        assert_eq!(
+            super::test_support::user_xattr_of(&dir.join("shared.docx.bak"), c"user.wordcraft_tag"),
+            Some(b"reviewed".to_vec()),
+            "backup keeps the source user xattr"
+        );
         assert_eq!(
             super::test_support::acl_of(&target),
             Some(acl.clone()),
@@ -37228,6 +37828,7 @@ mod tests {
             [taken.clone(), free.clone()],
             None,
             None,
+            None,
             move |path, file| {
                 hook_calls_in_hook.set(hook_calls_in_hook.get() + 1);
                 assert_eq!(path, free_in_hook, "next candidate is used");
@@ -37266,6 +37867,7 @@ mod tests {
             [dir.join(".wc-tmp-stale")],
             Some(captured),
             None,
+            None,
             |_, _| panic!("stale backup must refuse before the tmp is created"),
             |_, _| panic!("stale backup must refuse before publish"),
         )
@@ -37297,6 +37899,7 @@ mod tests {
             &bak,
             [dir.join(".wc-tmp-during")],
             Some(captured),
+            None,
             None,
             move |_, _| {
                 std::fs::set_permissions(&target_in_hook, std::fs::Permissions::from_mode(0o600))
