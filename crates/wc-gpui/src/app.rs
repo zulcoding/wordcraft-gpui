@@ -33,17 +33,18 @@ use wc_bridge::doc_view::{
     IndexEntryOptions, IndexOptions, IndexState, IndexType, InsertMarkChoice, LengthFormat,
     LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS,
     MacroPreset, MacroRow, MacrosState, MailMergeKind, MailMergeRecipients, MailMergeRule,
-    MailMergeState, MarginPreset, MarkToggle, MarkupColourTarget, MeasurementUnit, NoteKind,
-    OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES,
-    PageBordersStanding, PageSetupState, PagesPerSheet, PaperChoice, ParaStyle, PictureState,
-    Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
-    ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
-    SmoothingChoice, SourceKind, SourceOptions, StandingToken, StyleCopyReport, TableState,
-    TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance, open_existing_lock_file,
-    open_lock_file, provision_untitled_recovery_dir_owned, recovery_file_content_hash,
-    recovery_file_matches_content_hash, recovery_path_for, save_preferences_provenance,
-    standing_token, tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
+    MailMergeState, MarginPreset, MarkToggle, MarkupColourTarget, MeasurementUnit,
+    NextFootnoteOutcome, NoteKind, OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle,
+    PRINT_PAPERS, PROOFING_LANGUAGES, PageBordersStanding, PageSetupState, PagesPerSheet,
+    PaperChoice, ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange,
+    PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES,
+    SavedSelection, SmoothingChoice, SourceKind, SourceOptions, StandingToken, StyleCopyReport,
+    TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
+    TrackingToggle, UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance,
+    open_existing_lock_file, open_lock_file, provision_untitled_recovery_dir_owned,
+    recovery_file_content_hash, recovery_file_matches_content_hash, recovery_path_for,
+    save_preferences_provenance, standing_token, tighten_standing_untitled_recovery_dir,
+    untitled_recovery_app_owned,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -13233,17 +13234,23 @@ impl Shell {
     /// batch 448): pure navigation through
     /// the bridge walk, wrapping to the
     /// first reference. Reveal only when
-    /// the caret actually moved; with no
-    /// footnotes the status says so and
-    /// the reading position stands.
+    /// the caret actually moved. The two
+    /// no-move statuses stay distinct
+    /// (batch 449): no footnotes at all vs
+    /// the caret already on the only one.
     fn next_footnote_chord(&mut self) {
         let result = self.doc.borrow_mut().next_footnote();
         match result {
-            Ok(true) => {
+            Ok(NextFootnoteOutcome::Moved) => {
                 self.status = "Next footnote".into();
                 self.scroll_to_caret();
             }
-            Ok(false) => self.status = "No footnotes".into(),
+            Ok(NextFootnoteOutcome::NoFootnotes) => {
+                self.status = "No footnotes".into();
+            }
+            Ok(NextFootnoteOutcome::NoFurther) => {
+                self.status = "No further footnote".into();
+            }
             Err(e) => self.status = e,
         }
         self.caret_on.set(true);
@@ -74675,14 +74682,42 @@ mod tests {
             assert_eq!(shell.doc.borrow().content_revision(), revision);
         });
 
-        // Two footnotes, caret back at the
-        // start: the chord steps first,
-        // second, then wraps.
+        // Exactly one footnote (batch 449,
+        // Dot PR #467 P3): the chord lands on
+        // it, and a repeat with the caret
+        // already there says "No further
+        // footnote", never "No footnotes".
         view.update(cx, |shell, _| {
             let mut doc = shell.doc.borrow_mut();
             doc.set_paragraph_selection_bytes(5, 5);
             doc.insert_note(NoteKind::Footnote).unwrap();
             assert!(doc.return_to_body());
+            doc.nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-.");
+        cx.run_until_parked();
+        let only = view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Next footnote");
+            shell.doc.borrow().paragraph_selection_bytes().1
+        });
+        assert!(only > 0, "the only reference");
+        cx.simulate_keystrokes("alt-shift-.");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "No further footnote");
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes().1,
+                only,
+                "repeat on the only footnote moves nothing"
+            );
+        });
+
+        // A second footnote, caret back at
+        // the start: the chord steps first,
+        // second, then wraps.
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
             doc.nav("caret.docEnd", false).unwrap();
             doc.insert_note(NoteKind::Footnote).unwrap();
             assert!(doc.return_to_body());

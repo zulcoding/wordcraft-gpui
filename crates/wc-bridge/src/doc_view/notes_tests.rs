@@ -24,7 +24,7 @@ fn footnote_insert_type_return_next_undo_and_round_trip() {
     let mut v = view("Alpha beta gamma.");
     assert_eq!(v.note_kind_at_caret(), None);
     assert!(v.notes().is_empty());
-    assert!(!v.next_footnote().unwrap(), "no footnotes: no jump");
+    assert_eq!(v.next_footnote().unwrap(), NextFootnoteOutcome::NoFootnotes);
     assert!(!v.return_to_body(), "not in a note: no-op");
     assert!(!v.dirty() && !v.can_undo(), "reading notes edits nothing");
 
@@ -57,6 +57,19 @@ fn footnote_insert_type_return_next_undo_and_round_trip() {
     // typing there continues the body sentence.
     assert!(v.return_to_body());
     assert_eq!(v.note_kind_at_caret(), None);
+    // Batch 449 (Dot PR #467 P3): with exactly one
+    // footnote, a walk that cannot move the caret
+    // is NoFurther, never NoFootnotes. Step onto
+    // the only reference first, then repeat.
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.next_footnote().unwrap(), NextFootnoteOutcome::Moved);
+    let only = v.paragraph_selection_bytes();
+    assert_eq!(
+        v.next_footnote().unwrap(),
+        NextFootnoteOutcome::NoFurther,
+        "one footnote, caret already on it"
+    );
+    assert_eq!(v.paragraph_selection_bytes(), only, "no move claimed");
     let content = v.content_revision();
     assert!(!v.return_to_body(), "already in the body");
     assert_eq!(v.content_revision(), content, "return is navigation");
@@ -69,11 +82,19 @@ fn footnote_insert_type_return_next_undo_and_round_trip() {
     assert!(v.return_to_body());
     v.nav("caret.docStart", false).unwrap();
     let content = v.content_revision();
-    assert!(v.next_footnote().unwrap());
+    assert_eq!(v.next_footnote().unwrap(), NextFootnoteOutcome::Moved);
     let first = v.paragraph_selection_bytes().1;
-    assert!(v.next_footnote().unwrap(), "second reference");
+    assert_eq!(
+        v.next_footnote().unwrap(),
+        NextFootnoteOutcome::Moved,
+        "second reference"
+    );
     assert!(v.paragraph_selection_bytes().1 > first);
-    assert!(v.next_footnote().unwrap(), "wraps to the first");
+    assert_eq!(
+        v.next_footnote().unwrap(),
+        NextFootnoteOutcome::Moved,
+        "wraps to the first"
+    );
     assert_eq!(v.paragraph_selection_bytes().1, first);
     assert_eq!(v.content_revision(), content, "next is navigation");
 
