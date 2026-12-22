@@ -37,6 +37,11 @@ pub struct FormatState {
     pub strike: bool,
     /// Uniform resolved double strikethrough (mixed is false).
     pub double_strike: bool,
+    /// Batch 481: uniform resolved outline
+    /// text effect (mixed is false), resolved
+    /// locally like double strikethrough
+    /// because `format.state` omits it.
+    pub outline: bool,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -20511,10 +20516,13 @@ impl DocumentView {
         Ok(())
     }
 
-    // Mirrors pinned engine cmd::format::resolved for this one unreported property.
+    // Mirrors pinned engine cmd::format::resolved for unreported boolean properties.
     // Column rows precede box/stream targets; waiting caret props precede the word;
     // sampling stops after the row or paragraph that exceeds 10,000 runs.
-    fn double_strike_state(&self) -> bool {
+    fn resolved_char_bool(
+        &self,
+        get: impl Fn(&wordcraft_engine::doc::resolve::ResolvedChar) -> bool,
+    ) -> bool {
         use wordcraft_engine::doc::{InlineObject, PartKind};
         let s = &self.session;
         let mut count = 0usize;
@@ -20530,20 +20538,12 @@ impl DocumentView {
                 let Some(p) = s.doc.para_at(&a) else { continue };
                 if a == b {
                     count += 1;
-                    all &= s
-                        .doc
-                        .styles
-                        .resolve_char(p.props.style.as_deref(), &p.mark)
-                        .double_strike;
+                    all &= get(&s.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark));
                 }
                 for (r, c) in p.run_ranges() {
                     if r.end > a.off && r.start < b.off {
                         count += 1;
-                        all &= s
-                            .doc
-                            .styles
-                            .resolve_char(p.props.style.as_deref(), c)
-                            .double_strike;
+                        all &= get(&s.doc.styles.resolve_char(p.props.style.as_deref(), c));
                     }
                 }
                 if count > 10_000 {
@@ -20608,11 +20608,7 @@ impl DocumentView {
                 for (r, c) in p.run_ranges() {
                     if r.end > from && r.start < to {
                         count += 1;
-                        all &= s
-                            .doc
-                            .styles
-                            .resolve_char(p.props.style.as_deref(), c)
-                            .double_strike;
+                        all &= get(&s.doc.styles.resolve_char(p.props.style.as_deref(), c));
                     }
                 }
                 if count > 10_000 {
@@ -20627,22 +20623,15 @@ impl DocumentView {
             if box_range.is_some()
                 && let Some(p) = p
             {
-                return s.doc.styles.resolve_char(style, &p.mark).double_strike;
+                return get(&s.doc.styles.resolve_char(style, &p.mark));
             }
-            return s
-                .doc
-                .styles
-                .resolve_char(style, &s.typing_props())
-                .double_strike;
+            return get(&s.doc.styles.resolve_char(style, &s.typing_props()));
         }
         let style = s
             .doc
             .para_at(&s.sel.focus)
             .and_then(|p| p.props.style.as_deref());
-        s.doc
-            .styles
-            .resolve_char(style, &s.typing_props())
-            .double_strike
+        get(&s.doc.styles.resolve_char(style, &s.typing_props()))
     }
 
     pub fn format_state(&mut self) -> FormatState {
@@ -20666,7 +20655,8 @@ impl DocumentView {
             caps: get("caps"),
             small_caps: get("smallCaps"),
             strike: get("strike"),
-            double_strike: self.double_strike_state(),
+            double_strike: self.resolved_char_bool(|r| r.double_strike),
+            outline: self.resolved_char_bool(|r| r.outline),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -20851,6 +20841,11 @@ impl DocumentView {
     /// Toolbar surface only; upstream declares no chord for this command.
     pub fn toggle_double_strikethrough(&mut self) -> Result<(), String> {
         self.run_formatting("format.doubleStrikethrough", serde_json::json!({}))
+    }
+
+    /// Toolbar surface only (batch 481); upstream declares no chord.
+    pub fn toggle_outline(&mut self) -> Result<(), String> {
+        self.run_formatting("format.outline", serde_json::json!({}))
     }
 
     pub fn toggle_strikethrough(&mut self) -> Result<(), String> {
@@ -38459,6 +38454,44 @@ mod tests {
     }
 
     #[test]
+    fn outline_selection_word_pending_and_history() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "outline".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_outline().unwrap();
+        assert!(v.format_state().outline);
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.undo().unwrap();
+        assert!(!v.format_state().outline);
+        v.redo().unwrap();
+        assert!(v.format_state().outline);
+        v.toggle_outline().unwrap();
+        assert!(!v.format_state().outline, "outline off");
+        v.toggle_outline().unwrap();
+        v.set_paragraph_selection_bytes(0, 10);
+        assert!(!v.format_state().outline, "mixed selection");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().outline, "neighbor unchanged");
+        v.set_paragraph_selection_bytes(2, 2);
+        assert!(v.format_state().outline, "word at caret");
+        v.session.pending = Some(wordcraft_engine::doc::props::CharProps {
+            outline: Some(false),
+            ..Default::default()
+        });
+        assert!(!v.format_state().outline, "waiting props override word");
+        v.session.pending = None;
+        v.set_paragraph_selection_bytes(6, 6);
+        v.toggle_outline().unwrap();
+        assert!(v.format_state().outline, "pending between words");
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(6, 7);
+        assert!(v.format_state().outline, "typed text inherits");
+        assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
     fn double_strike_multi_paragraph_and_column_rows() {
         use wordcraft_engine::ColumnBlock;
         use wordcraft_engine::doc::Document;
@@ -38554,6 +38587,34 @@ mod tests {
             assert!(v.format_state().double_strike, "selected box {text:?}");
             v.toggle_double_strikethrough().unwrap();
             assert!(!v.format_state().double_strike);
+        }
+    }
+
+    #[test]
+    fn outline_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "outline-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert!(!v.format_state().outline);
+            v.toggle_outline().unwrap();
+            assert!(v.format_state().outline, "selected box {text:?}");
+            v.toggle_outline().unwrap();
+            assert!(!v.format_state().outline);
         }
     }
 

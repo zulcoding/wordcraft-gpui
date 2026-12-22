@@ -191,6 +191,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "I" => ("Italic", "Italic", Some("Ctrl+I")),
         "U" => ("Underline", "Underline", Some("Ctrl+U")),
         "S2" => ("Double Strikethrough", "Double Strikethrough", None),
+        "Ou" => ("Outline", "Outline", None),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -37443,6 +37444,8 @@ LinksMode::AutoCorrect => {
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_underline(); s.apply_format(result, true); cx.notify(); })))
                     // Toolbar surface only: the engine declares no chord.
                     .child(toggle("S2", fmt.double_strike, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_double_strikethrough(); s.apply_format(result, true); cx.notify(); })))
+                    // Batch 481: toolbar surface only; no chord. Compact padding buys room for the new control.
+                    .child(toggle("Ou", fmt.outline, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_outline(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
@@ -37466,11 +37469,12 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(108.0))
-                            .px_3()
+                            .w(px(96.0))
+                            .px_1()
                             .py_1()
                             .rounded_md()
                             .overflow_hidden()
+                            .whitespace_nowrap()
                             .bg(if self.font_menu == Some(FontMenu::Family) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
                             .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
@@ -37497,11 +37501,12 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(108.0))
-                            .px_3()
+                            .w(px(96.0))
+                            .px_1()
                             .py_1()
                             .rounded_md()
                             .overflow_hidden()
+                            .whitespace_nowrap()
                             .bg(if self.font_menu == Some(FontMenu::EastAsianFamily) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
                             .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
@@ -37528,11 +37533,12 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w_20()
-                            .px_3()
+                            .w(px(64.0))
+                            .px_1()
                             .py_1()
                             .rounded_md()
                             .overflow_hidden()
+                            .whitespace_nowrap()
                             .bg(if self.font_menu == Some(FontMenu::Size) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
                             .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
@@ -45490,6 +45496,10 @@ mod tests {
         assert_eq!(control_spec("B").0, "Bold");
         assert_eq!(control_spec("I").0, "Italic");
         assert_eq!(control_spec("U").0, "Underline");
+        assert_eq!(
+            control_spec("Ou"),
+            ("Outline".into(), "Outline".into(), None)
+        );
         assert_eq!(
             control_spec("S2"),
             (
@@ -57080,10 +57090,20 @@ mod tests {
         let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
         cx.update(|window, cx| window.focus(&doc_focus, cx));
         cx.run_until_parked();
+        // Batch 481: make the document taller than the canvas even at low
+        // zoom, then place the caret at the top. The pan precondition must
+        // not depend on the sample length or toolbar/canvas height.
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            assert!(doc.insert_text(&"\nFixture paragraph".repeat(160)).unwrap());
+            doc.nav("caret.docStart", false).unwrap();
+        });
         // Pan both axes to the clamped edge at
-        // the given zoom mode; the page-one caret
-        // must end up above the viewport, so an
-        // accidental reveal would move scroll_y.
+        // the given zoom mode; the document-top
+        // caret must end up above the viewport,
+        // so an accidental reveal would move
+        // scroll_y.
         let pan_away = |cx: &mut gpui::VisualTestContext, fit: bool, zoom: f32| {
             view.update(cx, |shell, cx| {
                 shell.fit = fit;
@@ -75875,6 +75895,92 @@ mod tests {
         assert!(pressed(cx), "rendered active state");
         view.read_with(cx, |shell, _| {
             assert!(shell.doc.borrow_mut().format_state().double_strike);
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!pressed(cx));
+    }
+
+    /// Batch 481: toolbar-only outline; no engine chord is declared.
+    #[gpui::test]
+    fn toolbar_outline_toggle(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch481".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let pressed = |cx: &mut gpui::VisualTestContext| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let node = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|n| n["aria"]["label"] == "Outline")
+                .unwrap();
+            match node["aria"]["toggled"].as_str() {
+                Some("True") => true,
+                Some("False") => false,
+                other => panic!("unexpected toggled {other:?}"),
+            }
+        };
+        let toggle = cx.debug_bounds("toolbar-Ou").expect("toggle painted");
+        let underline = cx.debug_bounds("toolbar-U").expect("underline painted");
+        for selector in [
+            "toolbar-FontFamily",
+            "toolbar-EastAsianFontFamily",
+            "toolbar-FontSize",
+        ] {
+            let bounds = cx.debug_bounds(selector).expect("font control painted");
+            assert_eq!(
+                bounds.size.height, underline.size.height,
+                "{selector} stays single-line"
+            );
+            assert_eq!(
+                bounds.center().y,
+                underline.center().y,
+                "{selector} stays on the font row"
+            );
+        }
+        let subscript = cx.debug_bounds("toolbar-x₂").expect("subscript painted");
+        let color = cx
+            .debug_bounds("toolbar-UnderlineColor")
+            .expect("underline color painted");
+        let alignment = cx.debug_bounds("toolbar-Left").expect("alignment painted");
+        for bounds in [underline, subscript, color, alignment] {
+            assert_eq!(
+                toggle.center().y,
+                bounds.center().y,
+                "toolbar stays on one row"
+            );
+        }
+        assert!(!pressed(cx));
+        cx.simulate_click(
+            toggle.center(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(!pressed(cx), "modified click inert");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(pressed(cx), "rendered active state");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow_mut().format_state().outline);
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
         });
