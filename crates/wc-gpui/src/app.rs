@@ -212,6 +212,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Phonetic Guide — set ruby text over the selection",
             None,
         ),
+        "Sc" => (
+            "Character Scale",
+            "Character Scale — choose a scale preset",
+            None,
+        ),
         "Sp" => (
             "Character Spacing",
             "Character Spacing — choose a spacing preset",
@@ -587,6 +592,7 @@ enum FontMenu {
     Enclose,
     Phonetic,
     CharacterSpacing,
+    CharacterScale,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25441,6 +25447,65 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::CharacterScale => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, points) in [
+                        ("50", "50%", 50.0),
+                        ("66", "66%", 66.0),
+                        ("80", "80%", 80.0),
+                        ("90", "90%", 90.0),
+                        ("100", "100% (Normal)", 100.0),
+                        ("110", "110%", 110.0),
+                        ("120", "120%", 120.0),
+                        ("150", "150%", 150.0),
+                        ("200", "200%", 200.0),
+                    ] {
+                        let active = fmt.character_scale == Some(points);
+                        let selector = format!("character-scale-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Scale {label}"))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_character_scale(points);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 FontMenu::Phonetic => {
                     let field = &self.phonetic_field;
                     let shown = if let Some(range) = field.selected_range() {
@@ -37941,6 +38006,34 @@ LinksMode::AutoCorrect => {
                                 }
                             })),
                     )
+                    .child(
+                        div()
+                            .id("Sc")
+                            .debug_selector(|| "toolbar-Sc".to_string())
+                            .aria_label("Character Scale")
+                            .aria_expanded(self.font_menu == Some(FontMenu::CharacterScale))
+                            .tooltip(tooltip(control_spec("Sc").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::CharacterScale) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Sc")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if !modified_control_click(ev) {
+                                    s.toggle_font_menu(FontMenu::CharacterScale, window, cx);
+                                }
+                            })),
+                    )
                     .child(toggle("x₂", fmt.subscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
@@ -37964,7 +38057,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(84.0))
+                            .w(px(60.0))
                             .px_1()
                             .py_1()
                             .rounded_md()
@@ -76846,6 +76939,200 @@ mod tests {
             assert_eq!(
                 s.doc.borrow_mut().format_state().character_spacing,
                 Some(0.0)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn toolbar_character_scale_picker(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "scale".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        assert_eq!(
+            control_spec("Sc"),
+            (
+                "Character Scale".into(),
+                "Character Scale — choose a scale preset".into(),
+                None,
+            )
+        );
+        let button = cx.debug_bounds("toolbar-Sc").unwrap();
+        let underline = cx.debug_bounds("toolbar-U").unwrap();
+        for selector in [
+            "toolbar-Ph",
+            "toolbar-Left",
+            "toolbar-FontFamily",
+            "toolbar-EastAsianFontFamily",
+            "toolbar-FontSize",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert_eq!(bounds.center().y, button.center().y, "{selector}");
+            if selector.contains("Font") {
+                assert_eq!(bounds.size.height, underline.size.height, "{selector}");
+            }
+        }
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str, modifiers| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), modifiers);
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut gpui::VisualTestContext, expected: Option<&str>| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            for name in [
+                "50%",
+                "66%",
+                "80%",
+                "90%",
+                "100% (Normal)",
+                "110%",
+                "120%",
+                "150%",
+                "200%",
+            ] {
+                let label = format!("Scale {name}");
+                let nodes: Vec<_> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|n| n["aria"]["label"] == label)
+                    .collect();
+                assert_eq!(nodes.len(), 1, "{label}");
+                assert_eq!(
+                    nodes[0]["aria"]["selected"].as_bool(),
+                    Some(expected == Some(name)),
+                    "{label}"
+                );
+            }
+        };
+        let normal = gpui::Modifiers::default();
+        let modified = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        click(cx, "toolbar-Sc", modified);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, Some("100% (Normal)"));
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-scale-110", modified);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.font_menu),
+            Some(FontMenu::CharacterScale)
+        );
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_scale,
+                Some(100.0)
+            );
+        });
+        click(cx, "character-scale-110", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_scale,
+                Some(110.0)
+            );
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+        });
+        click(cx, "toolbar-Sc", normal);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let node = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["label"] == "Scale 110%")
+            .unwrap();
+        assert_eq!(node["aria"]["selected"].as_bool(), Some(true));
+        selected(cx, Some("110%"));
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-scale-110", normal);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.doc.borrow().content_revision()),
+            revision
+        );
+
+        // Reopen on a different target, then on a mixed selection.
+        view.update(cx, |s, cx| {
+            s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, Some("100% (Normal)"));
+        click(cx, "toolbar-Sc", normal);
+        view.update(cx, |s, cx| {
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |s, _| s.doc.borrow_mut().format_state().character_scale),
+            None
+        );
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Sc", normal);
+
+        // A valid value between presets must not select the nearest one.
+        view.update(cx, |s, cx| {
+            let mut doc = s.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(6, 10);
+            assert!(doc.set_character_scale(75.0).unwrap());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |s, _| s.doc.borrow_mut().format_state().character_scale),
+            Some(75.0)
+        );
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Sc", normal);
+
+        view.update(cx, |s, cx| {
+            let mut doc = Document::from_text("protected");
+            doc.settings.protection = Some("readOnly".into());
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                doc,
+                "protected".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 9);
+            s.status = "unrelated earlier status".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Sc", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-scale-110", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, Some(FontMenu::CharacterScale));
+            assert!(s.status.contains("format.scale"));
+            assert!(s.status.contains("protected"));
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "protected");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 9));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_scale,
+                Some(100.0)
             );
         });
     }

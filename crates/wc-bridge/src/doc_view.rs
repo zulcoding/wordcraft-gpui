@@ -79,6 +79,7 @@ pub struct FormatState {
     pub emphasis_mark: Option<EmphasisMark>,
     /// Uniform character spacing in points; `None` means mixed or unreported.
     pub character_spacing: Option<f32>,
+    pub character_scale: Option<f32>,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -132,6 +133,7 @@ impl Default for FormatState {
             engrave: false,
             emphasis_mark: Some(EmphasisMark::None),
             character_spacing: Some(0.0),
+            character_scale: Some(100.0),
             hidden: false,
             highlight: None,
             superscript: false,
@@ -20584,14 +20586,22 @@ impl DocumentView {
     // Mirrors pinned engine cmd::format::resolved for unreported boolean properties.
     // Column rows precede box/stream targets; waiting caret props precede the word;
     // sampling stops after the row or paragraph that exceeds 10,000 runs.
-    fn resolved_char_bool(
+    fn resolved_char_uniform<T: Copy + PartialEq>(
         &self,
-        get: impl Fn(&wordcraft_engine::doc::resolve::ResolvedChar) -> bool,
-    ) -> bool {
+        get: impl Fn(&wordcraft_engine::doc::resolve::ResolvedChar) -> T,
+    ) -> Option<T> {
         use wordcraft_engine::doc::{InlineObject, PartKind};
         let s = &self.session;
         let mut count = 0usize;
-        let mut all = true;
+        let mut value = None;
+        let mut mixed = false;
+        fn add<T: Copy + PartialEq>(value: &mut Option<T>, mixed: &mut bool, v: T) {
+            if let Some(previous) = *value {
+                *mixed |= previous != v;
+            } else {
+                *value = Some(v);
+            }
+        }
         if let Some(segments) = s.column_segments() {
             let cells = s.cell_range().is_some();
             for (a, b) in segments {
@@ -20603,12 +20613,20 @@ impl DocumentView {
                 let Some(p) = s.doc.para_at(&a) else { continue };
                 if a == b {
                     count += 1;
-                    all &= get(&s.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark));
+                    add(
+                        &mut value,
+                        &mut mixed,
+                        get(&s.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark)),
+                    );
                 }
                 for (r, c) in p.run_ranges() {
                     if r.end > a.off && r.start < b.off {
                         count += 1;
-                        all &= get(&s.doc.styles.resolve_char(p.props.style.as_deref(), c));
+                        add(
+                            &mut value,
+                            &mut mixed,
+                            get(&s.doc.styles.resolve_char(p.props.style.as_deref(), c)),
+                        );
                     }
                 }
                 if count > 10_000 {
@@ -20616,7 +20634,7 @@ impl DocumentView {
                 }
             }
             if count != 0 {
-                return all;
+                return if mixed { None } else { value };
             }
         }
         let box_range = wordcraft_engine::cmd::objects::object_selection(s).and_then(|(_, obj)| {
@@ -20673,7 +20691,11 @@ impl DocumentView {
                 for (r, c) in p.run_ranges() {
                     if r.end > from && r.start < to {
                         count += 1;
-                        all &= get(&s.doc.styles.resolve_char(p.props.style.as_deref(), c));
+                        add(
+                            &mut value,
+                            &mut mixed,
+                            get(&s.doc.styles.resolve_char(p.props.style.as_deref(), c)),
+                        );
                     }
                 }
                 if count > 10_000 {
@@ -20681,22 +20703,29 @@ impl DocumentView {
                 }
             }
             if count != 0 {
-                return all;
+                return if mixed { None } else { value };
             }
             let p = s.doc.para_at(&a);
             let style = p.and_then(|p| p.props.style.as_deref());
             if box_range.is_some()
                 && let Some(p) = p
             {
-                return get(&s.doc.styles.resolve_char(style, &p.mark));
+                return Some(get(&s.doc.styles.resolve_char(style, &p.mark)));
             }
-            return get(&s.doc.styles.resolve_char(style, &s.typing_props()));
+            return Some(get(&s.doc.styles.resolve_char(style, &s.typing_props())));
         }
         let style = s
             .doc
             .para_at(&s.sel.focus)
             .and_then(|p| p.props.style.as_deref());
-        get(&s.doc.styles.resolve_char(style, &s.typing_props()))
+        Some(get(&s.doc.styles.resolve_char(style, &s.typing_props())))
+    }
+
+    fn resolved_char_bool(
+        &self,
+        get: impl Fn(&wordcraft_engine::doc::resolve::ResolvedChar) -> bool,
+    ) -> bool {
+        self.resolved_char_uniform(get).unwrap_or(false)
     }
 
     pub fn format_state(&mut self) -> FormatState {
@@ -20734,6 +20763,7 @@ impl DocumentView {
                 _ => None,
             },
             character_spacing: v.get("spacing").and_then(|x| x.as_f64()).map(|x| x as f32),
+            character_scale: self.resolved_char_uniform(|r| r.scale),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -21181,6 +21211,21 @@ impl DocumentView {
             EncloseShape::Diamond => Some("diamond"),
         };
         self.run_formatting("format.enclose", serde_json::json!({"shape": value}))?;
+        Ok(true)
+    }
+
+    /// Set character scale, refusing protected and invalid targets before dispatch.
+    pub fn set_character_scale(&mut self, percent: f32) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("format.scale", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if !percent.is_finite() || !(1.0..=600.0).contains(&percent) {
+            return Err("Character scale must be between 1 and 600 percent".into());
+        }
+        if self.character_target_matches(|r| r.scale == percent) {
+            return Ok(false);
+        }
+        self.run_formatting("format.scale", serde_json::json!({"percent": percent}))?;
         Ok(true)
     }
 
@@ -39402,6 +39447,61 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "spacing".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_bold().unwrap();
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert!(v.format_state().bold);
+        assert_eq!(v.format_state().character_scale, Some(110.0));
+        assert!(v.set_character_scale(120.0).unwrap());
+        v.undo().unwrap();
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        assert!(!v.set_character_scale(110.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        v.redo().unwrap();
+        assert_eq!(v.format_state().character_scale, Some(120.0));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 601.0] {
+            let revision = v.content_revision();
+            assert!(v.set_character_scale(invalid).is_err());
+            assert_eq!(v.format_state().character_scale, Some(120.0));
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+        }
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().character_scale, None);
+        assert!(v.set_character_scale(80.0).unwrap());
+        assert_eq!(v.format_state().character_scale, Some(80.0));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().character_scale, None);
+        v.set_paragraph_selection_bytes(8, 8);
+        assert!(v.set_character_scale(150.0).unwrap());
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().character_scale, Some(150.0));
+        v.set_paragraph_selection_bytes(5, 5);
+        assert!(v.set_character_scale(90.0).unwrap());
+        assert!(!v.set_character_scale(90.0).unwrap());
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(5, 6);
+        assert_eq!(v.format_state().character_scale, Some(90.0));
+        assert_eq!(v.body_text(), "alphaX beta");
+
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_character_scale(100.0).is_err());
+        assert!(v.set_character_scale(110.0).is_err());
+        assert_eq!(v.content_revision(), revision);
+    }
+
+    #[test]
     fn emphasis_mark_picker_presets_and_noop() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "picker".into());
@@ -39937,6 +40037,37 @@ mod tests {
             let revision = v.content_revision();
             let selection = v.session.sel.clone();
             assert!(!v.set_character_spacing(1.0).unwrap());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.session.sel, selection);
+        }
+    }
+
+    #[test]
+    fn character_scale_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "spacing-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert_eq!(v.format_state().character_scale, Some(100.0));
+            assert!(v.set_character_scale(110.0).unwrap());
+            assert_eq!(v.format_state().character_scale, Some(110.0), "{text:?}");
+            let revision = v.content_revision();
+            let selection = v.session.sel.clone();
+            assert!(!v.set_character_scale(110.0).unwrap());
             assert_eq!(v.content_revision(), revision);
             assert_eq!(v.session.sel, selection);
         }
