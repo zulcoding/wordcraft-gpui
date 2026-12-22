@@ -6171,6 +6171,19 @@ pub enum NextFootnoteOutcome {
     NoFurther,
 }
 
+/// The document views Word binds to Ctrl+Alt+P/O/N
+/// (batch 450): Print Layout, Outline, and Draft.
+/// Web and Read have no chord in the engine and no
+/// shell route yet, so they are not named here; a
+/// session standing in one reads as `None`, and
+/// setting any named view from there still acts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewModeKind {
+    Print,
+    Outline,
+    Draft,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteEntry {
     pub id: u32,
@@ -32982,6 +32995,48 @@ impl DocumentView {
         Ok(value)
     }
 
+    /// The standing document view when it is one of
+    /// the chord-bound three (batch 450); Web/Read
+    /// read as `None`.
+    pub fn view_mode(&self) -> Option<ViewModeKind> {
+        use wordcraft_engine::layout::ViewMode;
+        match self.session.view.mode {
+            ViewMode::Print => Some(ViewModeKind::Print),
+            ViewMode::Outline => Some(ViewModeKind::Outline),
+            ViewMode::Draft => Some(ViewModeKind::Draft),
+            ViewMode::Web | ViewMode::Read => None,
+        }
+    }
+
+    /// Switch the document view (batch 450, engine
+    /// `view.printLayout` / `view.outline` /
+    /// `view.draft`, Word's Ctrl+Alt+P/O/N): the
+    /// engine declares all three chords, but the
+    /// shell never wired them, so they did nothing
+    /// in the document and Print Layout was the
+    /// only view reachable. A view preference, not
+    /// a document edit — no undo step, no dirty
+    /// flag, no content revision — but the layout
+    /// reflows (Outline/Draft lay out as one
+    /// window-wide flow), so the layout refreshes
+    /// and the paint generation bumps, like the
+    /// marks toggle; setting the standing view is
+    /// a no-op. Returns whether the view changed.
+    pub fn set_view_mode(&mut self, mode: ViewModeKind) -> Result<bool, String> {
+        if self.view_mode() == Some(mode) {
+            return Ok(false);
+        }
+        let id = match mode {
+            ViewModeKind::Print => "view.printLayout",
+            ViewModeKind::Outline => "view.outline",
+            ViewModeKind::Draft => "view.draft",
+        };
+        self.run(id, serde_json::json!({}))?;
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(true)
+    }
+
     // --- Forms (batch 32): the engine's `developer.*`
     // content controls — insert each kind, properties,
     // the control at the caret, tick a check box,
@@ -37606,6 +37661,36 @@ mod tests {
         let state = v.toggle_mail_merge_preview().unwrap();
         assert!(!state.preview);
         assert!(v.body_text().contains("«FirstName»"), "{}", v.body_text());
+    }
+
+    /// Batch 450: document view switch through
+    /// the bridge — Print/Outline/Draft flip the
+    /// engine view and repaint, re-applying the
+    /// standing view is a no-op, and content,
+    /// revision, and dirty stand exact.
+    #[test]
+    fn set_view_mode_switches_and_reapply_noops() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch450".into());
+        let revision = v.content_revision();
+        let paint = v.paint_generation();
+        assert_eq!(v.view_mode(), Some(ViewModeKind::Print));
+        assert!(
+            !v.set_view_mode(ViewModeKind::Print).unwrap(),
+            "re-apply no-ops"
+        );
+        assert_eq!(v.paint_generation(), paint, "no-op moves no paint");
+        assert!(v.set_view_mode(ViewModeKind::Outline).unwrap());
+        assert_eq!(v.view_mode(), Some(ViewModeKind::Outline));
+        assert!(v.paint_generation() > paint, "switch moves paint");
+        assert!(v.set_view_mode(ViewModeKind::Draft).unwrap());
+        assert_eq!(v.view_mode(), Some(ViewModeKind::Draft));
+        assert!(v.set_view_mode(ViewModeKind::Print).unwrap());
+        assert_eq!(v.view_mode(), Some(ViewModeKind::Print));
+        assert_eq!(v.content_revision(), revision, "switch bumps no revision");
+        assert_eq!(v.body_text(), "alpha beta", "switch edits no text");
+        assert!(!v.dirty(), "switch dirties nothing");
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
