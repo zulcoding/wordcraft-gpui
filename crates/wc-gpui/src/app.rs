@@ -753,6 +753,42 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
             });
         }
     }
+    // Ctrl+Shift+D/T/P (batch 466) insert
+    // DATE/TIME/PAGE fields on macOS alone
+    // (engine insert.dateField/timeField/
+    // pageField declare mac_or Ctrl+Shift+…
+    // there, Alt+Shift+… elsewhere; batch
+    // 414 wired only the Alt form, so on
+    // macOS the Control form fell into the
+    // cmd_mod double-underline / hanging /
+    // font-size acts, whose macOS chords
+    // are Cmd+Shift+D/T/P). Exact control
+    // and Shift, no Alt or platform —
+    // Cmd+Shift+D/T/P keep those acts,
+    // Ctrl+Alt+Shift+D/T/P stay inert, and
+    // off macOS Ctrl+Shift+D/T/P keep the
+    // acts as before.
+    if cfg!(target_os = "macos")
+        && m.control
+        && !m.platform
+        && !m.alt
+        && m.shift
+        && matches!(ks.key.as_str(), "d" | "t" | "p")
+    {
+        return Some(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    alt: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                key: ks.key.clone(),
+                key_char: None,
+            },
+            is_held: ev.is_held,
+            prefer_character_input: false,
+        });
+    }
     // Alt+F2 (batch 465) is Save As off
     // macOS alone: Alt without control,
     // platform, or Shift — Alt+Shift+F2
@@ -21480,11 +21516,13 @@ impl Shell {
         // the panel's by construction. One field
         // per deliberate press: a held chord's
         // key-repeat would stack fields at repeat
-        // rate. Ctrl+Shift+D/T/P stay double
-        // underline / hanging indent / size —
-        // Word for Mac's variants are not taken
-        // over the Windows chords this shell
-        // already wires.
+        // rate. Off macOS Ctrl+Shift+D/T/P stay
+        // double underline / hanging indent /
+        // size; on macOS word_alias_key
+        // (batch 466) normalizes that exact
+        // Control form to this Alt twin, since
+        // the acts' macOS chords are
+        // Cmd+Shift+D/T/P.
         if extend && ks.modifiers.alt && !cmd_mod {
             let kind = match ks.key.as_str() {
                 "d" => Some(FieldKind::Date),
@@ -76302,10 +76340,18 @@ mod tests {
         // a repeat press keeps it (the engine
         // sets the named style, plain Ctrl+U
         // is the toggle).
-        cx.simulate_keystrokes("ctrl-shift-d");
+        // Mod+Shift+D: Cmd on macOS, where
+        // Ctrl+Shift+D is the DATE field
+        // (batch 466).
+        let double_chord = if cfg!(target_os = "macos") {
+            "cmd-shift-d"
+        } else {
+            "ctrl-shift-d"
+        };
+        cx.simulate_keystrokes(double_chord);
         cx.run_until_parked();
         assert_eq!(underline(cx), Some("double"));
-        cx.simulate_keystrokes("ctrl-shift-d");
+        cx.simulate_keystrokes(double_chord);
         cx.run_until_parked();
         assert_eq!(underline(cx), Some("double"), "repeat keeps double");
         cx.simulate_keystrokes("ctrl-shift-w");
@@ -76591,11 +76637,19 @@ mod tests {
         cx.simulate_keystrokes("ctrl-t");
         cx.run_until_parked();
         assert_eq!((geometry(cx).0, geometry(cx).1), (72.0, -36.0));
-        cx.simulate_keystrokes("ctrl-shift-t");
+        // Mod+Shift+T: Cmd on macOS, where
+        // Ctrl+Shift+T is the TIME field
+        // (batch 466).
+        let unhang_chord = if cfg!(target_os = "macos") {
+            "cmd-shift-t"
+        } else {
+            "ctrl-shift-t"
+        };
+        cx.simulate_keystrokes(unhang_chord);
         cx.run_until_parked();
         assert_eq!((geometry(cx).0, geometry(cx).1), (36.0, 0.0));
-        cx.simulate_keystrokes("ctrl-shift-t");
-        cx.simulate_keystrokes("ctrl-shift-t");
+        cx.simulate_keystrokes(unhang_chord);
+        cx.simulate_keystrokes(unhang_chord);
         cx.run_until_parked();
         assert_eq!(
             (geometry(cx).0, geometry(cx).1),
@@ -79972,14 +80026,22 @@ mod tests {
             Some(FontMenu::Family),
             "ctrl-shift-f opens family"
         );
-        cx.simulate_keystrokes("ctrl-shift-p");
+        // Mod+Shift+P: Cmd on macOS, where
+        // Ctrl+Shift+P is the PAGE field
+        // (batch 466).
+        let size_chord = if cfg!(target_os = "macos") {
+            "cmd-shift-p"
+        } else {
+            "ctrl-shift-p"
+        };
+        cx.simulate_keystrokes(size_chord);
         cx.run_until_parked();
         assert_eq!(
             menu(cx),
             Some(FontMenu::Size),
             "ctrl-shift-p switches to size"
         );
-        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.simulate_keystrokes(size_chord);
         cx.run_until_parked();
         assert_eq!(menu(cx), None, "same chord closes");
 
@@ -80003,7 +80065,7 @@ mod tests {
         let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
         cx.update(|window, cx| window.focus(&doc_focus, cx));
         cx.run_until_parked();
-        for chord in ["ctrl-shift-f", "ctrl-shift-p"] {
+        for chord in ["ctrl-shift-f", size_chord] {
             view.update(cx, |shell, _| shell.status = "sentinel".into());
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
@@ -80079,9 +80141,15 @@ mod tests {
             );
         });
 
-        // Ctrl+Shift+D stays double underline on
-        // the standing selection, no menu.
-        cx.simulate_keystrokes("ctrl-shift-d");
+        // Mod+Shift+D stays double underline on
+        // the standing selection, no menu
+        // (Cmd on macOS; Ctrl+Shift+D there
+        // is the DATE field, batch 466).
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-shift-d"
+        } else {
+            "ctrl-shift-d"
+        });
         cx.run_until_parked();
         assert_eq!(menu(cx), None, "ctrl-shift-d opens no menu");
         view.read_with(cx, |shell, _| {
@@ -82311,6 +82379,114 @@ mod tests {
                     "guarded Alt+F2 bumps no revision"
                 );
             });
+        }
+    }
+
+    /// Batch 466: Ctrl+Shift+D/T/P insert
+    /// DATE/TIME/PAGE fields on macOS (Word
+    /// for Mac; the engine declares
+    /// insert.dateField/timeField/pageField
+    /// mac_or Ctrl+Shift+… there,
+    /// Alt+Shift+… elsewhere, batch 414).
+    /// Off macOS the Control form keeps
+    /// double underline / hanging / size and
+    /// inserts no field; inexact variants
+    /// insert nothing anywhere.
+    #[gpui::test]
+    fn ctrl_shift_dtp_fields_macos_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch466".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let fields = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| shell.doc.borrow_mut().fields_state().body_fields)
+        };
+        assert_eq!(fields(cx), 0, "no field stands");
+
+        // Inexact variants insert no field
+        // on any platform.
+        for chord in ["ctrl-alt-shift-d", "ctrl-alt-shift-t", "ctrl-alt-shift-p"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(fields(cx), 0, "{chord} inserts no field");
+        }
+
+        if cfg!(target_os = "macos") {
+            for (chord, instr, count) in [
+                ("ctrl-shift-p", "PAGE", 1),
+                ("ctrl-shift-d", "DATE", 2),
+                ("ctrl-shift-t", "TIME", 3),
+            ] {
+                cx.simulate_keystrokes(chord);
+                cx.run_until_parked();
+                assert_eq!(fields(cx), count, "{chord} inserts one field on macOS");
+                view.read_with(cx, |shell, _| {
+                    assert_eq!(
+                        shell.status,
+                        format!("Inserted {{ {instr} }} field"),
+                        "{chord} status names the field"
+                    );
+                });
+            }
+            // Held repeat stacks no second
+            // field (the twin's
+            // deliberate-press rule).
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("ctrl-shift-d").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            assert_eq!(fields(cx), 3, "held Ctrl+Shift+D inserts nothing");
+            // Behind an open comments panel
+            // it waits for Esc like its
+            // Alt+Shift+D twin.
+            cx.simulate_keystrokes("ctrl-alt-m");
+            cx.run_until_parked();
+            let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes("ctrl-shift-d");
+            cx.run_until_parked();
+            assert_eq!(fields(cx), 3, "guarded chord inserts nothing");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "ctrl-shift-d waits for Esc on macOS"
+                );
+                assert!(shell.comments_panel.is_some(), "panel stands");
+            });
+        } else {
+            // Off macOS the Control form
+            // keeps its acts and inserts no
+            // field; the Alt form (batch
+            // 414) remains the field chord.
+            for chord in ["ctrl-shift-d", "ctrl-shift-t", "ctrl-shift-p"] {
+                cx.simulate_keystrokes(chord);
+                cx.run_until_parked();
+                assert_eq!(fields(cx), 0, "{chord} inserts no field off macOS");
+            }
         }
     }
 }
