@@ -70,6 +70,18 @@ pub struct FormatState {
     pub shading: Option<u32>,
 }
 
+/// Batch 476/477: the one character-shading
+/// colour the toolbar button shows and
+/// applies (`FFF2CC`, the upstream front
+/// end's default last shading). The button
+/// reads pressed only when the selection
+/// uniformly carries exactly this colour —
+/// any other standing colour is replaced
+/// by it on click, not cleared — so the
+/// bridge toggle and the shell pressed
+/// state share this one constant.
+pub const CHARACTER_SHADING_SHOWN_COLOUR: u32 = 0xFFF2CC;
+
 /// Font color on the toolbar (batch 12): `Auto` is the
 /// document's automatic text color, `Rgb` an explicit
 /// `0xRRGGBB` value.
@@ -20772,7 +20784,7 @@ impl DocumentView {
     /// inherited from a character style
     /// stays, as with the border toggle.
     pub fn toggle_character_shading(&mut self) -> Result<(), String> {
-        const SHOWN: u32 = 0xFFF2CC;
+        const SHOWN: u32 = CHARACTER_SHADING_SHOWN_COLOUR;
         if self.format_state().shading == Some(SHOWN) {
             self.run_formatting(
                 "format.shading",

@@ -24,7 +24,8 @@ use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
     AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
     BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
-    CaptionOptions, ChangedLinesChoice, CitationStyle, CommentEntry, CompareSettings,
+    CaptionOptions, ChangedLinesChoice, CHARACTER_SHADING_SHOWN_COLOUR, CitationStyle,
+    CommentEntry, CompareSettings,
     CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DictionaryPersistence, DocFormat,
     DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView,
     EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState,
@@ -157,6 +158,17 @@ fn contrast_ratio(a: u32, b: u32) -> f32 {
 /// "B button" for Bold — and every control explains itself
 /// on hover with its shortcut where one exists. Unknown
 /// labels fall back to themselves, never to empty.
+/// Batch 477 (Dot PR #495 P3): the Sh toggle
+/// reads pressed only for the exact shown
+/// colour it applies. Any other standing
+/// colour (or none, or mixed) is unpressed,
+/// because clicking then applies FFF2CC —
+/// replacing that colour — rather than
+/// clearing it.
+fn character_shading_pressed(shading: Option<u32>) -> bool {
+    shading == Some(CHARACTER_SHADING_SHOWN_COLOUR)
+}
+
 fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
     let (name, tip, shortcut): (&str, &str, Option<&'static str>) = match label {
         "Open" => ("Open document", "Open a .docx or .md document", None),
@@ -181,7 +193,16 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
-        "Sh" => ("Character Shading", "Character Shading", None),
+        // Batch 477 (Dot PR #495 P3): name the one
+        // shown colour and both click outcomes — a
+        // selection in another colour is replaced
+        // by FFF2CC, not cleared, so a bare
+        // "Character Shading" tooltip overclaimed.
+        "Sh" => (
+            "Character Shading",
+            "Character Shading FFF2CC — click to apply, click again to clear",
+            None,
+        ),
         "PF" => (
             "Paste Formatting",
             "Paste Formatting (Ctrl+Shift+C copies formatting)",
@@ -37402,7 +37423,7 @@ LinksMode::AutoCorrect => {
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
-                    .child(toggle("Sh", fmt.shading.is_some(), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_shading(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("Sh", character_shading_pressed(fmt.shading), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_shading(); s.apply_format(result, true); cx.notify(); })))
                     .child(button("PF").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().paste_formatting(); s.apply_format(result, true); cx.notify(); })))
                     .child(button("⌫").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().clear_all_formatting(); s.apply_format_changed(result); cx.notify(); })))
                     .child(
@@ -45329,6 +45350,11 @@ mod tests {
         assert_eq!(control_spec("[A]").0, "Character Border");
         assert_eq!(control_spec("[A]").2, None);
         assert_eq!(control_spec("Sh").0, "Character Shading");
+        assert_eq!(
+            control_spec("Sh").1,
+            "Character Shading FFF2CC — click to apply, click again to clear",
+            "tooltip names the shown colour and both outcomes"
+        );
         assert_eq!(control_spec("Sh").2, None);
         assert_eq!(control_spec("PF").0, "Paste Formatting");
         assert_eq!(control_spec("PF").2, None);
@@ -75694,14 +75720,55 @@ mod tests {
             cx.run_until_parked();
         };
 
+        assert!(
+            !character_shading_pressed(state(cx).shading),
+            "unshaded selection: Sh unpressed"
+        );
         click(cx, "toolbar-Sh");
         assert_eq!(
             state(cx).shading,
             Some(0xFFF2CC),
             "Sh shades the selection with the shown colour"
         );
+        assert!(
+            character_shading_pressed(state(cx).shading),
+            "shown colour standing: Sh pressed"
+        );
         click(cx, "toolbar-Sh");
         assert_eq!(state(cx), Default::default(), "second Sh click clears");
+        // Batch 477 (Dot PR #495 P3): a selection
+        // shaded another colour reads unpressed —
+        // clicking replaces it with FFF2CC, it
+        // does not clear — and only then pressed.
+        view.update(cx, |shell, cx| {
+            shell
+                .doc
+                .borrow_mut()
+                .run(
+                    "format.shading",
+                    serde_json::json!({ "color": "FF0000" }),
+                )
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(state(cx).shading, Some(0xFF0000), "red shading standing");
+        assert!(
+            !character_shading_pressed(state(cx).shading),
+            "red selection: Sh unpressed, click applies FFF2CC"
+        );
+        click(cx, "toolbar-Sh");
+        assert_eq!(
+            state(cx).shading,
+            Some(0xFFF2CC),
+            "click on red replaces with the shown colour, not clear"
+        );
+        assert!(
+            character_shading_pressed(state(cx).shading),
+            "shown colour standing again: Sh pressed"
+        );
+        click(cx, "toolbar-Sh");
+        assert_eq!(state(cx), Default::default(), "next Sh click clears");
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
