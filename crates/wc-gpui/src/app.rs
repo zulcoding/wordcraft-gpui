@@ -19790,7 +19790,14 @@ impl Shell {
                 // mark entry either way.
                 "d" | "t" | "p" | "i" => extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
-                "=" | "f8" => !extend && ks.modifiers.alt,
+                "=" => !extend && ks.modifiers.alt,
+                // Plain F8 extend selection (batch
+                // 429) moves the selection behind an
+                // open panel, so it waits for Esc
+                // like F4; Alt+F8 macros already
+                // waited on the same arm. Shift+F8
+                // stays unbound and unguarded.
+                "f8" => !extend,
                 // Alt+Backspace / Alt+Delete
                 // delete by word since batch
                 // 418: edits, so they wait for
@@ -20309,6 +20316,31 @@ impl Shell {
             if !ev.is_held {
                 let before = self.caret_state();
                 let result = self.doc.borrow_mut().repeat_last();
+                self.apply_format_moved(result, before);
+            }
+            cx.notify();
+            return;
+        }
+        // Extend Selection (Word: F8, batch 429):
+        // each deliberate press grows the
+        // selection one unit — word, sentence,
+        // paragraph, document. The engine
+        // declares select.extend on this chord,
+        // but the shell never wired it, so plain
+        // F8 did nothing in the document. One
+        // growth per deliberate press: a held
+        // repeat would run to the whole document
+        // at repeat rate. Pure navigation —
+        // reveal only when the selection moves.
+        // Shift/Ctrl F8 stay unbound, Alt+F8
+        // stays macros, Ctrl+Shift+F8 stays
+        // column selection (batch 427), and the
+        // panel guard makes it wait for Esc
+        // behind an open panel.
+        if ks.key == "f8" && !extend && !cmd_mod && !ks.modifiers.alt {
+            if !ev.is_held {
+                let before = self.caret_state();
+                let result = self.doc.borrow_mut().extend_selection();
                 self.apply_format_moved(result, before);
             }
             cx.notify();
@@ -20931,8 +20963,10 @@ impl Shell {
                 // (below). A toggle, so once per
                 // deliberate press — a held repeat
                 // would flip the mode at repeat
-                // rate. Plain/Shift/Ctrl F8 stay
-                // unbound, Alt+F8 stays macros,
+                // rate. Shift/Ctrl F8 stay
+                // unbound, plain F8 is extend
+                // selection (batch 429), Alt+F8
+                // stays macros,
                 // and the panel guard makes it
                 // wait for Esc behind an open
                 // panel.
@@ -76458,6 +76492,120 @@ mod tests {
             );
         });
         assert_eq!(state(cx).3, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 429: plain F8 extend selection
+    /// (Word; the engine declares select.extend
+    /// on the chord). Each deliberate press
+    /// grows word → sentence → paragraph →
+    /// document, a held repeat grows nothing,
+    /// Shift/Ctrl F8 stay unbound, and behind
+    /// an open panel the chord waits for Esc.
+    #[gpui::test]
+    fn f8_extend_selection(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Alpha beta. Gamma delta.\nEpsilon zeta."),
+                "batch429".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            for _ in 0..7 {
+                shell.doc.borrow_mut().nav("caret.right", false).unwrap();
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                (
+                    shell.doc.borrow().selected_text(),
+                    shell.doc.borrow().content_revision(),
+                )
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = selected(cx).1;
+
+        // Each deliberate press grows one unit.
+        let mut grown = Vec::new();
+        for _ in 0..4 {
+            cx.simulate_keystrokes("f8");
+            cx.run_until_parked();
+            grown.push(selected(cx).0);
+        }
+        assert!(grown[0].contains("beta"), "word first: {grown:?}");
+        assert!(
+            grown[1].contains("Alpha") && grown[1].contains("beta"),
+            "then the sentence: {grown:?}"
+        );
+        assert!(
+            grown[2].contains("Gamma") && !grown[2].contains("Epsilon"),
+            "then the paragraph: {grown:?}"
+        );
+        assert!(
+            grown[3].contains("Alpha") && grown[3].contains("Epsilon"),
+            "then the document: {grown:?}"
+        );
+        assert_eq!(selected(cx).1, revision, "pure navigation");
+
+        // Held repeat and inexact variants grow
+        // nothing further.
+        held(cx, "f8");
+        for chord in ["shift-f8", "ctrl-f8"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(selected(cx).0, grown[3], "held/inexact stand");
+
+        // Behind an open comments panel with the
+        // document focused, plain F8 waits for
+        // Esc like the other navigation chords.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("f8");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "f8 waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert!(
+                !shell.doc.borrow().has_selection(),
+                "guarded chord selects nothing"
+            );
+        });
+        assert_eq!(selected(cx).1, revision, "guarded chord bumps no revision");
     }
 
     /// Batch 428 (Dot PR #446 P3): a zero-width

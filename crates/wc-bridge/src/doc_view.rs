@@ -20070,6 +20070,17 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Extend Selection (batch 429, Word F8;
+    /// engine `select.extend`): each press grows
+    /// the selection one unit — word, sentence,
+    /// paragraph, then the whole document. Pure
+    /// navigation: the document, its revision,
+    /// and the undo history stand exact.
+    pub fn extend_selection(&mut self) -> Result<(), String> {
+        self.run("select.extend", serde_json::json!({}))?;
+        Ok(())
+    }
+
     /// Batch 428 (Dot PR #446 P3): a zero-width
     /// column block — extended down a line with
     /// no horizontal move — has differing stream
