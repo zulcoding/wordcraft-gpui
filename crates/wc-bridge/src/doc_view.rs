@@ -37502,11 +37502,22 @@ mod tests {
         v.toggle_highlight().unwrap();
         v.insert_text("Z").unwrap();
         assert_eq!(v.body_text(), "alpha beZta");
-        v.set_paragraph_selection_bytes(6, 10);
+        // Prefix and suffix asserted apart:
+        // a mixed selection also reports
+        // highlight None, so one range over
+        // the whole word could not prove the
+        // standing characters unhighlighted.
+        v.set_paragraph_selection_bytes(6, 8);
         assert_eq!(
             v.format_state().highlight,
             None,
-            "standing word never highlighted"
+            "standing prefix never highlighted"
+        );
+        v.set_paragraph_selection_bytes(9, 11);
+        assert_eq!(
+            v.format_state().highlight,
+            None,
+            "standing suffix never highlighted"
         );
         v.set_paragraph_selection_bytes(8, 9);
         assert_eq!(
