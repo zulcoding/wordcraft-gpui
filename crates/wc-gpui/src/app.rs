@@ -581,6 +581,13 @@ const MERGE_PREVIEW_CHORD: bool = cfg!(not(target_os = "macos"));
 /// mailings.editRecipients.
 const MERGE_RECIPIENTS_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+Shift+F opens Insert Merge
+/// Field (batch 444): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord for
+/// mailings.insertField.
+const MERGE_FIELD_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -18094,6 +18101,17 @@ impl Shell {
             }
             return;
         }
+        // Insert Merge Field (Word:
+        // Alt+Shift+F, batch 444) switches to
+        // the mail-merge mode likewise; the
+        // merge-field name and insert act
+        // live there.
+        if MERGE_FIELD_CHORD && ks.key == "f" && ks.modifiers.alt && extend && !cmd_mod {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::MailMerge, window, cx);
+            }
+            return;
+        }
         // Macros (Word: Alt+F8, batch 43)
         // switches to the macros mode likewise.
         if ks.key == "f8" && ks.modifiers.alt && !extend && !cmd_mod {
@@ -19858,6 +19876,14 @@ impl Shell {
                     && ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+Shift+F Insert Merge Field
+                // (batch 444) opens the mail-merge
+                // panel, not an edit.
+                "f" if MERGE_FIELD_CHORD
+                    && ks.modifiers.alt
+                    && ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 // Alt+F8 macros (batch 43) opens the
                 // macros panel, not an edit.
                 "f8" if ks.modifiers.alt
@@ -19990,6 +20016,13 @@ impl Shell {
                 // Ctrl+Shift+E track changes
                 // never reaches here (cmd_mod).
                 "e" => MERGE_RECIPIENTS_CHORD && extend && ks.modifiers.alt,
+                // Alt+Shift+F Insert Merge Field
+                // (batch 444) would replace the
+                // open panel, so it waits for Esc
+                // likewise. Ctrl+Shift+F font
+                // menu never reaches here
+                // (cmd_mod).
+                "f" => MERGE_FIELD_CHORD && extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
                 "=" => !extend && ks.modifiers.alt,
                 // Plain F8 extend selection (batch
@@ -20384,6 +20417,28 @@ impl Shell {
         // track changes, Alt+E stays
         // unbound.
         if MERGE_RECIPIENTS_CHORD && ks.key == "e" && extend && ks.modifiers.alt && !cmd_mod {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::MailMerge, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        // Insert Merge Field (Word:
+        // Alt+Shift+F, batch 444): the engine
+        // declares mailings.insertField on
+        // this chord (non-macOS), but the
+        // shell never wired it, so it did
+        // nothing in the document — inserting
+        // a merge field was panel-only. The
+        // mail-merge panel opens on its
+        // field-name input; one open per
+        // deliberate press, and the panel
+        // guard above makes it wait for Esc
+        // behind an open panel while the
+        // document holds focus. Ctrl+Shift+F
+        // stays the font menu, Alt+F stays
+        // unbound.
+        if MERGE_FIELD_CHORD && ks.key == "f" && extend && ks.modifiers.alt && !cmd_mod {
             if !ev.is_held {
                 self.open_links_panel(LinksMode::MailMerge, window, cx);
             }
@@ -73944,6 +73999,89 @@ mod tests {
             assert_eq!(
                 shell.status, "Comments panel open — Esc closes it, then edit",
                 "alt-shift-e waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
+            assert!(shell.links_panel.is_none(), "guarded chord opens nothing");
+        });
+    }
+
+    /// Batch 444: Alt+Shift+F Insert Merge
+    /// Field (Word) — the engine declares
+    /// mailings.insertField on this chord
+    /// (non-macOS), but the shell never
+    /// wired it. The mail-merge panel opens;
+    /// held/inexact variants are inert and
+    /// behind an open panel with the
+    /// document focused it waits for Esc.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_shift_f_merge_field_chord(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let body = view.read_with(cx, |shell, _| shell.doc.borrow().body_text());
+
+        // Inexact variants open nothing.
+        for chord in ["alt-f", "ctrl-alt-shift-f"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.links_panel.is_none(), "{chord} inert");
+            });
+        }
+
+        // Alt+Shift+F opens the mail-merge
+        // panel; the document stands exact.
+        cx.simulate_keystrokes("alt-shift-f");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.links_panel.as_ref().map(|p| p.mode),
+                Some(LinksMode::MailMerge)
+            );
+            assert_eq!(shell.doc.borrow().body_text(), body);
+        });
+
+        // Esc closes; a held repeat opens
+        // nothing.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-shift-f").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "held inert");
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-f");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-shift-f waits for Esc"
             );
             assert!(shell.comments_panel.is_some(), "panel kept");
             assert!(shell.links_panel.is_none(), "guarded chord opens nothing");
