@@ -77303,6 +77303,28 @@ mod tests {
             shift: true,
             ..Default::default()
         };
+        let before = view.read_with(cx, |s, _| {
+            let mut doc = s.doc.borrow_mut();
+            (
+                doc.content_revision(),
+                doc.body_text(),
+                doc.paragraph_selection_bytes(),
+                doc.format_state().character_position,
+                s.status.clone(),
+            )
+        });
+        click(cx, "toolbar-Ps", modified);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, None);
+            assert_eq!(s.doc.borrow().content_revision(), before.0);
+            assert_eq!(s.doc.borrow().body_text(), before.1);
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), before.2);
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_position,
+                before.3
+            );
+            assert_eq!(s.status, before.4);
+        });
         click(cx, "toolbar-Ps", normal);
         selected(cx, Some("Normal"));
         let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
@@ -77315,17 +77337,29 @@ mod tests {
                 Some(0.0)
             );
         });
-        click(cx, "character-position-raised-3", normal);
-        assert_eq!(
-            view.read_with(cx, |s, _| s
-                .doc
-                .borrow_mut()
-                .format_state()
-                .character_position),
-            Some(3.0)
-        );
-        click(cx, "toolbar-Ps", normal);
-        selected(cx, Some("Raised 3 pt"));
+        for (selector, label, points) in [
+            ("character-position-lowered-6", "Lowered 6 pt", -6.0),
+            ("character-position-lowered-3", "Lowered 3 pt", -3.0),
+            ("character-position-lowered-1", "Lowered 1 pt", -1.0),
+            ("character-position-normal", "Normal", 0.0),
+            ("character-position-raised-1", "Raised 1 pt", 1.0),
+            ("character-position-raised-6", "Raised 6 pt", 6.0),
+            ("character-position-raised-3", "Raised 3 pt", 3.0),
+        ] {
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+                assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+                assert_eq!(
+                    s.doc.borrow_mut().format_state().character_position,
+                    Some(points),
+                    "{label}"
+                );
+            });
+            click(cx, "toolbar-Ps", normal);
+            selected(cx, Some(label));
+        }
         click(cx, "toolbar-Ps", normal);
         view.update(cx, |s, cx| {
             s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
