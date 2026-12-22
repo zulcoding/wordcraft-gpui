@@ -39690,6 +39690,7 @@ mod tests {
         assert!(v.can_redo());
         v.set_paragraph_selection_bytes(5, 0);
         assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.can_redo());
         assert!(v.set_character_scale(90.0).unwrap());
         assert_state(&mut v, (5, 0), "alpha", 90.0);
         assert!(!v.can_redo());
@@ -39705,6 +39706,47 @@ mod tests {
         assert!(!v.can_redo());
         v.set_paragraph_selection_bytes(5, 0);
         assert_state(&mut v, (5, 0), "alpha", 90.0);
+    }
+
+    #[test]
+    fn character_scale_mixed_direction_history_identical_ranges() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
+        let assert_state = |v: &mut DocumentView, selection, text, scale| {
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.selected_text(), text);
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(v.format_state().character_scale, Some(scale));
+        };
+
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert_state(&mut v, (5, 0), "alpha", 110.0);
+        v.set_paragraph_selection_bytes(10, 6);
+        assert_state(&mut v, (10, 6), "beta", 100.0);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.can_redo());
+
+        // Redo restores the reversed snapshot, not the same range forward.
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_state(&mut v, (6, 10), "beta", 100.0);
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert_state(&mut v, (10, 6), "beta", 100.0);
+        assert!(!v.can_redo());
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 110.0);
+
+        // Undo restores redo's forward traversal-time snapshot, not this move.
+        v.set_paragraph_selection_bytes(0, 2);
+        assert_state(&mut v, (0, 2), "al", 110.0);
+        v.undo().unwrap();
+        assert_state(&mut v, (6, 10), "beta", 100.0);
+        assert!(v.can_redo());
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
     }
 
     #[test]
