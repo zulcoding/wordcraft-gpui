@@ -609,6 +609,13 @@ const MERGE_PRINT_CHORD: bool = cfg!(not(target_os = "macos"));
 /// layout.linkToPrevious.
 const LINK_PREVIOUS_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+Shift+. walks to the next
+/// footnote (batch 448): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord for
+/// references.nextFootnote.
+const NEXT_FOOTNOTE_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -13222,6 +13229,26 @@ impl Shell {
     /// refusal (no recipients, protected
     /// document) names itself in the status,
     /// and the reading position stands.
+    /// Next Footnote (Word: Alt+Shift+.,
+    /// batch 448): pure navigation through
+    /// the bridge walk, wrapping to the
+    /// first reference. Reveal only when
+    /// the caret actually moved; with no
+    /// footnotes the status says so and
+    /// the reading position stands.
+    fn next_footnote_chord(&mut self) {
+        let result = self.doc.borrow_mut().next_footnote();
+        match result {
+            Ok(true) => {
+                self.status = "Next footnote".into();
+                self.scroll_to_caret();
+            }
+            Ok(false) => self.status = "No footnotes".into(),
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+    }
+
     fn merge_preview_chord(&mut self) {
         let result = self
             .doc
@@ -18111,6 +18138,20 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Next Footnote (Word: Alt+Shift+.,
+        // batch 448) walks in the panel too,
+        // like the field keys below; the
+        // draft stands, repeat-by-design.
+        if NEXT_FOOTNOTE_CHORD
+            && matches!(ks.key.as_str(), "." | ">")
+            && ks.modifiers.alt
+            && extend
+            && !cmd_mod
+        {
+            self.next_footnote_chord();
+            cx.notify();
+            return;
+        }
         // Edit Recipient List (Word:
         // Alt+Shift+E, batch 443) switches to
         // the mail-merge mode likewise; the
@@ -19941,6 +19982,15 @@ impl Shell {
                     && ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+Shift+. next footnote
+                // (batch 448) is navigation, not
+                // an edit.
+                "." | ">"
+                    if NEXT_FOOTNOTE_CHORD
+                        && ks.modifiers.alt
+                        && ks.modifiers.shift
+                        && !ks.modifiers.control
+                        && !ks.modifiers.platform => {}
                 // Alt+F8 macros (batch 43) opens the
                 // macros panel, not an edit.
                 "f8" if ks.modifiers.alt
@@ -20101,6 +20151,13 @@ impl Shell {
                 // sign never reaches here
                 // (cmd_mod).
                 "r" => LINK_PREVIOUS_CHORD && extend && ks.modifiers.alt,
+                // Alt+Shift+. next footnote
+                // (batch 448) moves the caret
+                // behind an open panel, so it
+                // waits for Esc likewise.
+                // Ctrl+Shift+. grow font never
+                // reaches here (cmd_mod).
+                "." | ">" => NEXT_FOOTNOTE_CHORD && extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
                 "=" => !extend && ks.modifiers.alt,
                 // Plain F8 extend selection (batch
@@ -20591,6 +20648,31 @@ impl Shell {
                 let result = self.doc.borrow_mut().link_header_footer_to_previous();
                 self.apply_format_changed(result);
             }
+            cx.notify();
+            return;
+        }
+        // Next Footnote (Word: Alt+Shift+.,
+        // batch 448): the engine declares
+        // references.nextFootnote on this
+        // chord (non-macOS) and the bridge
+        // walk has stood since batch 21, but
+        // the shell never wired it, so it did
+        // nothing in the document.
+        // Repeat-by-design like Alt+F1 field
+        // walk: a held chord keeps stepping
+        // through the references, wrapping
+        // to the first. Ctrl+Shift+. stays
+        // grow font, Ctrl+Alt+. stays
+        // ellipsis, Alt+. stays unbound, and
+        // the panel guard above makes it
+        // wait for Esc behind an open panel.
+        if NEXT_FOOTNOTE_CHORD
+            && matches!(ks.key.as_str(), "." | ">")
+            && extend
+            && ks.modifiers.alt
+            && !cmd_mod
+        {
+            self.next_footnote_chord();
             cx.notify();
             return;
         }
@@ -74545,6 +74627,141 @@ mod tests {
                 "alt-shift-r waits for Esc"
             );
             assert!(shell.comments_panel.is_some(), "panel kept");
+        });
+    }
+
+    /// Batch 448: Alt+Shift+. Next Footnote
+    /// (Word) — the engine declares
+    /// references.nextFootnote on this chord
+    /// (non-macOS) and the bridge walk has
+    /// stood since batch 21, but the shell
+    /// never wired it. The chord steps
+    /// through the references wrapping to
+    /// the first, held repeat keeps
+    /// stepping, inexact variants are
+    /// inert, no footnotes names itself,
+    /// and behind an open panel it waits
+    /// for Esc. Pure navigation: revision
+    /// exact throughout.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_shift_dot_next_footnote_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Alpha beta gamma delta."),
+                "batch448".into(),
+            )));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // No footnotes: the chord names it
+        // and moves nothing.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("alt-shift-.");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "No footnotes");
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+
+        // Two footnotes, caret back at the
+        // start: the chord steps first,
+        // second, then wraps.
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(5, 5);
+            doc.insert_note(NoteKind::Footnote).unwrap();
+            assert!(doc.return_to_body());
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_note(NoteKind::Footnote).unwrap();
+            assert!(doc.return_to_body());
+            doc.nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("alt-shift-.");
+        cx.run_until_parked();
+        let first = view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Next footnote");
+            shell.doc.borrow().paragraph_selection_bytes().1
+        });
+        assert!(first > 0, "first reference");
+        cx.simulate_keystrokes("alt-shift-.");
+        cx.run_until_parked();
+        let second = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().paragraph_selection_bytes().1
+        });
+        assert!(second > first, "second reference");
+        // Held repeat steps too (wrap).
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-shift-.").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes().1,
+                first,
+                "held wraps to first"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "navigation edits nothing"
+            );
+        });
+
+        // Inexact variants are inert.
+        for chord in ["alt-.", "ctrl-alt-shift-."] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes().1,
+                first,
+                "inexact inert"
+            );
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-.");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-shift-. waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes().1,
+                first,
+                "guarded chord moves nothing"
+            );
         });
     }
 
