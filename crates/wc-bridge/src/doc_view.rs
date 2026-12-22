@@ -60,6 +60,14 @@ pub struct FormatState {
     /// run, carried for its toolbar toggle
     /// (the engine declares no chord).
     pub border: bool,
+    /// Batch 476: the selection's uniform
+    /// character shading as `0xRRGGBB`, or
+    /// `None` when unshaded (or mixed,
+    /// which `format.state` reports the
+    /// same way), carried for its toolbar
+    /// toggle (the engine declares no
+    /// chord).
+    pub shading: Option<u32>,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -20515,6 +20523,10 @@ impl DocumentView {
             superscript: get("superscript"),
             subscript: get("subscript"),
             border: get("border"),
+            shading: v
+                .get("shading")
+                .and_then(|x| x.as_str())
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok()),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20738,6 +20750,40 @@ impl DocumentView {
     /// stays, as the engine documents.
     pub fn toggle_character_border(&mut self) -> Result<(), String> {
         self.run_formatting("format.border", serde_json::json!({}))
+    }
+
+    /// Character shading (batch 476):
+    /// engine `format.shading`, through
+    /// the same refusal-first route. The
+    /// engine declares no chord (Word's
+    /// Font-group button is its surface),
+    /// so the toolbar toggle is its
+    /// surface here. The button applies
+    /// its one shown colour — `FFF2CC`,
+    /// the upstream front end's default
+    /// last shading — and a selection
+    /// already uniformly carrying it
+    /// loses its shading instead; any
+    /// other standing colour (or a mixed
+    /// selection, which `format.state`
+    /// reports as none) is replaced by
+    /// the shown colour. Clearing writes
+    /// no direct shading, so shading
+    /// inherited from a character style
+    /// stays, as with the border toggle.
+    pub fn toggle_character_shading(&mut self) -> Result<(), String> {
+        const SHOWN: u32 = 0xFFF2CC;
+        if self.format_state().shading == Some(SHOWN) {
+            self.run_formatting(
+                "format.shading",
+                serde_json::json!({ "color": serde_json::Value::Null }),
+            )
+        } else {
+            self.run_formatting(
+                "format.shading",
+                serde_json::json!({ "color": format!("{SHOWN:06X}") }),
+            )
+        }
     }
 
     /// Copy Formatting (batch 474, Word
@@ -38505,6 +38551,59 @@ mod tests {
         );
         v.undo().unwrap();
         assert!(v.format_state().border, "one undo restores");
+    }
+
+    /// Batch 476: character shading
+    /// through the bridge — the toggle
+    /// shades the selection with the
+    /// button's shown colour, the suffix
+    /// stands unshaded, a second toggle
+    /// clears it, one undo restores it,
+    /// and a different standing colour
+    /// is replaced by the shown colour
+    /// rather than cleared.
+    #[test]
+    fn toggle_character_shading_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch476".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().shading, None);
+        v.toggle_character_shading().unwrap();
+        assert_eq!(
+            v.format_state().shading,
+            Some(0xFFF2CC),
+            "first toggle shades with the shown colour"
+        );
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().shading, None, "suffix never shaded");
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_character_shading().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState::default(),
+            "second toggle clears the shading"
+        );
+        v.undo().unwrap();
+        assert_eq!(
+            v.format_state().shading,
+            Some(0xFFF2CC),
+            "one undo restores"
+        );
+        v.run(
+            "format.shading",
+            serde_json::json!({ "color": "FF0000" }),
+        )
+        .unwrap();
+        assert_eq!(v.format_state().shading, Some(0xFF0000));
+        v.toggle_character_shading().unwrap();
+        assert_eq!(
+            v.format_state().shading,
+            Some(0xFFF2CC),
+            "another colour is replaced, not cleared"
+        );
     }
 
     /// Batch 474: Copy/Paste Formatting

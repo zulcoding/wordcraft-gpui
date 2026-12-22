@@ -181,6 +181,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
+        "Sh" => ("Character Shading", "Character Shading", None),
         "PF" => (
             "Paste Formatting",
             "Paste Formatting (Ctrl+Shift+C copies formatting)",
@@ -37401,6 +37402,7 @@ LinksMode::AutoCorrect => {
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("Sh", fmt.shading.is_some(), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_shading(); s.apply_format(result, true); cx.notify(); })))
                     .child(button("PF").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().paste_formatting(); s.apply_format(result, true); cx.notify(); })))
                     .child(button("⌫").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().clear_all_formatting(); s.apply_format_changed(result); cx.notify(); })))
                     .child(
@@ -37420,7 +37422,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(160.0))
+                            .w(px(140.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -37451,7 +37453,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(160.0))
+                            .w(px(140.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -45326,6 +45328,8 @@ mod tests {
         assert_eq!(control_spec("x²").2, Some("Ctrl+Shift+="));
         assert_eq!(control_spec("[A]").0, "Character Border");
         assert_eq!(control_spec("[A]").2, None);
+        assert_eq!(control_spec("Sh").0, "Character Shading");
+        assert_eq!(control_spec("Sh").2, None);
         assert_eq!(control_spec("PF").0, "Paste Formatting");
         assert_eq!(control_spec("PF").2, None);
         assert_eq!(control_spec("⌫").0, "Clear All Formatting");
@@ -75652,6 +75656,52 @@ mod tests {
         assert!(state(cx).border, "[A] borders the selection");
         click(cx, "toolbar-[A]");
         assert_eq!(state(cx), Default::default(), "second [A] click unborders");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+    }
+
+    /// Batch 476: toolbar Sh character
+    /// shading toggle — the engine
+    /// declares no chord for
+    /// `format.shading` (Word's
+    /// Font-group button is its surface),
+    /// so the toggle beside [A] is its
+    /// surface here. Clicks shade with
+    /// the shown colour and clear,
+    /// keeping text and selection exact.
+    #[gpui::test]
+    fn toolbar_character_shading_toggle(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch476".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx.debug_bounds(selector).expect("toggle painted");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-Sh");
+        assert_eq!(
+            state(cx).shading,
+            Some(0xFFF2CC),
+            "Sh shades the selection with the shown colour"
+        );
+        click(cx, "toolbar-Sh");
+        assert_eq!(state(cx), Default::default(), "second Sh click clears");
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
