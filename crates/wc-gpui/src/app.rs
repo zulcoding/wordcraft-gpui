@@ -217,6 +217,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Character Scale — choose a scale preset",
             None,
         ),
+        "Ps" => (
+            "Character Position",
+            "Character Position — choose a position preset",
+            None,
+        ),
         "Sp" => (
             "Character Spacing",
             "Character Spacing — choose a spacing preset",
@@ -593,6 +598,7 @@ enum FontMenu {
     Phonetic,
     CharacterSpacing,
     CharacterScale,
+    CharacterPosition,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25506,6 +25512,63 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::CharacterPosition => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, points) in [
+                        ("lowered-6", "Lowered 6 pt", -6.0),
+                        ("lowered-3", "Lowered 3 pt", -3.0),
+                        ("lowered-1", "Lowered 1 pt", -1.0),
+                        ("normal", "Normal", 0.0),
+                        ("raised-1", "Raised 1 pt", 1.0),
+                        ("raised-3", "Raised 3 pt", 3.0),
+                        ("raised-6", "Raised 6 pt", 6.0),
+                    ] {
+                        let active = fmt.character_position == Some(points);
+                        let selector = format!("character-position-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(label)
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_character_position(points);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 FontMenu::Phonetic => {
                     let field = &self.phonetic_field;
                     let shown = if let Some(range) = field.selected_range() {
@@ -37853,7 +37916,7 @@ LinksMode::AutoCorrect => {
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(px(1.0))
                     .px_1()
                     .py_2()
                     .bg(rgb(palette::TOOLBAR_BG))
@@ -38031,6 +38094,34 @@ LinksMode::AutoCorrect => {
                             .on_click(cx.listener(|s, ev, window, cx| {
                                 if !modified_control_click(ev) {
                                     s.toggle_font_menu(FontMenu::CharacterScale, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("Ps")
+                            .debug_selector(|| "toolbar-Ps".to_string())
+                            .aria_label("Character Position")
+                            .aria_expanded(self.font_menu == Some(FontMenu::CharacterPosition))
+                            .tooltip(tooltip(control_spec("Ps").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::CharacterPosition) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Ps")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if !modified_control_click(ev) {
+                                    s.toggle_font_menu(FontMenu::CharacterPosition, window, cx);
                                 }
                             })),
                     )
@@ -77133,6 +77224,147 @@ mod tests {
             assert_eq!(
                 s.doc.borrow_mut().format_state().character_scale,
                 Some(100.0)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn toolbar_character_position_picker(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |s, cx| {
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "position".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        assert_eq!(
+            control_spec("Ps"),
+            (
+                "Character Position".into(),
+                "Character Position — choose a position preset".into(),
+                None,
+            )
+        );
+        let button = cx.debug_bounds("toolbar-Ps").unwrap();
+        let underline = cx.debug_bounds("toolbar-U").unwrap();
+        for selector in [
+            "toolbar-Sc",
+            "toolbar-Left",
+            "toolbar-FontFamily",
+            "toolbar-EastAsianFontFamily",
+            "toolbar-FontSize",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert_eq!(bounds.center().y, button.center().y, "{selector}");
+            if selector.contains("Font") {
+                assert_eq!(bounds.size.height, underline.size.height, "{selector}");
+            }
+        }
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str, modifiers| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), modifiers);
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut gpui::VisualTestContext, expected: Option<&str>| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            for label in [
+                "Lowered 6 pt",
+                "Lowered 3 pt",
+                "Lowered 1 pt",
+                "Normal",
+                "Raised 1 pt",
+                "Raised 3 pt",
+                "Raised 6 pt",
+            ] {
+                let nodes: Vec<_> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|n| n["aria"]["label"] == label && n["aria"]["selected"].is_boolean())
+                    .collect();
+                assert_eq!(nodes.len(), 1, "{label}");
+                assert_eq!(
+                    nodes[0]["aria"]["selected"].as_bool(),
+                    Some(expected == Some(label))
+                );
+            }
+        };
+        let normal = gpui::Modifiers::default();
+        let modified = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, Some("Normal"));
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-position-raised-3", modified);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, Some(FontMenu::CharacterPosition));
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_position,
+                Some(0.0)
+            );
+        });
+        click(cx, "character-position-raised-3", normal);
+        assert_eq!(
+            view.read_with(cx, |s, _| s
+                .doc
+                .borrow_mut()
+                .format_state()
+                .character_position),
+            Some(3.0)
+        );
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, Some("Raised 3 pt"));
+        click(cx, "toolbar-Ps", normal);
+        view.update(cx, |s, cx| {
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Ps", normal);
+        view.update(cx, |s, cx| {
+            let mut doc = s.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(6, 10);
+            assert!(doc.set_character_position(0.5).unwrap());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Ps", normal);
+        view.update(cx, |s, cx| {
+            let mut doc = Document::from_text("protected");
+            doc.settings.protection = Some("readOnly".into());
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                doc,
+                "protected".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 9);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Ps", normal);
+        click(cx, "character-position-raised-3", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, Some(FontMenu::CharacterPosition));
+            assert!(s.status.contains("format.position"));
+            assert!(s.status.contains("protected"));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_position,
+                Some(0.0)
             );
         });
     }
