@@ -20,6 +20,7 @@ use gpui::{
     point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
+use wc_bridge::doc_view::EncloseShape;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
     AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
@@ -199,6 +200,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Mk" => (
             "Emphasis Mark",
             "Emphasis Mark — choose none, dot, comma, circle, or under dot",
+            None,
+        ),
+        "Ec" => (
+            "Enclose Characters",
+            "Enclose Characters — choose none, circle, square, triangle, or diamond",
             None,
         ),
         "x₂" => ("Subscript", "Subscript", None),
@@ -568,6 +574,7 @@ enum FontMenu {
     Color,
     UnderlineColor,
     EmphasisMark,
+    Enclose,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25266,6 +25273,62 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::Enclose => {
+                    let standing = self.doc.borrow().enclose_shape();
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, shape) in [
+                        ("none", "None", EncloseShape::None),
+                        ("circle", "Circle", EncloseShape::Circle),
+                        ("square", "Square", EncloseShape::Square),
+                        ("triangle", "Triangle", EncloseShape::Triangle),
+                        ("diamond", "Diamond", EncloseShape::Diamond),
+                    ] {
+                        let active = standing == Some(shape);
+                        let selector = format!("enclose-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Enclose characters {}", label.to_lowercase()))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_enclose_shape(shape);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 // Batch479: palette only; no custom picker or native visual qualification.
                 FontMenu::Color | FontMenu::UnderlineColor => {
                     let underline = menu == FontMenu::UnderlineColor;
@@ -37541,6 +37604,39 @@ LinksMode::AutoCorrect => {
                             .on_click(cx.listener(|s, ev, window, cx| {
                                 if modified_control_click(ev) { return; }
                                 s.toggle_font_menu(FontMenu::EmphasisMark, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("Ec")
+                            .debug_selector(|| "toolbar-Ec".to_string())
+                            .aria_label("Enclose Characters")
+                            .aria_expanded(self.font_menu == Some(FontMenu::Enclose))
+                            .tooltip(tooltip(control_spec("Ec").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::Enclose) {
+                                rgb(palette::CONTROL_ACTIVE_BG)
+                            } else {
+                                rgb(palette::CONTROL_BG)
+                            })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Ec")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
+                                s.toggle_font_menu(FontMenu::Enclose, window, cx);
                             })),
                     )
                     .child(toggle("x₂", fmt.subscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
@@ -76405,6 +76501,7 @@ mod tests {
                 "protected".into(),
             )));
             s.doc.borrow_mut().set_paragraph_selection_bytes(0, 9);
+            s.status = "unrelated earlier status".into();
             cx.notify();
         });
         cx.run_until_parked();
@@ -76413,7 +76510,8 @@ mod tests {
         click(cx, "emphasis-mark-circle", normal);
         view.read_with(cx, |s, _| {
             assert_eq!(s.font_menu, Some(FontMenu::EmphasisMark));
-            assert!(!s.status.is_empty());
+            assert!(s.status.contains("format.emphasisMark"));
+            assert!(s.status.contains("protected"));
             assert_eq!(s.doc.borrow().content_revision(), revision);
             assert_eq!(s.doc.borrow().body_text(), "protected");
         });
@@ -76444,6 +76542,166 @@ mod tests {
             assert_eq!(s.scroll_y, standing);
             assert_eq!(s.doc.borrow().content_revision(), revision);
         });
+    }
+
+    #[gpui::test]
+    fn toolbar_enclose_picker(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |s, cx| {
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("ab"),
+                "enclose".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext,
+                     selector: &'static str,
+                     modifiers: gpui::Modifiers| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), modifiers);
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut gpui::VisualTestContext, expected: Option<&str>| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            for name in ["none", "circle", "square", "triangle", "diamond"] {
+                let label = format!("Enclose characters {name}");
+                let node = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|n| n["aria"]["label"] == label)
+                    .expect("option in a11y tree");
+                assert_eq!(
+                    node["aria"]["selected"].as_bool(),
+                    Some(expected == Some(name))
+                );
+            }
+        };
+        assert_eq!(
+            control_spec("Ec"),
+            (
+                "Enclose Characters".into(),
+                "Enclose Characters — choose none, circle, square, triangle, or diamond".into(),
+                None,
+            )
+        );
+        let y = cx.debug_bounds("toolbar-Ec").unwrap().center().y;
+        for selector in [
+            "toolbar-Mk",
+            "toolbar-U",
+            "toolbar-Left",
+            "toolbar-FontSize",
+        ] {
+            assert_eq!(cx.debug_bounds(selector).unwrap().center().y, y);
+        }
+        let normal = gpui::Modifiers::default();
+        let modified = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        click(cx, "toolbar-Ec", modified);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Ec", normal);
+        selected(cx, Some("none"));
+        click(cx, "enclose-circle", modified);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.font_menu),
+            Some(FontMenu::Enclose)
+        );
+        selected(cx, Some("none"));
+        click(cx, "toolbar-Ec", normal);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Ec", normal);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        for (selector, shape, name) in [
+            ("enclose-circle", EncloseShape::Circle, "circle"),
+            ("enclose-square", EncloseShape::Square, "square"),
+            ("enclose-triangle", EncloseShape::Triangle, "triangle"),
+            ("enclose-diamond", EncloseShape::Diamond, "diamond"),
+            ("enclose-none", EncloseShape::None, "none"),
+        ] {
+            click(cx, "toolbar-Ec", normal);
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow().enclose_shape(), Some(shape));
+            });
+            click(cx, "toolbar-Ec", normal);
+            selected(cx, Some(name));
+            let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+            let scroll = view.read_with(cx, |s, _| s.scroll_y);
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow().content_revision(), revision);
+                assert_eq!(s.scroll_y, scroll);
+            });
+        }
+        view.update(cx, |s, cx| {
+            let text = (0..200)
+                .map(|i| format!("Paragraph {i} with enough text to fill a page."))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut doc = DocumentView::from_document(Document::from_text(&text), "scroll".into());
+            doc.set_paragraph_selection_bytes(0, 2);
+            assert!(doc.set_enclose_shape(EncloseShape::Circle).unwrap());
+            s.doc = Rc::new(RefCell::new(doc));
+            s.fit = false;
+            s.zoom = 1.0;
+            s.scroll_y = 1000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let scroll = view.read_with(cx, |s, _| s.scroll_y);
+        assert_eq!(scroll, 1000.0);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "toolbar-Ec", normal);
+        click(cx, "enclose-circle", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, None);
+            assert_eq!(s.scroll_y, scroll);
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+        });
+        for protected in [false, true] {
+            view.update(cx, |s, cx| {
+                let mut doc = Document::from_text("long");
+                if protected {
+                    doc.settings.protection = Some("readOnly".into());
+                }
+                s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                    doc,
+                    "refusal".into(),
+                )));
+                s.doc.borrow_mut().set_paragraph_selection_bytes(0, 4);
+                s.status = "unrelated earlier status".into();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click(cx, "toolbar-Ec", normal);
+            selected(cx, None);
+            let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+            click(cx, "enclose-circle", normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, Some(FontMenu::Enclose));
+                assert!(
+                    s.status
+                        .contains(if protected { "protected" } else { "select one" })
+                );
+                assert_eq!(s.doc.borrow().content_revision(), revision);
+                assert_eq!(s.doc.borrow().body_text(), "long");
+            });
+            click(cx, "toolbar-Ec", normal);
+        }
     }
 
     /// Batch 484: toolbar-only engrave; no engine chord is declared.

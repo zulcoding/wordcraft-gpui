@@ -30,6 +30,16 @@ pub enum EmphasisMark {
     UnderDot,
 }
 
+/// A preset enclosure; `None` removes an existing enclosure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncloseShape {
+    None,
+    Circle,
+    Square,
+    Triangle,
+    Diamond,
+}
+
 /// Toolbar format state from engine `format.state`
 /// (selection, the word at a caret inside one, or the
 /// pending format at a caret between words).
@@ -21049,6 +21059,48 @@ impl DocumentView {
         })
     }
 
+    /// The standing enclosure at a valid target, or `None` for an invalid target.
+    /// A valid plain selection reports `Some(EncloseShape::None)`.
+    pub fn enclose_shape(&self) -> Option<EncloseShape> {
+        use wordcraft_engine::doc::eq::EncloseShape as EngineShape;
+        let target = wordcraft_engine::cmd::format::enclose_target(&self.session).ok()?;
+        Some(match target.current.map(|e| e.shape) {
+            None => EncloseShape::None,
+            Some(EngineShape::Circle) => EncloseShape::Circle,
+            Some(EngineShape::Square) => EncloseShape::Square,
+            Some(EngineShape::Triangle) => EncloseShape::Triangle,
+            Some(EngineShape::Diamond) => EncloseShape::Diamond,
+        })
+    }
+
+    /// Apply a preset without overwriting the standing enclosure style.
+    pub fn set_enclose_shape(&mut self, shape: EncloseShape) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("format.enclose", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let target = wordcraft_engine::cmd::format::enclose_target(&self.session)
+            .map_err(|e| e.to_string())?;
+        let selection = Selection {
+            anchor: target.from,
+            focus: target.to,
+        };
+        if let Some(refusal) = self.refusal_at("format.enclose", selection) {
+            return Err(refusal);
+        }
+        if self.enclose_shape() == Some(shape) {
+            return Ok(false);
+        }
+        let value = match shape {
+            EncloseShape::None => None,
+            EncloseShape::Circle => Some("circle"),
+            EncloseShape::Square => Some("square"),
+            EncloseShape::Triangle => Some("triangle"),
+            EncloseShape::Diamond => Some("diamond"),
+        };
+        self.run_formatting("format.enclose", serde_json::json!({"shape": value}))?;
+        Ok(true)
+    }
+
     /// Batch 486: set a preset, refusing protected targets even for a no-op.
     pub fn set_emphasis_mark(&mut self, mark: EmphasisMark) -> Result<bool, String> {
         if let Some(refusal) = self.refusal_at("format.emphasisMark", self.session.sel.clone()) {
@@ -38839,6 +38891,79 @@ mod tests {
         v.set_paragraph_selection_bytes(6, 7);
         assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
         assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
+    fn enclose_picker_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+        use wordcraft_engine::doc::eq::EncloseStyle;
+
+        let mut v = DocumentView::from_document(Document::from_text("ab"), "enclose".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        assert_eq!(v.enclose_shape(), Some(EncloseShape::None));
+        let revision = v.content_revision();
+        assert!(!v.set_enclose_shape(EncloseShape::None).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        v.run_formatting(
+            "format.enclose",
+            serde_json::json!({"shape": "circle", "style": "enlarge"}),
+        )
+        .unwrap();
+        for shape in [
+            EncloseShape::Square,
+            EncloseShape::Triangle,
+            EncloseShape::Diamond,
+            EncloseShape::Circle,
+        ] {
+            assert!(v.set_enclose_shape(shape).unwrap());
+            assert_eq!(v.enclose_shape(), Some(shape));
+            let target = wordcraft_engine::cmd::format::enclose_target(&v.session).unwrap();
+            let current = target.current.unwrap();
+            assert_eq!(current.text, "ab");
+            assert_eq!(current.style, EncloseStyle::Enlarge);
+            let revision = v.content_revision();
+            assert!(!v.set_enclose_shape(shape).unwrap());
+            assert_eq!(v.content_revision(), revision);
+        }
+        let end = v.session.sel.ordered().1.off;
+        v.set_paragraph_selection_bytes(end, end);
+        assert_eq!(v.enclose_shape(), Some(EncloseShape::Circle));
+        assert!(v.set_enclose_shape(EncloseShape::None).unwrap());
+        assert_eq!(v.body_text(), "ab");
+        assert_eq!(v.paragraph_selection_bytes(), (0, 2));
+        v.undo().unwrap();
+        assert_eq!(v.enclose_shape(), Some(EncloseShape::Circle));
+
+        let mut v = DocumentView::from_document(Document::from_text("long"), "invalid".into());
+        v.set_paragraph_selection_bytes(0, 4);
+        let revision = v.content_revision();
+        assert_eq!(v.enclose_shape(), None);
+        assert!(v.set_enclose_shape(EncloseShape::Circle).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "long");
+        v.set_paragraph_selection_bytes(0, 0);
+        assert!(v.set_enclose_shape(EncloseShape::Circle).is_err());
+        assert_eq!(v.content_revision(), revision);
+
+        let mut v = DocumentView::from_document(Document::from_text("a\nb"), "multi".into());
+        v.session.sel = Selection {
+            anchor: Pos::body(0, 0),
+            focus: Pos::body(1, 1),
+        };
+        let revision = v.content_revision();
+        assert!(v.set_enclose_shape(EncloseShape::Circle).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "a\nb");
+
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_enclose_shape(EncloseShape::None).is_err());
+        assert!(v.set_enclose_shape(EncloseShape::Circle).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "ab");
     }
 
     #[test]
