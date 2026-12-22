@@ -39766,6 +39766,7 @@ mod tests {
         // Redo restores undo's reversed traversal-time snapshot, not this move.
         v.set_paragraph_selection_bytes(2, 5);
         assert_state(&mut v, (2, 5), "pha", 100.0);
+        assert!(v.can_redo());
         v.redo().unwrap();
         assert_state(&mut v, (5, 0), "alpha", 110.0);
         assert!(!v.can_redo());
