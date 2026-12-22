@@ -601,6 +601,14 @@ const MERGE_FINISH_CHORD: bool = cfg!(not(target_os = "macos"));
 /// mailings.printDocuments.
 const MERGE_PRINT_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+Shift+R links the
+/// header/footer to the previous section
+/// (batch 447): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord for
+/// layout.linkToPrevious.
+const LINK_PREVIOUS_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -20085,6 +20093,14 @@ impl Shell {
                 // and Ctrl+Alt+M comment never
                 // reach here (cmd_mod).
                 "m" => MERGE_PRINT_CHORD && extend && ks.modifiers.alt,
+                // Alt+Shift+R Link to Previous
+                // (batch 447) edits the
+                // header/footer behind an open
+                // panel, so it waits for Esc
+                // likewise. Ctrl+Alt+R registered
+                // sign never reaches here
+                // (cmd_mod).
+                "r" => LINK_PREVIOUS_CHORD && extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
                 "=" => !extend && ks.modifiers.alt,
                 // Plain F8 extend selection (batch
@@ -20547,6 +20563,33 @@ impl Shell {
         if MERGE_PRINT_CHORD && ks.key == "m" && extend && ks.modifiers.alt && !cmd_mod {
             if !ev.is_held {
                 self.open_links_panel(LinksMode::MailMerge, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        // Link to Previous (Word:
+        // Alt+Shift+R, batch 447): the engine
+        // declares layout.linkToPrevious on
+        // this chord (non-macOS), but the
+        // shell never wired it, so it did
+        // nothing in the document. The
+        // bridge refuses by name outside
+        // header/footer editing and in the
+        // first section — the engine command
+        // alone would silently drop a
+        // section's own header there — and
+        // an already-linked story is a
+        // no-op that keeps the reading
+        // position. One link per deliberate
+        // press; Ctrl+Alt+R stays the
+        // registered sign, Alt+R stays
+        // unbound, and the panel guard above
+        // makes it wait for Esc behind an
+        // open panel.
+        if LINK_PREVIOUS_CHORD && ks.key == "r" && extend && ks.modifiers.alt && !cmd_mod {
+            if !ev.is_held {
+                let result = self.doc.borrow_mut().link_header_footer_to_previous();
+                self.apply_format_changed(result);
             }
             cx.notify();
             return;
@@ -74358,6 +74401,150 @@ mod tests {
             );
             assert!(shell.comments_panel.is_some(), "panel kept");
             assert!(shell.links_panel.is_none(), "guarded chord opens nothing");
+        });
+    }
+
+    /// Batch 447: Alt+Shift+R Link to
+    /// Previous (Word) — the engine declares
+    /// layout.linkToPrevious on this chord
+    /// (non-macOS), but the shell never wired
+    /// it. Editing the second section's own
+    /// header, the chord links it to the
+    /// previous section; held/inexact variants are inert,
+    /// in the body it refuses by name, and
+    /// behind an open panel it waits for Esc.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_shift_r_link_previous_chord(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+        use wordcraft_engine::doc::{Block, Document, Paragraph, PartKind};
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            let mut doc = Document::from_text("Front section.\nBody section.");
+            let own = doc.add_part(
+                PartKind::Header,
+                vec![Arc::new(Block::Para(Paragraph::with_text(
+                    "Own head",
+                    Default::default(),
+                )))],
+            );
+            doc.last_section.headers.default = Some(own);
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                doc,
+                "batch447".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+                .unwrap();
+            doc.nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // In the body the chord refuses by
+        // name; nothing changes.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("alt-shift-r");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("header/footer editing"),
+                "{}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+
+        // Editing the second section's own
+        // header, the chord links it: revision
+        // moves once, the second press is a
+        // no-op.
+        view.update(cx, |shell, _| {
+            shell
+                .doc
+                .borrow_mut()
+                .edit_header_footer(HeaderFooterKind::Header)
+                .unwrap();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("alt-shift-r");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision + 1,
+                "link lands once"
+            );
+        });
+        // No previous section has a header, so
+        // the link returns the caret to the
+        // body; a second press refuses by name
+        // there and changes nothing.
+        cx.simulate_keystrokes("alt-shift-r");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("header/footer editing"),
+                "{}",
+                shell.status
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision + 1,
+                "second press changes nothing"
+            );
+        });
+
+        // Held and inexact variants are inert.
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-shift-r").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        for chord in ["alt-r", "ctrl-alt-shift-r"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision + 1,
+                "held/inexact inert"
+            );
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-r");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-shift-r waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
         });
     }
 

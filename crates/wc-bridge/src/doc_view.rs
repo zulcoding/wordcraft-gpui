@@ -11381,6 +11381,92 @@ impl DocumentView {
         self.run_header_footer("insert.closeHeader", serde_json::json!({}))
     }
 
+    /// Link the header/footer being edited to the
+    /// previous section's (engine
+    /// `layout.linkToPrevious`, batch 447): the
+    /// section's own header/footer references are
+    /// cleared, so it shows the previous section's
+    /// story again, as Word's Link to Previous.
+    /// Returns whether anything changed — an
+    /// already-linked story is a no-op that bumps
+    /// no revision and records no undo step.
+    ///
+    /// The engine command itself has no enabled
+    /// predicate and clears the references of
+    /// whatever section the focus names, so the
+    /// guards live here: outside header/footer
+    /// editing it would silently drop the body
+    /// section's own header, and in the first
+    /// section there is no previous section to
+    /// link to — both refuse by name before any
+    /// command runs, as does a protected target
+    /// (refusal-first, so a refused link keeps
+    /// the AutoCorrect continuation and the redo
+    /// stack, batch 421).
+    pub fn link_header_footer_to_previous(&mut self) -> Result<bool, String> {
+        let Some(kind) = self.header_footer_kind() else {
+            return Err(
+                "Link to Previous needs header/footer editing — open the header or footer first"
+                    .into(),
+            );
+        };
+        let index = self.caret_section_index();
+        if index == 0 {
+            return Err("the first section has no previous section to link to".into());
+        }
+        let section = &self.session.doc.sections()[index].1;
+        let refs = match kind {
+            HeaderFooterKind::Header => &section.headers,
+            HeaderFooterKind::Footer => &section.footers,
+        };
+        if refs.default.is_none() && refs.first.is_none() && refs.even.is_none() {
+            return Ok(false);
+        }
+        if let Some(refusal) = self.refusal_at("layout.linkToPrevious", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let footer = kind == HeaderFooterKind::Footer;
+        let landed = self.run_landed_params(
+            "layout.linkToPrevious",
+            serde_json::json!({ "footer": footer }),
+        )?;
+        if landed {
+            // The caret still stands in the story
+            // just unreferenced, which no page
+            // shows any more: a second press would
+            // name the first section and refuse.
+            // Move into the story the section now
+            // shows — the previous section's — or,
+            // when no previous section has one,
+            // back to the body (re-entering would
+            // create a fresh own story and undo
+            // the link).
+            // Only the story this page actually
+            // resolves to counts: a previous
+            // section holding another variant
+            // (first/even) while this page's
+            // variant resolves to nothing must
+            // not re-enter, or the engine would
+            // create a blank part in that
+            // previous section (Dot #466 R1).
+            let page = self
+                .session
+                .page_hint
+                .min(self.layout.pages.len().saturating_sub(1));
+            let resolved = self.layout.pages.get(page).and_then(|page| match kind {
+                HeaderFooterKind::Header => page.header_story,
+                HeaderFooterKind::Footer => page.footer_story,
+            });
+            let has_previous = resolved.is_some_and(|id| self.session.doc.parts.contains_key(&id));
+            if has_previous {
+                self.edit_header_footer(kind)?;
+            } else {
+                self.close_header_footer()?;
+            }
+        }
+        Ok(landed)
+    }
+
     /// Run one header/footer command and bookkeep what
     /// it actually did: the engine marks these commands
     /// pure, yet creating a part (edit with none shown)

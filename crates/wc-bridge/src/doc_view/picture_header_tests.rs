@@ -1260,3 +1260,187 @@ fn refused_outside_picture_acts_keep_media_and_object_inventory_exact() {
         "the ellipse stands exact through it all"
     );
 }
+
+/// Batch 447: Link to Previous (Word
+/// Alt+Shift+R) — the second section's own
+/// header references clear so it shows the
+/// first section's header again; already
+/// linked is a no-op, and the body / first
+/// section refuse by name instead of the
+/// engine command silently dropping a
+/// section's own header.
+#[test]
+fn link_header_footer_to_previous_clears_own_refs() {
+    use std::sync::Arc;
+    use wordcraft_engine::doc::{Block, Paragraph, PartKind};
+    let mut doc = Document::from_text("Front section.\nBody section.");
+    let front = doc.add_part(
+        PartKind::Header,
+        vec![Arc::new(Block::Para(Paragraph::with_text(
+            "Front head",
+            Default::default(),
+        )))],
+    );
+    let own = doc.add_part(
+        PartKind::Header,
+        vec![Arc::new(Block::Para(Paragraph::with_text(
+            "Own head",
+            Default::default(),
+        )))],
+    );
+    let mut v = DocumentView::from_session(Session::new(doc), "b447".into());
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    assert_eq!(v.session.doc.sections().len(), 2, "two sections");
+    let end0 = v.session.doc.sections()[0].0;
+    v.session.doc.section_mut(end0).headers.default = Some(front);
+    v.session.doc.last_section.headers.default = Some(own);
+    // The references were set directly, not by a
+    // command: invalidate the cached layout so the
+    // pages show the headers just wired.
+    v.session.touch();
+
+    // In the body the act refuses by name and
+    // drops nothing.
+    let revision = v.content_revision();
+    let err = v.link_header_footer_to_previous().unwrap_err();
+    assert!(err.contains("header/footer editing"), "{err}");
+    assert_eq!(v.session.doc.last_section.headers.default, Some(own));
+    assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+
+    // Editing the second section's own header,
+    // the link lands: its references clear, the
+    // first section's stand exact.
+    v.nav("caret.docEnd", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(v.header_footer_kind(), Some(HeaderFooterKind::Header));
+    assert!(v.link_header_footer_to_previous().unwrap(), "link lands");
+    let last = &v.session.doc.last_section.headers;
+    assert!(
+        last.default.is_none() && last.first.is_none() && last.even.is_none(),
+        "own references cleared"
+    );
+    assert_eq!(
+        v.session.doc.sections()[0].1.headers.default,
+        Some(front),
+        "previous section exact"
+    );
+
+    // Already linked: a no-op, revision exact.
+    let revision = v.content_revision();
+    assert!(
+        !v.link_header_footer_to_previous().unwrap(),
+        "already linked"
+    );
+    assert_eq!(v.content_revision(), revision, "no-op bumps nothing");
+
+    // Undo restores the section's own header.
+    v.undo().unwrap();
+    assert_eq!(v.session.doc.last_section.headers.default, Some(own));
+    v.close_header_footer().unwrap();
+
+    // The first section has no previous: refuse
+    // by name, its header exact.
+    v.nav("caret.docStart", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let err = v.link_header_footer_to_previous().unwrap_err();
+    assert!(err.contains("first section"), "{err}");
+    assert_eq!(
+        v.session.doc.sections()[0].1.headers.default,
+        Some(front),
+        "first header exact"
+    );
+    v.close_header_footer().unwrap();
+}
+
+/// Batch 447 follow-up (Dot #466 R1 P2): a
+/// previous section holding only the first-page
+/// variant while the current page resolves to
+/// the default variant — linking must return
+/// to the body, never create a blank default
+/// part in the previous section.
+#[test]
+fn link_to_previous_mixed_variant_creates_nothing() {
+    use std::sync::Arc;
+    use wordcraft_engine::doc::{Block, Paragraph, PartKind};
+    for kind in [HeaderFooterKind::Header, HeaderFooterKind::Footer] {
+        let part_kind = match kind {
+            HeaderFooterKind::Header => PartKind::Header,
+            HeaderFooterKind::Footer => PartKind::Footer,
+        };
+        let mut doc = Document::from_text("Front section.\nBody section.");
+        let front_first = doc.add_part(
+            part_kind,
+            vec![Arc::new(Block::Para(Paragraph::with_text(
+                "Front first",
+                Default::default(),
+            )))],
+        );
+        let own = doc.add_part(
+            part_kind,
+            vec![Arc::new(Block::Para(Paragraph::with_text(
+                "Own default",
+                Default::default(),
+            )))],
+        );
+        let mut v = DocumentView::from_session(Session::new(doc), "b447x".into());
+        v.nav("caret.paraDown", false).unwrap();
+        v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+            .unwrap();
+        let end0 = v.session.doc.sections()[0].0;
+        match kind {
+            HeaderFooterKind::Header => {
+                v.session.doc.section_mut(end0).headers.first = Some(front_first);
+                v.session.doc.last_section.headers.default = Some(own);
+            }
+            HeaderFooterKind::Footer => {
+                v.session.doc.section_mut(end0).footers.first = Some(front_first);
+                v.session.doc.last_section.footers.default = Some(own);
+            }
+        }
+        v.session.touch();
+        v.nav("caret.docEnd", false).unwrap();
+        v.edit_header_footer(kind).unwrap();
+        assert_eq!(v.header_footer_kind(), Some(kind));
+        let parts_before = v.session.doc.parts.len();
+        let revision = v.content_revision();
+        assert!(v.link_header_footer_to_previous().unwrap(), "link lands");
+        assert_eq!(
+            v.session.doc.parts.len(),
+            parts_before,
+            "no blank part created for {kind:?}"
+        );
+        assert_eq!(
+            v.content_revision(),
+            revision + 1,
+            "one revision for {kind:?}"
+        );
+        let prev = &v.session.doc.sections()[0].1;
+        let (prev_refs, own_refs) = match kind {
+            HeaderFooterKind::Header => (&prev.headers, &v.session.doc.last_section.headers),
+            HeaderFooterKind::Footer => (&prev.footers, &v.session.doc.last_section.footers),
+        };
+        assert_eq!(prev_refs.first, Some(front_first), "prev first exact");
+        assert!(
+            prev_refs.default.is_none() && prev_refs.even.is_none(),
+            "no prev default/even created for {kind:?}"
+        );
+        assert!(
+            own_refs.default.is_none() && own_refs.first.is_none() && own_refs.even.is_none(),
+            "own references cleared for {kind:?}"
+        );
+        assert_eq!(
+            v.header_footer_kind(),
+            None,
+            "caret back in body for {kind:?}"
+        );
+        // One undo restores the own reference.
+        v.undo().unwrap();
+        let own_refs = match kind {
+            HeaderFooterKind::Header => &v.session.doc.last_section.headers,
+            HeaderFooterKind::Footer => &v.session.doc.last_section.footers,
+        };
+        assert_eq!(own_refs.default, Some(own), "undo restores {kind:?}");
+    }
+}
