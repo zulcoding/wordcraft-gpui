@@ -50,6 +50,11 @@ pub struct FormatState {
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+= chord.
     pub superscript: bool,
+    /// Batch 472: subscript, reported by
+    /// the same `format.state` run, carried
+    /// for its toolbar toggle (Ctrl+= stays
+    /// zoom in the shell).
+    pub subscript: bool,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -20503,6 +20508,7 @@ impl DocumentView {
                 .and_then(|x| x.as_str())
                 .and_then(|hex| u32::from_str_radix(hex, 16).ok()),
             superscript: get("superscript"),
+            subscript: get("subscript"),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20699,12 +20705,19 @@ impl DocumentView {
     /// Superscript (batch 471): Word's
     /// Ctrl+Shift+=, engine
     /// `format.superscript`, through the
-    /// same refusal-first route. The
-    /// unshifted twin stays zoom in the
-    /// shell, so subscript (Ctrl+= in
-    /// Word) remains unwired there.
+    /// same refusal-first route.
     pub fn toggle_superscript(&mut self) -> Result<(), String> {
         self.run_formatting("format.superscript", serde_json::json!({}))
+    }
+
+    /// Subscript (batch 472): engine
+    /// `format.subscript`, through the
+    /// same refusal-first route. Word's
+    /// Ctrl+= stays zoom in the shell,
+    /// so the toolbar toggle is its
+    /// surface here.
+    pub fn toggle_subscript(&mut self) -> Result<(), String> {
+        self.run_formatting("format.subscript", serde_json::json!({}))
     }
 
     /// Underline variants (batch 402): Word's
@@ -38359,6 +38372,44 @@ mod tests {
         );
         v.undo().unwrap();
         assert!(v.format_state().superscript, "one undo restores");
+    }
+
+    /// Batch 472: subscript through the
+    /// bridge — the engine toggles
+    /// vert_align on the selection, the
+    /// suffix stands at the baseline, a
+    /// second toggle returns it, and one
+    /// undo restores it. Superscript and
+    /// subscript exclude each other.
+    #[test]
+    fn toggle_subscript_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch472".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(!v.format_state().subscript);
+        v.toggle_subscript().unwrap();
+        assert!(v.format_state().subscript, "first toggle lowers");
+        assert!(!v.format_state().superscript);
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().subscript, "suffix never lowered");
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_superscript().unwrap();
+        assert!(v.format_state().superscript, "superscript replaces");
+        assert!(!v.format_state().subscript, "never both at once");
+        v.toggle_subscript().unwrap();
+        assert!(v.format_state().subscript);
+        assert!(!v.format_state().superscript);
+        v.toggle_subscript().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState::default(),
+            "second toggle returns to baseline"
+        );
+        v.undo().unwrap();
+        assert!(v.format_state().subscript, "one undo restores");
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
