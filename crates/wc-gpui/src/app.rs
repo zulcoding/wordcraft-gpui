@@ -534,6 +534,15 @@ const PICTURE_CLIPBOARD_EXPORT: bool = cfg!(target_os = "windows");
 /// input instead of taking it over.
 const ALT_X_TOGGLE_UNICODE: bool = cfg!(not(target_os = "macos"));
 
+/// Whether the paragraph arrow chords
+/// (batch 436) take Ctrl instead of Alt
+/// (macOS): the engine declares
+/// Alt+Shift+Arrow for move/promote/
+/// demote on Windows/Linux and
+/// Ctrl+Shift+Arrow on macOS, where
+/// Option+Shift+Arrow selects by word.
+const PARA_ARROW_CTRL: bool = cfg!(target_os = "macos");
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -19795,7 +19804,21 @@ impl Shell {
         // a panel holding focus never reaches here
         // (its handler stops propagation), so the
         // links panel's own mode switches stand.
-        let noncmd_panel_chord = !cmd_mod
+        // Paragraph arrow chords (batch 436):
+        // exact Alt+Shift+Arrow (Ctrl+Shift+
+        // Arrow on macOS, PARA_ARROW_CTRL) —
+        // computed once here so the panel
+        // guard and the dispatch below agree
+        // on the chord, macOS Ctrl included
+        // even though it reads as cmd_mod.
+        let para_arrow = extend
+            && matches!(ks.key.as_str(), "up" | "down" | "left" | "right")
+            && if PARA_ARROW_CTRL {
+                ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform
+            } else {
+                ks.modifiers.alt && !cmd_mod
+            };
+        let noncmd_panel_chord = (!cmd_mod || para_arrow)
             && match ks.key.as_str() {
                 "f7" => !ks.modifiers.alt,
                 // Shift+F3 change case (batch 394)
@@ -19851,6 +19874,13 @@ impl Shell {
                 // instead of routing into the
                 // open panel's field handler.
                 "backspace" | "delete" => !extend && ks.modifiers.alt,
+                // Paragraph arrows (batch 436)
+                // edit behind an open panel, so
+                // they wait for Esc like the
+                // chords above instead of
+                // routing into the panel's field
+                // handler as word selection.
+                "up" | "down" | "left" | "right" => para_arrow,
                 _ => false,
             };
         if noncmd_panel_chord {
@@ -20174,6 +20204,39 @@ impl Shell {
                 cx.notify();
                 return;
             }
+        }
+        // Paragraph arrows (Word:
+        // Alt+Shift+Arrow, Ctrl+Shift+Arrow
+        // on macOS, batch 436): Up/Down move
+        // the selected paragraphs past their
+        // neighbour, Left/Right promote and
+        // demote one outline level. The
+        // engine declares all four commands
+        // on those chords, but the shell
+        // never wired them — Alt+Shift+Left/
+        // Right even fell into word-left/
+        // right selection below, and Up/Down
+        // did nothing. Repeat-by-design like
+        // Ctrl+M indent: a held chord keeps
+        // stepping. Plain/Shift/Ctrl arrows
+        // keep their navigation below, the
+        // panel guard above makes the chord
+        // wait for Esc behind an open panel,
+        // and a refusal (already at the top,
+        // protected target) names itself in
+        // the status and keeps the reading
+        // position.
+        if para_arrow {
+            let result = match ks.key.as_str() {
+                "up" => self.doc.borrow_mut().move_paragraph_up(),
+                "down" => self.doc.borrow_mut().move_paragraph_down(),
+                "left" => self.doc.borrow_mut().promote_paragraph(),
+                _ => self.doc.borrow_mut().demote_paragraph(),
+            };
+            self.apply_format_changed(result);
+            self.caret_on.set(true);
+            cx.notify();
+            return;
         }
         // Toggle Unicode character (Word:
         // Alt+X, batch 425): the hex code
@@ -76751,6 +76814,123 @@ mod tests {
             );
         });
         assert_eq!(selected(cx).1, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 436: Alt+Shift+Arrow paragraph
+    /// acts (Ctrl+Shift+Arrow on macOS) —
+    /// Up/Down move paragraphs, Left/Right
+    /// promote/demote. Held repeat steps
+    /// again, inexact Alt+Down acts on
+    /// nothing, and behind an open comments
+    /// panel with the document focused the
+    /// chord waits for Esc.
+    #[gpui::test]
+    fn alt_shift_arrow_paragraph_acts(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("one\ntwo\nthree"),
+                "batch436".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mod_key = if PARA_ARROW_CTRL { "ctrl" } else { "alt" };
+        let chord = |key: &str| format!("{mod_key}-shift-{key}");
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+
+        // Refusal at the top names itself and
+        // edits nothing.
+        cx.simulate_keystrokes(&chord("up"));
+        cx.run_until_parked();
+        assert_eq!(body(cx), "one\ntwo\nthree");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("top"),
+                "refusal names itself: {}",
+                shell.status
+            );
+        });
+
+        // Down moves, held Down steps again,
+        // Up moves back.
+        cx.simulate_keystrokes(&chord("down"));
+        cx.run_until_parked();
+        assert_eq!(body(cx), "two\none\nthree");
+        let keystroke = gpui::Keystroke::parse(if PARA_ARROW_CTRL {
+            "ctrl-shift-down"
+        } else {
+            "alt-shift-down"
+        })
+        .unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(body(cx), "two\nthree\none", "held repeat steps again");
+        cx.simulate_keystrokes(&chord("up"));
+        cx.run_until_parked();
+        assert_eq!(body(cx), "two\none\nthree");
+
+        // Inexact Alt+Down (no Shift) is not
+        // the chord on either platform.
+        cx.simulate_keystrokes("alt-down");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "two\none\nthree", "inexact variant inert");
+
+        // Left promotes the caret paragraph
+        // ("one", body text) to heading 1,
+        // Right demotes it to heading 2.
+        cx.simulate_keystrokes(&chord("left"));
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Heading1);
+        });
+        cx.simulate_keystrokes(&chord("right"));
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Heading2);
+        });
+        assert_eq!(body(cx), "two\none\nthree", "text exact");
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc like the other edits.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes(&chord("down"));
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "paragraph arrow waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        assert_eq!(body(cx), "two\none\nthree", "guarded chord moves nothing");
     }
 
     /// Batch 434: Ctrl+Shift+Alt+V paste text
