@@ -690,14 +690,19 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// (batch 463, engine references.endnote:
 /// macOS takes Cmd+Alt+D for the Dock, so
 /// Word for Mac uses Cmd+Alt+E there while
-/// Ctrl+Alt+D stands elsewhere) —
+/// Ctrl+Alt+D stands elsewhere), and
+/// Cmd+Alt+A opens a new comment on macOS
+/// (batch 464, engine review.newComment
+/// declares it beside Cmd+Alt+M there,
+/// while Ctrl+Alt+M stands elsewhere) —
 /// the pinned engine declares each beside its
 /// primary chord (`file.save`, `file.open`,
 /// `file.print`, `edit.goBack`), but the shell
 /// never wired the aliases, so they did
 /// nothing anywhere. Each handler normalizes
 /// the exact alias to its Ctrl+S / Ctrl+O /
-/// Ctrl+P / Shift+F5 / Ctrl+Alt+D twin
+/// Ctrl+P / Shift+F5 / Ctrl+Alt+D /
+/// Ctrl+Alt+M twin
 /// before any routing,
 /// like the classic clipboard chords above, so
 /// the discard guard, picker pins, panel
@@ -715,30 +720,33 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
         return None;
     }
     // Cmd+Alt+E (batch 463) is the macOS
-    // endnote chord alone: platform, not
-    // control, and no Shift — Ctrl+Alt+E
-    // and Cmd+Alt+Shift+E stay inert, and
-    // off macOS the chord does not exist.
-    if cfg!(target_os = "macos")
-        && ks.key == "e"
-        && m.platform
-        && !m.control
-        && m.alt
-        && !m.shift
-    {
-        return Some(KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers {
-                    control: true,
-                    alt: true,
-                    ..Default::default()
+    // endnote chord and Cmd+Alt+A (batch
+    // 464) the macOS new-comment chord,
+    // each alone: platform, not control,
+    // and no Shift — Ctrl+Alt+E/A and
+    // Cmd+Alt+Shift+E/A stay inert, and
+    // off macOS neither chord exists.
+    if cfg!(target_os = "macos") && m.platform && !m.control && m.alt && !m.shift {
+        let twin = match ks.key.as_str() {
+            "e" => Some("d"),
+            "a" => Some("m"),
+            _ => None,
+        };
+        if let Some(twin) = twin {
+            return Some(KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers: gpui::Modifiers {
+                        control: true,
+                        alt: true,
+                        ..Default::default()
+                    },
+                    key: twin.into(),
+                    key_char: None,
                 },
-                key: "d".into(),
-                key_char: None,
-            },
-            is_held: ev.is_held,
-            prefer_character_input: false,
-        });
+                is_held: ev.is_held,
+                prefer_character_input: false,
+            });
+        }
     }
     let cmd = m.control || m.platform;
     let (key, modifiers) = match (ks.key.as_str(), cmd, m.alt, m.shift) {
@@ -82012,6 +82020,138 @@ mod tests {
                     shell.doc.borrow().content_revision(),
                     revision,
                     "Cmd+Alt+E bumps no revision off macOS"
+                );
+            });
+        }
+    }
+
+    /// Batch 464: Cmd+Alt+A opens a new
+    /// comment on macOS — the engine
+    /// declares review.newComment on it
+    /// beside Cmd+Alt+M there, while
+    /// Ctrl+Alt+M stands elsewhere, but
+    /// the shell only wired the M chord,
+    /// so the macOS chord did nothing.
+    /// Normalized to its Ctrl+Alt+M twin
+    /// before any routing, so the
+    /// deliberate-press rule and the
+    /// panel guard are the twin's by
+    /// construction: held repeat opens
+    /// nothing, behind an open links
+    /// panel it waits for Esc.
+    /// Ctrl+Alt+A and Cmd+Alt+Shift+A
+    /// are not the chord on any
+    /// platform, and off macOS Cmd+Alt+A
+    /// itself stays inert.
+    #[gpui::test]
+    fn cmd_alt_a_comment_chord(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Inexact variants are inert on
+        // every platform: no panel, no
+        // revision, status sentinel exact.
+        for chord in ["ctrl-alt-a", "cmd-alt-shift-a"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.comments_panel.is_none(), "{chord} opens no comments");
+                assert_eq!(shell.status, "sentinel", "{chord} is inert");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "{chord} bumps no revision"
+                );
+            });
+        }
+
+        if cfg!(target_os = "macos") {
+            // Held repeat opens nothing
+            // (the twin's deliberate-press
+            // rule).
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("cmd-alt-a").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.comments_panel.is_none(), "held Cmd+Alt+A opens nothing");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "held Cmd+Alt+A bumps no revision"
+                );
+            });
+            // Fresh Cmd+Alt+A opens the
+            // comments panel in Add mode,
+            // exactly as Ctrl+Alt+M does
+            // elsewhere.
+            cx.simulate_keystrokes("cmd-alt-a");
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.comments_panel.is_some(), "Cmd+Alt+A opens comments");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "Cmd+Alt+A bumps no revision"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            // Behind an open links panel
+            // with the document focused,
+            // it waits for Esc like its
+            // twin: the draft panel is
+            // never silently dropped.
+            cx.simulate_keystrokes("ctrl-k");
+            cx.run_until_parked();
+            let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-alt-a");
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Links panel open \u{2014} Esc closes it, then edit",
+                    "Cmd+Alt+A waits behind the panel"
+                );
+                assert!(shell.links_panel.is_some(), "links panel stands");
+                assert!(shell.comments_panel.is_none(), "no comments over the draft");
+            });
+        } else {
+            // Off macOS the chord does not
+            // exist: Cmd+Alt+A stays inert,
+            // Ctrl+Alt+M remains the
+            // comment chord.
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes("cmd-alt-a");
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell.comments_panel.is_none(),
+                    "Cmd+Alt+A opens no comments off macOS"
+                );
+                assert_eq!(shell.status, "sentinel", "Cmd+Alt+A is inert off macOS");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "Cmd+Alt+A bumps no revision off macOS"
                 );
             });
         }
