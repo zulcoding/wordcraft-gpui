@@ -555,6 +555,7 @@ enum FontMenu {
     EastAsianFamily,
     Size,
     Color,
+    UnderlineColor,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25197,11 +25198,21 @@ impl Render for Shell {
                     }
                     row
                 }
-                FontMenu::Color => {
+                // Batch479: palette only; no custom picker or native visual qualification.
+                FontMenu::Color | FontMenu::UnderlineColor => {
+                    let underline = menu == FontMenu::UnderlineColor;
                     let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
                     for (name, color) in FONT_COLORS {
-                        let active = font.color == Some(color);
-                        let selector = format!("font-color-{name}");
+                        let active = (if underline {
+                            font.underline_color
+                        } else {
+                            font.color
+                        }) == Some(color);
+                        let selector = format!(
+                            "{}-color-{name}",
+                            if underline { "underline" } else { "font" }
+                        );
+                        let active_selector = format!("{selector}-active");
                         let swatch = match color {
                             FontColor::Auto => rgb(0xffffff),
                             FontColor::Rgb(value) => rgb(value),
@@ -25211,7 +25222,10 @@ impl Render for Shell {
                                 .id(selector.clone())
                                 .debug_selector(move || selector.clone())
                                 .role(Role::MenuItem)
-                                .aria_label(format!("Font color {name}"))
+                                .aria_label(format!(
+                                    "{} color {name}",
+                                    if underline { "Underline" } else { "Font" }
+                                ))
                                 .aria_selected(active)
                                 .focusable()
                                 .tab_stop(true)
@@ -25231,15 +25245,21 @@ impl Render for Shell {
                                 .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                                 .child(div().w_4().h_4().rounded_sm().bg(swatch))
                                 .child(if active {
-                                    format!("✓ {name}")
+                                    div()
+                                        .debug_selector(move || active_selector.clone())
+                                        .child(format!("✓ {name}"))
                                 } else {
-                                    name.to_string()
+                                    div().child(name.to_string())
                                 })
                                 .on_click(cx.listener(move |s, ev, window, cx| {
                                     if modified_control_click(ev) {
                                         return;
                                     }
-                                    let result = s.doc.borrow_mut().set_font_color(color);
+                                    let result = if underline {
+                                        s.doc.borrow_mut().set_underline_color(color)
+                                    } else {
+                                        s.doc.borrow_mut().set_font_color(color)
+                                    };
                                     s.apply_font_changed(result, true);
                                     window.focus(&s.focus, cx);
                                     cx.notify();
@@ -37443,7 +37463,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(140.0))
+                            .w(px(108.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -37474,7 +37494,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(140.0))
+                            .w(px(108.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -37620,6 +37640,62 @@ LinksMode::AutoCorrect => {
                             .child("▾")
                             .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.toggle_font_menu(FontMenu::Color, window, cx);
+                            })),
+                    )
+                    // Batch479: compact palette, distinct from the U toggle. Narrower
+                    // family boxes and button reclaim toolbar space.
+                    .child(
+                        div()
+                            .id("UnderlineColor")
+                            .debug_selector(|| "toolbar-UnderlineColor".to_string())
+                            .aria_label("Underline color")
+                            .aria_expanded(self.font_menu == Some(FontMenu::UnderlineColor))
+                            .tooltip(tooltip("Underline color".into()))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::UnderlineColor) {
+                                rgb(palette::CONTROL_ACTIVE_BG)
+                            } else {
+                                rgb(palette::CONTROL_BG)
+                            })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child("U")
+                                    .child(
+                                        div().w_4().h_1().bg(match font.underline_color {
+                                            Some(FontColor::Rgb(value)) => rgb(value),
+                                            Some(FontColor::Auto) => match font.color {
+                                                Some(FontColor::Rgb(value)) => rgb(value),
+                                                Some(FontColor::Auto) => rgb(0xffffff),
+                                                None => rgb(0x777777),
+                                            },
+                                            None => rgb(0x777777),
+                                        }),
+                                    ),
+                            )
+                            .child("▾")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
+                                s.toggle_font_menu(FontMenu::UnderlineColor, window, cx);
                             })),
                     )
                     .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Left); s.apply_format_changed(result); cx.notify(); })))
@@ -43199,6 +43275,7 @@ mod tests {
             east_asian_named: true,
             size: Some(16.0),
             color: Some(FontColor::Rgb(0xC00000)),
+            underline_color: Some(FontColor::Auto),
         };
         assert_eq!(font_family_label(&uniform), "Latin: Georgia");
         assert_eq!(east_asian_family_label(&uniform), "EA: SimSun");
@@ -43294,6 +43371,7 @@ mod tests {
                 east_asian_named: true,
                 size: Some(16.0),
                 color: Some(FontColor::Rgb(0xC00000)),
+                underline_color: Some(FontColor::Auto),
             }
         );
         let families = doc.font_families();
@@ -43607,6 +43685,72 @@ mod tests {
         click(cx, "toolbar-FontColor");
         click(cx, "font-color-Auto");
         assert_eq!(font_state(cx).color, Some(FontColor::Auto));
+
+        // Batch479: real palette dispatch, active swatch, and modified-click guard.
+        let selected = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        let text = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        click(cx, "toolbar-U");
+        assert!(view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state().underline));
+        let font_button = cx
+            .debug_bounds("toolbar-FontColor")
+            .expect("font color painted");
+        let underline_button = cx
+            .debug_bounds("toolbar-UnderlineColor")
+            .expect("underline color painted");
+        let left_button = cx.debug_bounds("toolbar-Left").expect("alignment painted");
+        assert_eq!(
+            font_button.center().y,
+            underline_button.center().y,
+            "font controls stay on one row"
+        );
+        assert_eq!(
+            font_button.center().y,
+            left_button.center().y,
+            "new control does not wrap alignment"
+        );
+        cx.simulate_click(
+            underline_button.center(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None);
+        click(cx, "toolbar-UnderlineColor");
+        assert_eq!(menu(cx), Some(FontMenu::UnderlineColor));
+        assert!(cx.debug_bounds("underline-color-Auto-active").is_some());
+        let red = cx
+            .debug_bounds("underline-color-Dark red")
+            .expect("red swatch painted");
+        cx.simulate_click(
+            red.center(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(menu(cx), Some(FontMenu::UnderlineColor));
+        assert_eq!(font_state(cx).underline_color, Some(FontColor::Auto));
+        click(cx, "underline-color-Dark red");
+        assert_eq!(menu(cx), None);
+        assert_eq!(
+            font_state(cx).underline_color,
+            Some(FontColor::Rgb(0xC00000))
+        );
+        assert_eq!(font_state(cx).color, Some(FontColor::Auto));
+        click(cx, "toolbar-UnderlineColor");
+        assert!(cx.debug_bounds("underline-color-Dark red-active").is_some());
+        assert!(cx.debug_bounds("underline-color-Auto-active").is_none());
+        click(cx, "underline-color-Auto");
+        assert_eq!(font_state(cx).underline_color, Some(FontColor::Auto));
+        assert_eq!(font_state(cx).color, Some(FontColor::Auto));
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert_eq!(doc.selected_text(), selected);
+            assert_eq!(doc.paragraph_text(), text);
+        });
 
         // Esc closes an open menu without applying anything.
         click(cx, "toolbar-FontSize");
@@ -68447,6 +68591,12 @@ mod tests {
             "stale section distance refuse: {}",
             status(cx)
         );
+        let reload = cx.debug_bounds("themes-reload").expect("Reload painted");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            reload.center().y < viewport.height,
+            "section Reload must be clickable inside the viewport"
+        );
         click(cx, "themes-reload");
         assert_eq!(state(cx).current, "Gallery");
         assert_eq!(
@@ -68580,6 +68730,12 @@ mod tests {
             status(cx).contains("changed since the panel opened"),
             "stale whole distance refuse: {}",
             status(cx)
+        );
+        let reload = cx.debug_bounds("themes-reload").expect("Reload painted");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            reload.center().y < viewport.height,
+            "whole-document Reload must be clickable inside the viewport"
         );
         click(cx, "themes-reload");
         assert_eq!(state(cx).current, "Gallery");

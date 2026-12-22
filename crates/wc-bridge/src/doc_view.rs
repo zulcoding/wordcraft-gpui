@@ -92,7 +92,8 @@ pub enum FontColor {
 }
 
 /// Rich font state from engine `format.state` (batch 12):
-/// the selection's families / size (points) / color. At a
+/// the selection's families / size (points) / text and
+/// underline colors (batch479). At a
 /// collapsed caret this is the word the caret is inside, or
 /// — between words, or in an empty paragraph — the pending
 /// format the next typed text inherits; the two are not the
@@ -102,7 +103,7 @@ pub enum FontColor {
 /// Asian slot: a mixed-script selection can have a uniform
 /// Latin family and a different East Asian family at once,
 /// and each is reported on its own. `family` / `size` /
-/// `color` are `None` exactly when the selection is mixed
+/// `color` / `underline_color` are `None` exactly when the selection is mixed
 /// for them — the toolbar shows "Mixed" and no active
 /// entry, never the first run's value dressed up as the
 /// whole selection's.
@@ -125,6 +126,8 @@ pub struct FontState {
     pub east_asian_named: bool,
     pub size: Option<f32>,
     pub color: Option<FontColor>,
+    /// Batch479: automatic, explicit RGB, or None for a mixed selection.
+    pub underline_color: Option<FontColor>,
 }
 
 /// Proofing state for the toolbar (batch 17): whether
@@ -20553,6 +20556,11 @@ impl DocumentView {
                 Some(hex) => u32::from_str_radix(hex, 16).ok().map(FontColor::Rgb),
                 None => None,
             },
+            underline_color: match v.get("underlineColor").and_then(|x| x.as_str()) {
+                Some("auto") => Some(FontColor::Auto),
+                Some(hex) => u32::from_str_radix(hex, 16).ok().map(FontColor::Rgb),
+                None => None,
+            },
         };
         let proofing = ProofingState {
             enabled: self.session.view.proofing,
@@ -30501,6 +30509,20 @@ impl DocumentView {
             }
         };
         self.run_formatting_changed("format.color", serde_json::json!({ "color": value }))
+    }
+
+    /// Batch479: set underline color; Auto removes the explicit color so it
+    /// follows text color. Refuse values wider than 24 bits before any command.
+    pub fn set_underline_color(&mut self, color: FontColor) -> Result<bool, String> {
+        let value = match color {
+            FontColor::Auto => "auto".to_string(),
+            FontColor::Rgb(rgb) if rgb <= 0xFF_FFFF => format!("{rgb:06X}"),
+            FontColor::Rgb(_) => return Err("underline color must be a 0xRRGGBB value".into()),
+        };
+        self.run_formatting_changed(
+            "format.underlineColor",
+            serde_json::json!({ "color": value }),
+        )
     }
 
     /// Families for the font dropdowns: the document's own
