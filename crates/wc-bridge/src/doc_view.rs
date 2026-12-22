@@ -37619,9 +37619,20 @@ mod tests {
         // terminal state, not the stale
         // playing line (Dot PR #478 P2).
         v.run("readAloud.stop", serde_json::json!({})).unwrap();
-        assert_eq!(
-            v.read_aloud_status_summary().unwrap(),
-            ("Read Aloud: stopped".to_string(), false)
+        // Same worker race as the GPUI
+        // fixture (batch 462): without a
+        // speech program the worker may
+        // record its error before the
+        // stop lands, so the terminal
+        // line is plain stopped or
+        // stopped with that error in
+        // parens, never the playing line.
+        let (summary, playing) = v.read_aloud_status_summary().unwrap();
+        assert!(!playing, "terminal state is not playing: {summary}");
+        assert!(
+            summary == "Read Aloud: stopped"
+                || (summary.starts_with("Read Aloud: stopped (") && summary.ends_with(')')),
+            "terminal state, not the stale playing line: {summary}"
         );
 
         let mut empty = DocumentView::from_document(Document::from_text(""), "batch459".into());
