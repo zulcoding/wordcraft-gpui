@@ -40,7 +40,7 @@ use wc_bridge::doc_view::{
     PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES,
     SavedSelection, SmoothingChoice, SourceKind, SourceOptions, StandingToken, StyleCopyReport,
     TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
-    TrackingToggle, UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences_provenance,
+    TrackingToggle, UNSUPPORTED_SCAN_BUDGET, ViewModeKind, autosave_due, load_preferences_provenance,
     open_existing_lock_file, open_lock_file, provision_untitled_recovery_dir_owned,
     recovery_file_content_hash, recovery_file_matches_content_hash, recovery_path_for,
     save_preferences_provenance, standing_token, tighten_standing_untitled_recovery_dir,
@@ -13739,6 +13739,32 @@ impl Shell {
         }
     }
 
+    /// Document view (batch 450, Word's
+    /// Ctrl+Alt+P Print Layout / Ctrl+Alt+O
+    /// Outline / Ctrl+Alt+N Draft): the engine
+    /// declares all three chords, but the shell
+    /// never wired them. View-only like the marks
+    /// toggle — it edits nothing — but the layout
+    /// reflows, so the caret is revealed in the
+    /// new flow; re-applying the standing view
+    /// keeps the reading position exactly.
+    fn set_view_mode_click(&mut self, mode: ViewModeKind) {
+        let result = self.doc.borrow_mut().set_view_mode(mode);
+        match result {
+            Ok(changed) => {
+                self.status = match mode {
+                    ViewModeKind::Print => "Print Layout view (Ctrl+Alt+P)".to_string(),
+                    ViewModeKind::Outline => "Outline view (Ctrl+Alt+O)".to_string(),
+                    ViewModeKind::Draft => "Draft view (Ctrl+Alt+N)".to_string(),
+                };
+                if changed {
+                    self.scroll_to_caret();
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     /// Lock the selected fields, or unlock them when
     /// every one already stands locked (batch 31):
     /// the button label names the direction, and the
@@ -21165,6 +21191,31 @@ impl Shell {
                 // position stands.
                 "8" if !ks.modifiers.alt && !ev.is_held => {
                     self.toggle_formatting_marks_click();
+                    cx.notify();
+                    return;
+                }
+                // Document views (batch 450, Word's
+                // Ctrl+Alt+P/O/N): exact Alt chords,
+                // deliberate press only — a held
+                // repeat must not re-reveal the caret
+                // at repeat rate. Plain Ctrl+P/N/O
+                // below stay print/new/open,
+                // Ctrl+Shift+P/N stay font size /
+                // Normal, and the panel guard above
+                // makes all three wait for Esc
+                // behind an open panel.
+                "p" if ks.modifiers.alt && !extend && !ev.is_held => {
+                    self.set_view_mode_click(ViewModeKind::Print);
+                    cx.notify();
+                    return;
+                }
+                "o" if ks.modifiers.alt && !extend && !ev.is_held => {
+                    self.set_view_mode_click(ViewModeKind::Outline);
+                    cx.notify();
+                    return;
+                }
+                "n" if ks.modifiers.alt && !extend && !ev.is_held => {
+                    self.set_view_mode_click(ViewModeKind::Draft);
                     cx.notify();
                     return;
                 }
@@ -79171,5 +79222,120 @@ mod tests {
         assert!(marks, "marks shown behind the panel");
         assert_eq!(rev, revision, "panel toggle bumps no revision");
         assert_eq!(text, body, "panel toggle edits no text");
+    }
+
+    /// Batch 450: Ctrl+Alt+P/O/N switch the
+    /// document view (Word; the engine declares
+    /// view.printLayout / view.outline /
+    /// view.draft on them). Deliberate press
+    /// only, inexact variants inert, content
+    /// never moves, and behind an open panel all
+    /// three wait for Esc.
+    #[gpui::test]
+    fn ctrl_alt_p_o_n_switch_view_mode(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch450".into(),
+            )));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.view_mode(),
+                    shell.status.clone(),
+                    doc.content_revision(),
+                    doc.paint_generation(),
+                    doc.body_text(),
+                    doc.dirty(),
+                )
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        let (mode, _, revision, paint, body, dirty) = state(cx);
+        assert_eq!(mode, Some(ViewModeKind::Print), "starts in Print Layout");
+        cx.simulate_keystrokes("ctrl-alt-o");
+        cx.run_until_parked();
+        let (mode, status, rev, generation, text, now_dirty) = state(cx);
+        assert_eq!(mode, Some(ViewModeKind::Outline), "ctrl-alt-o outlines");
+        assert_eq!(status, "Outline view (Ctrl+Alt+O)");
+        assert_eq!(rev, revision, "switch bumps no revision");
+        assert!(generation > paint, "switch moves paint");
+        assert_eq!(text, body, "switch edits no text");
+        assert_eq!(now_dirty, dirty, "switch dirties nothing");
+
+        cx.simulate_keystrokes("ctrl-alt-n");
+        cx.run_until_parked();
+        let (mode, status, rev, _, _, _) = state(cx);
+        assert_eq!(mode, Some(ViewModeKind::Draft), "ctrl-alt-n drafts");
+        assert_eq!(status, "Draft view (Ctrl+Alt+N)");
+        assert_eq!(rev, revision, "draft bumps no revision");
+
+        // Held repeat and shifted variants switch
+        // nothing.
+        held(cx, "ctrl-alt-p");
+        for chord in ["ctrl-alt-shift-p", "ctrl-alt-shift-o", "ctrl-alt-shift-n"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        let (mode, _, rev, _, _, _) = state(cx);
+        assert_eq!(mode, Some(ViewModeKind::Draft), "held/inexact switch nothing");
+        assert_eq!(rev, revision, "held/inexact bump no revision");
+
+        cx.simulate_keystrokes("ctrl-alt-p");
+        cx.run_until_parked();
+        let (mode, status, rev, _, _, _) = state(cx);
+        assert_eq!(mode, Some(ViewModeKind::Print), "ctrl-alt-p prints layout");
+        assert_eq!(status, "Print Layout view (Ctrl+Alt+P)");
+        assert_eq!(rev, revision, "print bumps no revision");
+
+        // Behind an open comments panel with the
+        // document focused, the chords wait for
+        // Esc; panel and view stand.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-o");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "view chord waits behind the panel"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        let (mode, _, rev, _, text, _) = state(cx);
+        assert_eq!(mode, Some(ViewModeKind::Print), "guarded chord switches nothing");
+        assert_eq!(rev, revision, "guarded chord bumps no revision");
+        assert_eq!(text, body, "guarded chord edits no text");
     }
 }
