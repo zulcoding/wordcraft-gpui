@@ -28,6 +28,7 @@ use wc_bridge::doc_view::{
     CommentEntry, CompareSettings,
     CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DictionaryPersistence, DocFormat,
     DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView,
+    EmphasisMark,
     EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState,
     FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControl,
     FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
@@ -195,6 +196,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Sd" => ("Shadow", "Shadow", None),
         "Em" => ("Emboss", "Emboss", None),
         "Eg" => ("Engrave", "Engrave", None),
+        "Mk" => (
+            "Emphasis Mark",
+            "Emphasis Mark dot — click to apply, click again to clear",
+            None,
+        ),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -37417,7 +37423,7 @@ LinksMode::AutoCorrect => {
                     .flex_wrap()
                     .items_center()
                     .gap_1()
-                    .px_3()
+                    .px_1()
                     .py_2()
                     .bg(rgb(palette::TOOLBAR_BG))
                     // Mouse activation returns focus to the
@@ -37452,6 +37458,8 @@ LinksMode::AutoCorrect => {
                     .child(toggle("Sd", fmt.shadow, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_shadow(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("Em", fmt.emboss, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_emboss(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("Eg", fmt.engrave, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_engrave(); s.apply_format(result, true); cx.notify(); })))
+                    // Batch 485: dot is the only pressed mark; other marks are replaced.
+                    .child(toggle("Mk", fmt.emphasis_mark == Some(EmphasisMark::Dot), true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_emphasis_mark(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x₂", fmt.subscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
@@ -37475,7 +37483,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(96.0))
+                            .w(px(84.0))
                             .px_1()
                             .py_1()
                             .rounded_md()
@@ -37507,7 +37515,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(96.0))
+                            .w(px(84.0))
                             .px_1()
                             .py_1()
                             .rounded_md()
@@ -45509,6 +45517,7 @@ mod tests {
         assert_eq!(control_spec("Sd"), ("Shadow".into(), "Shadow".into(), None));
         assert_eq!(control_spec("Em"), ("Emboss".into(), "Emboss".into(), None));
         assert_eq!(control_spec("Eg"), ("Engrave".into(), "Engrave".into(), None));
+        assert_eq!(control_spec("Mk"), ("Emphasis Mark".into(), "Emphasis Mark dot — click to apply, click again to clear".into(), None));
         assert_eq!(
             control_spec("S2"),
             (
@@ -76149,6 +76158,69 @@ mod tests {
         cx.simulate_click(toggle.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(!pressed(cx));
+    }
+
+    /// Batch 485: only a uniform dot renders pressed; other marks are replaced.
+    #[gpui::test]
+    fn toolbar_emphasis_mark_toggle(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"), "batch485".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let pressed = |cx: &mut gpui::VisualTestContext| {
+            let json = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let node = tree["nodes"].as_object().unwrap().values()
+                .find(|n| n["aria"]["label"] == "Emphasis Mark").unwrap();
+            match node["aria"]["toggled"].as_str() {
+                Some("True") => true,
+                Some("False") => false,
+                other => panic!("unexpected toggled {other:?}"),
+            }
+        };
+        let toggle = cx.debug_bounds("toolbar-Mk").expect("toggle painted");
+        let underline = cx.debug_bounds("toolbar-U").expect("underline painted");
+        for selector in ["toolbar-Eg", "toolbar-Em", "toolbar-x₂", "toolbar-UnderlineColor", "toolbar-Left"] {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            assert_eq!(toggle.center().y, bounds.center().y, "{selector} stays on one row");
+        }
+        for selector in ["toolbar-FontFamily", "toolbar-EastAsianFontFamily", "toolbar-FontSize"] {
+            let bounds = cx.debug_bounds(selector).expect("font control painted");
+            assert_eq!(bounds.size.height, underline.size.height, "{selector} stays single-line");
+            assert_eq!(bounds.center().y, toggle.center().y, "{selector} stays on one row");
+        }
+        assert!(!pressed(cx));
+        cx.simulate_click(toggle.center(), gpui::Modifiers { shift: true, ..Default::default() });
+        cx.run_until_parked();
+        assert!(!pressed(cx));
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(pressed(cx));
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().run("format.emphasisMark", serde_json::json!({"mark": "circle"})).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!pressed(cx), "circle is not dot");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(pressed(cx), "circle replaced by dot");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!pressed(cx));
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow_mut().format_state().emphasis_mark, Some(EmphasisMark::None));
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
     }
 
     /// Batch 484: toolbar-only engrave; no engine chord is declared.
