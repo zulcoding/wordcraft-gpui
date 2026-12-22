@@ -181,6 +181,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
+        "PF" => (
+            "Paste Formatting",
+            "Paste Formatting (Ctrl+Shift+C copies formatting)",
+            None,
+        ),
         "A−" => (
             "Decrease font size",
             "Decrease font size",
@@ -21451,16 +21456,18 @@ impl Shell {
             // below and wait for Esc.
             let panel_key = if cmd_mod {
                 !ks.modifiers.alt
-                    // Ctrl+Shift+A/X are document
-                    // format chords since batch 402
-                    // (all caps / strikethrough) and
+                    // Ctrl+Shift+A/X/C are document
+                    // format chords since batches
+                    // 402/474 (all caps /
+                    // strikethrough / copy
+                    // formatting) and
                     // Ctrl+Shift+Backspace deletes a
                     // sentence since batch 418
                     // (Ctrl+Shift+Delete unbound),
                     // not field chords: they fall
                     // to the guard below and wait
                     // for Esc like Ctrl+B.
-                    && !(extend && matches!(ks.key.as_str(), "a" | "x" | "backspace" | "delete"))
+                    && !(extend && matches!(ks.key.as_str(), "a" | "x" | "c" | "backspace" | "delete"))
                     && matches!(
                         ks.key.as_str(),
                         "a" | "c"
@@ -21523,10 +21530,11 @@ impl Shell {
             // for Esc, draft and document exact.
             let panel_key = if cmd_mod {
                 !ks.modifiers.alt
-                    // Ctrl+Shift+A/X/K are document
-                    // format chords since batch 402
-                    // (all caps / strikethrough /
-                    // small caps) and Ctrl+Shift+
+                    // Ctrl+Shift+A/X/K/C are document
+                    // format chords since batches
+                    // 402/474 (all caps /
+                    // strikethrough / small caps /
+                    // copy formatting) and Ctrl+Shift+
                     // Backspace deletes a sentence
                     // since batch 418, not field or
                     // panel chords: they fall to
@@ -21535,7 +21543,7 @@ impl Shell {
                     && !(extend
                         && matches!(
                             ks.key.as_str(),
-                            "a" | "x" | "k" | "backspace" | "delete"
+                            "a" | "x" | "k" | "c" | "backspace" | "delete"
                         ))
                     && matches!(
                         ks.key.as_str(),
@@ -21608,11 +21616,12 @@ impl Shell {
         // meet the exact-modifier guard below.
         let field_panel_key = if cmd_mod {
             !ks.modifiers.alt
-                // Batch 402/418: Ctrl+Shift+A/X
-                // and Ctrl+Shift+Backspace/Delete
+                // Batch 402/418/474: Ctrl+Shift+
+                // A/X/C and Ctrl+Shift+
+                // Backspace/Delete
                 // wait for Esc, as in the
                 // comments routing above.
-                && !(extend && matches!(ks.key.as_str(), "a" | "x" | "backspace" | "delete"))
+                && !(extend && matches!(ks.key.as_str(), "a" | "x" | "c" | "backspace" | "delete"))
                 && matches!(
                     ks.key.as_str(),
                     "a" | "c"
@@ -22309,7 +22318,13 @@ impl Shell {
             // (re-pinned) is exactly Ctrl+Shift+E.
             let changes_allowed = panel_allowed
                 || match ks.key.as_str() {
-                    "s" | "z" | "y" | "c" => !ks.modifiers.alt,
+                    "s" | "z" | "y" => !ks.modifiers.alt,
+                    // Copy is plain Ctrl+C only:
+                    // Ctrl+Shift+C copies
+                    // formatting since batch 474
+                    // and waits for Esc like the
+                    // other format acts.
+                    "c" => !extend && !ks.modifiers.alt,
                     "e" => extend && !ks.modifiers.alt,
                     _ => false,
                 };
@@ -22551,6 +22566,32 @@ impl Shell {
                 }
                 "a" if !extend && !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().select_all();
+                    cx.notify();
+                    return;
+                }
+                // Copy Formatting (Word:
+                // Ctrl+Shift+C, batch 474): the
+                // engine declares edit.copyFormat
+                // on this chord, but the shell
+                // never wired it, so it did
+                // nothing in the document. Pure
+                // capture, deliberate like the
+                // format toggles; plain Ctrl+C
+                // stays copy below, Ctrl+Alt+C
+                // stays ©, and the panel guard
+                // above makes it wait for Esc
+                // behind an open panel. Paste
+                // Formatting is the toolbar
+                // PF button — Word's
+                // Ctrl+Shift+V stays plain text
+                // paste here.
+                "c" if extend && !ks.modifiers.alt => {
+                    if !ev.is_held {
+                        match self.doc.borrow_mut().copy_formatting() {
+                            Ok(()) => self.status = "Formatting copied".into(),
+                            Err(e) => self.status = e,
+                        }
+                    }
                     cx.notify();
                     return;
                 }
@@ -37359,6 +37400,7 @@ LinksMode::AutoCorrect => {
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
+                    .child(button("PF").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().paste_formatting(); s.apply_format(result, true); cx.notify(); })))
                     .child(
                         div()
                             .id("FontFamily")
@@ -45282,6 +45324,8 @@ mod tests {
         assert_eq!(control_spec("x²").2, Some("Ctrl+Shift+="));
         assert_eq!(control_spec("[A]").0, "Character Border");
         assert_eq!(control_spec("[A]").2, None);
+        assert_eq!(control_spec("PF").0, "Paste Formatting");
+        assert_eq!(control_spec("PF").2, None);
         assert_eq!(control_spec("A−").0, "Decrease font size");
         assert_eq!(control_spec("−").0, "Zoom out");
         assert_eq!(control_spec("+").0, "Zoom in");
@@ -61252,14 +61296,15 @@ mod tests {
         // insert) and Ctrl+Alt+Shift+S in batch
         // 455 (styles pane summary now reports)
         // and Ctrl+Alt+V in batch 457 (paste
-        // special summary now reports); the
+        // special summary now reports) and
+        // Ctrl+Shift+C in batch 474 (copy
+        // formatting now captures); the
         // panel legs below keep
         // them — a focused panel still swallows
         // all of them.
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         let before = doc_state(cx);
         for key in [
-            "ctrl-shift-c",
             "ctrl-shift-b",
             "ctrl-shift-i",
             "ctrl-shift-u",
@@ -75606,6 +75651,124 @@ mod tests {
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+    }
+
+    /// Batch 474: Ctrl+Shift+C Copy
+    /// Formatting (Word) + toolbar PF — the engine declares
+    /// edit.copyFormat on the chord, but
+    /// the shell never wired it. Paste
+    /// Formatting's Word chord
+    /// Ctrl+Shift+V stays plain text
+    /// paste here, so the button is its
+    /// surface. Deliberate press only,
+    /// inexact variants inert, behind an
+    /// open panel the chord waits for
+    /// Esc.
+    #[gpui::test]
+    fn ctrl_shift_c_copy_formatting_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch474".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            shell.doc.borrow_mut().toggle_bold().unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+
+        // Copy captures the bold selection,
+        // pure: revision stands exact.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.simulate_keystrokes("ctrl-shift-c");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Formatting copied");
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+        });
+
+        // Held repeat never re-captures:
+        // the sentinel status stands.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("ctrl-shift-c").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert_eq!(shell.status, "sentinel"));
+
+        // The inexact Alt variant is not
+        // the chord.
+        cx.simulate_keystrokes("ctrl-alt-shift-c");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "inexact chord acts on nothing");
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+
+        // PF bolds the plain suffix,
+        // text and selection exact.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!state(cx).bold, "suffix stands plain");
+        let bounds = cx.debug_bounds("toolbar-PF").expect("button painted");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(state(cx).bold, "PF bolds the suffix");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (6, 10));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+
+        // Behind an open panel with the
+        // document focused, the chord waits
+        // for Esc. Refocus the document
+        // first: the PF click left
+        // the toolbar focused.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "ctrl-alt-m opens comments");
+        });
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("ctrl-shift-c");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "ctrl-shift-c waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "the panel stands");
         });
     }
 
