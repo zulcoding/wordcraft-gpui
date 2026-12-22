@@ -151,13 +151,6 @@ fn contrast_ratio(a: u32, b: u32) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Accessible name, tooltip, and keyboard shortcut for a
-/// toolbar/find/table control, keyed by its visible label
-/// (batch 15). Glyph-only labels (B, I, U, A−, −, +, Aa) get
-/// real names here — a screen reader must never announce
-/// "B button" for Bold — and every control explains itself
-/// on hover with its shortcut where one exists. Unknown
-/// labels fall back to themselves, never to empty.
 /// Batch 477 (Dot PR #495 P3): the Sh toggle
 /// reads pressed only for the exact shown
 /// colour it applies. Any other standing
@@ -169,6 +162,13 @@ fn character_shading_pressed(shading: Option<u32>) -> bool {
     shading == Some(CHARACTER_SHADING_SHOWN_COLOUR)
 }
 
+/// Accessible name, tooltip, and keyboard shortcut for a
+/// toolbar/find/table control, keyed by its visible label
+/// (batch 15). Glyph-only labels (B, I, U, A−, −, +, Aa) get
+/// real names here — a screen reader must never announce
+/// "B button" for Bold — and every control explains itself
+/// on hover with its shortcut where one exists. Unknown
+/// labels fall back to themselves, never to empty.
 fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
     let (name, tip, shortcut): (&str, &str, Option<&'static str>) = match label {
         "Open" => ("Open document", "Open a .docx or .md document", None),
@@ -75719,10 +75719,38 @@ mod tests {
             cx.simulate_click(bounds.center(), gpui::Modifiers::default());
             cx.run_until_parked();
         };
+        // Batch 478 (Astra PR #496 P3): assert the
+        // pressed state the toggle actually
+        // rendered — its accesskit toggled flag,
+        // driven by the same `active` as the
+        // active background — not the
+        // `character_shading_pressed` helper, so
+        // rewiring the toolbar binding back to
+        // any-shading (`is_some()`) fails here.
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let rendered_pressed = |cx: &mut gpui::VisualTestContext| -> bool {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .expect("accessibility tree captured");
+            let tree: serde_json::Value =
+                serde_json::from_str(&json).expect("accessibility tree is JSON");
+            let node = tree["nodes"]
+                .as_object()
+                .expect("accessibility nodes")
+                .values()
+                .find(|node| node["aria"]["label"] == "Character Shading")
+                .expect("Character Shading toggle in accessibility tree");
+            match node["aria"]["toggled"].as_str() {
+                Some("True") => true,
+                Some("False") => false,
+                other => panic!("unexpected Sh toggled state: {other:?}"),
+            }
+        };
 
         assert!(
-            !character_shading_pressed(state(cx).shading),
-            "unshaded selection: Sh unpressed"
+            !rendered_pressed(cx),
+            "unshaded selection: Sh rendered unpressed"
         );
         click(cx, "toolbar-Sh");
         assert_eq!(
@@ -75731,8 +75759,8 @@ mod tests {
             "Sh shades the selection with the shown colour"
         );
         assert!(
-            character_shading_pressed(state(cx).shading),
-            "shown colour standing: Sh pressed"
+            rendered_pressed(cx),
+            "shown colour standing: Sh rendered pressed"
         );
         click(cx, "toolbar-Sh");
         assert_eq!(state(cx), Default::default(), "second Sh click clears");
@@ -75754,8 +75782,8 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(cx).shading, Some(0xFF0000), "red shading standing");
         assert!(
-            !character_shading_pressed(state(cx).shading),
-            "red selection: Sh unpressed, click applies FFF2CC"
+            !rendered_pressed(cx),
+            "red selection: Sh rendered unpressed, click applies FFF2CC"
         );
         click(cx, "toolbar-Sh");
         assert_eq!(
@@ -75764,11 +75792,15 @@ mod tests {
             "click on red replaces with the shown colour, not clear"
         );
         assert!(
-            character_shading_pressed(state(cx).shading),
-            "shown colour standing again: Sh pressed"
+            rendered_pressed(cx),
+            "shown colour standing again: Sh rendered pressed"
         );
         click(cx, "toolbar-Sh");
         assert_eq!(state(cx), Default::default(), "next Sh click clears");
+        assert!(
+            !rendered_pressed(cx),
+            "cleared selection: Sh rendered unpressed again"
+        );
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
