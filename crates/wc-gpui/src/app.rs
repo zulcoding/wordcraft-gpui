@@ -594,6 +594,13 @@ const MERGE_FIELD_CHORD: bool = cfg!(not(target_os = "macos"));
 /// no macOS chord for mailings.finish.
 const MERGE_FINISH_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+Shift+M opens Print
+/// Documents (batch 446): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord for
+/// mailings.printDocuments.
+const MERGE_PRINT_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -18128,6 +18135,16 @@ impl Shell {
             }
             return;
         }
+        // Print Documents (Word:
+        // Alt+Shift+M, batch 446) switches to
+        // the mail-merge mode likewise; the
+        // Finish acts live there.
+        if MERGE_PRINT_CHORD && ks.key == "m" && ks.modifiers.alt && extend && !cmd_mod {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::MailMerge, window, cx);
+            }
+            return;
+        }
         // Macros (Word: Alt+F8, batch 43)
         // switches to the macros mode likewise.
         if ks.key == "f8" && ks.modifiers.alt && !extend && !cmd_mod {
@@ -19908,6 +19925,14 @@ impl Shell {
                     && ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+Shift+M Print Documents
+                // (batch 446) opens the mail-merge
+                // panel, not an edit.
+                "m" if MERGE_PRINT_CHORD
+                    && ks.modifiers.alt
+                    && ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 // Alt+F8 macros (batch 43) opens the
                 // macros panel, not an edit.
                 "f8" if ks.modifiers.alt
@@ -20053,6 +20078,13 @@ impl Shell {
                 // likewise. Ctrl+Shift+N Normal
                 // never reaches here (cmd_mod).
                 "n" => MERGE_FINISH_CHORD && extend && ks.modifiers.alt,
+                // Alt+Shift+M Print Documents
+                // (batch 446) would replace the
+                // open panel, so it waits for Esc
+                // likewise. Ctrl+Shift+M outdent
+                // and Ctrl+Alt+M comment never
+                // reach here (cmd_mod).
+                "m" => MERGE_PRINT_CHORD && extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
                 "=" => !extend && ks.modifiers.alt,
                 // Plain F8 extend selection (batch
@@ -20490,6 +20522,29 @@ impl Shell {
         // holds focus. Ctrl+Shift+N stays
         // Normal, Alt+N stays unbound.
         if MERGE_FINISH_CHORD && ks.key == "n" && extend && ks.modifiers.alt && !cmd_mod {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::MailMerge, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        // Print Documents (Word:
+        // Alt+Shift+M, batch 446): the engine
+        // declares mailings.printDocuments
+        // on this chord (non-macOS), but the
+        // shell never wired it, so it did
+        // nothing in the document. The
+        // mail-merge panel opens on its
+        // Finish acts — the chord itself
+        // merges and prints nothing; one
+        // open per deliberate press, and the
+        // panel guard above makes it wait
+        // for Esc behind an open panel
+        // while the document holds focus.
+        // Ctrl+Shift+M stays outdent,
+        // Ctrl+Alt+M stays comment, Alt+M
+        // stays unbound.
+        if MERGE_PRINT_CHORD && ks.key == "m" && extend && ks.modifiers.alt && !cmd_mod {
             if !ev.is_held {
                 self.open_links_panel(LinksMode::MailMerge, window, cx);
             }
@@ -74216,6 +74271,90 @@ mod tests {
             assert_eq!(
                 shell.status, "Comments panel open — Esc closes it, then edit",
                 "alt-shift-n waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
+            assert!(shell.links_panel.is_none(), "guarded chord opens nothing");
+        });
+    }
+
+    /// Batch 446: Alt+Shift+M Print
+    /// Documents (Word) — the engine
+    /// declares mailings.printDocuments
+    /// on this chord
+    /// (non-macOS), but the shell never
+    /// wired it. The mail-merge panel opens;
+    /// held/inexact variants are inert and
+    /// behind an open panel with the
+    /// document focused it waits for Esc.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_shift_m_print_documents_chord(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let body = view.read_with(cx, |shell, _| shell.doc.borrow().body_text());
+
+        // Inexact variants open nothing.
+        for chord in ["alt-m", "ctrl-alt-shift-m"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.links_panel.is_none(), "{chord} inert");
+            });
+        }
+
+        // Alt+Shift+M opens the mail-merge
+        // panel; the document stands exact.
+        cx.simulate_keystrokes("alt-shift-m");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.links_panel.as_ref().map(|p| p.mode),
+                Some(LinksMode::MailMerge)
+            );
+            assert_eq!(shell.doc.borrow().body_text(), body);
+        });
+
+        // Esc closes; a held repeat opens
+        // nothing.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-shift-m").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "held inert");
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-m");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-shift-m waits for Esc"
             );
             assert!(shell.comments_panel.is_some(), "panel kept");
             assert!(shell.links_panel.is_none(), "guarded chord opens nothing");
