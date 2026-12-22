@@ -18036,6 +18036,18 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Go To (Word: F5 and Ctrl+Alt+G, batch
+        // 432) switches to the navigate mode
+        // likewise; held repeat never re-captures
+        // the panel over typed fields.
+        if (ks.key == "f5" && !extend && !cmd_mod && !ks.modifiers.alt)
+            || (ks.key == "g" && !extend && cmd_mod && ks.modifiers.alt)
+        {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Navigate, window, cx);
+            }
+            return;
+        }
         // Batch 139: the panel's own Alt chords
         // above are exact; every other Alt-modified
         // key waits, as in the sibling panels.
@@ -19688,6 +19700,16 @@ impl Shell {
                 "f5" if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.modifiers.shift
                     && !ks.modifiers.alt => {}
+                // Go To (Word: F5 and Ctrl+Alt+G,
+                // batch 432) opens the navigate
+                // panel, not an edit.
+                "f5" if !ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform => {}
+                "g" if (ks.modifiers.control || ks.modifiers.platform)
+                    && ks.modifiers.alt
+                    && !ks.modifiers.shift => {}
                 // Alt+Shift+X mark index entry (batch 25)
                 // opens the index panel, not an edit.
                 "x" if ks.modifiers.alt
@@ -19768,9 +19790,11 @@ impl Shell {
                 // Shift+F5 go back (batch 395) moves
                 // the caret behind an open panel, so
                 // it waits for Esc like the chords
-                // above; Ctrl+Shift+F5 bookmark
-                // never reaches here (cmd_mod).
-                "f5" => extend && !ks.modifiers.alt,
+                // above; plain F5 Go To (batch 432)
+                // would replace the panel likewise.
+                // Ctrl+Shift+F5 bookmark never
+                // reaches here (cmd_mod).
+                "f5" => !ks.modifiers.alt,
                 // F4 repeat (batch 396) re-runs the
                 // last mutating command, and Shift+F4
                 // find next (batch 417) moves the
@@ -20293,8 +20317,8 @@ impl Shell {
         // names itself in the status. Held
         // repeat steps like a deliberate press
         // would cycle marks at repeat rate, so
-        // it is inert. Plain F5 stays unbound;
-        // Ctrl+Shift+F5 is the bookmark panel.
+        // it is inert. Ctrl+Shift+F5 is the
+        // bookmark panel.
         if ks.key == "f5" && extend && !cmd_mod && !ks.modifiers.alt {
             if !ev.is_held {
                 let before = self.caret_state();
@@ -20302,6 +20326,26 @@ impl Shell {
                 self.apply_format_moved(result, before);
             }
             cx.notify();
+            return;
+        }
+        // Go To (Word: F5 and Ctrl+Alt+G, batch
+        // 432): the engine declares edit.goto on
+        // both chords, but the shell never wired
+        // them, so they did nothing in the
+        // document — the Navigate panel was
+        // toolbar-only. The panel's own open act
+        // runs, pin and focus included. One open
+        // per deliberate press: a held repeat
+        // would re-capture the panel at repeat
+        // rate. Shift+F5 above stays go back,
+        // Ctrl+G stays find next, Ctrl+Shift+G
+        // stays word count, and the panel guard
+        // makes F5 wait for Esc behind an open
+        // panel.
+        if ks.key == "f5" && !extend && !cmd_mod && !ks.modifiers.alt {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Navigate, window, cx);
+            }
             return;
         }
         // Repeat (Word: F4, batch 396): re-run
@@ -20885,6 +20929,12 @@ impl Shell {
                 "g" if !extend && !ks.modifiers.alt => {
                     self.find_step_chord(true);
                     cx.notify();
+                    return;
+                }
+                // Go To (Word: Ctrl+Alt+G, batch
+                // 432): plain F5's twin above.
+                "g" if !extend && ks.modifiers.alt && !ev.is_held => {
+                    self.open_links_panel(LinksMode::Navigate, window, cx);
                     return;
                 }
                 "pagedown" if !extend && !ks.modifiers.alt => {
@@ -72754,7 +72804,9 @@ mod tests {
         assert_eq!(sel(cx), (11, 16), "closed-bar Shift+F4 second match");
 
         // Inexact variants act on nothing.
-        for chord in ["ctrl-alt-g", "ctrl-shift-pagedown", "alt-shift-f4"] {
+        // (Ctrl+Alt+G is Go To since batch 432,
+        // not a find step.)
+        for chord in ["ctrl-shift-pagedown", "alt-shift-f4"] {
             view.update(cx, |shell, _| shell.status = "sentinel".into());
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
@@ -74103,11 +74155,10 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        for chord in ["f5", "alt-shift-f5"] {
-            cx.simulate_keystrokes(chord);
-            cx.run_until_parked();
-            assert_eq!(caret(cx), (1, 1), "{chord} goes nowhere");
-        }
+        // (Plain F5 is Go To since batch 432.)
+        cx.simulate_keystrokes("alt-shift-f5");
+        cx.run_until_parked();
+        assert_eq!(caret(cx), (1, 1), "alt-shift-f5 goes nowhere");
         view.read_with(cx, |shell, _| {
             assert_eq!(
                 shell.doc.borrow().content_revision(),
@@ -76659,6 +76710,130 @@ mod tests {
             );
         });
         assert_eq!(selected(cx).1, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 432: F5 / Ctrl+Alt+G Go To (Word;
+    /// the engine declares edit.goto on both).
+    /// Each opens the Navigate panel, a held
+    /// repeat re-captures nothing, Shift+F5
+    /// stays go back, Ctrl+G stays find next,
+    /// and behind an open comments panel F5
+    /// waits for Esc.
+    #[gpui::test]
+    fn f5_ctrl_alt_g_open_navigate_panel(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta gamma"),
+                "batch432".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mode = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().map(|panel| panel.mode)
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Plain F5 opens Navigate; Esc returns.
+        assert_eq!(mode(cx), None, "no panel stands");
+        cx.simulate_keystrokes("f5");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), Some(LinksMode::Navigate), "f5 opens navigate");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), None, "esc closes the panel");
+
+        // Held F5 opens nothing; Ctrl+Alt+G is
+        // the twin.
+        held(cx, "f5");
+        assert_eq!(mode(cx), None, "held f5 opens nothing");
+        cx.simulate_keystrokes("ctrl-alt-g");
+        cx.run_until_parked();
+        assert_eq!(
+            mode(cx),
+            Some(LinksMode::Navigate),
+            "ctrl-alt-g opens navigate"
+        );
+
+        // In the panel, F5 switches mode back to
+        // Navigate after Ctrl+K switched to Link.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), Some(LinksMode::Link), "ctrl-k switches to link");
+        cx.simulate_keystrokes("f5");
+        cx.run_until_parked();
+        assert_eq!(
+            mode(cx),
+            Some(LinksMode::Navigate),
+            "f5 in panel switches to navigate"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), None, "esc closes again");
+
+        // Inexact variants are not the chord:
+        // Alt+F5 and Ctrl+Shift+Alt+G open
+        // nothing, and opening bumped no
+        // revision.
+        for chord in ["alt-f5", "ctrl-shift-alt-g"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(mode(cx), None, "{chord} opens nothing");
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "panel opens bump no revision"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta gamma");
+        });
+
+        // Behind an open comments panel with the
+        // document focused, F5 waits for Esc.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("f5");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "f5 waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert!(shell.links_panel.is_none(), "guarded chord opens nothing");
+        });
     }
 
     /// Batch 431: Ctrl+W / Ctrl+F4 close (Word;
