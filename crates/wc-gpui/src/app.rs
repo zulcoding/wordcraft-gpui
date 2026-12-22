@@ -713,7 +713,13 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// macOS (batch 468, engine edit.findPrevious
 /// declares Mod+Shift+G there, while
 /// review.wordCount declares it non-macOS
-/// only) —
+/// only), and Alt+Up/Down move by paragraph
+/// and Cmd+Up/Down/Home/End move by
+/// paragraph / to the document ends on
+/// macOS (batch 469, engine caret.paraUp/
+/// paraDown declare Mod+Up/Down / Alt+Up/
+/// Down and caret.docStart/docEnd declare
+/// Mod+Home/End, Mod being Cmd there) —
 /// the pinned engine declares each beside its
 /// primary chord (`file.save`, `file.open`,
 /// `file.print`, `edit.goBack`, `file.saveAs`),
@@ -801,6 +807,76 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
                     ..Default::default()
                 },
                 key: if ks.key == "left" { "home" } else { "end" }.into(),
+                key_char: None,
+            },
+            is_held: ev.is_held,
+            prefer_character_input: false,
+        });
+    }
+    // Alt+Up/Down (batch 469) move by
+    // paragraph on every platform (engine
+    // caret.paraUp/paraDown declare
+    // Mod+Up/Down / Alt+Up/Down; the shell
+    // wired only the Control form, so the
+    // Alt form did nothing). Exact Alt, no
+    // control or platform, and no Shift —
+    // Alt+Shift+Up/Down stay paragraph
+    // move (batch 436), never an extended
+    // paragraph step. Normalized to the
+    // Ctrl+Up/Down twin before routing, so
+    // document navigation, held-repeat, and
+    // the panel guards are the twin's by
+    // construction. Ctrl+Alt+Up/Down and
+    // Cmd+Alt+Up/Down stay inert.
+    if m.alt
+        && !m.control
+        && !m.platform
+        && !m.shift
+        && matches!(ks.key.as_str(), "up" | "down")
+    {
+        return Some(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                key: ks.key.clone(),
+                key_char: None,
+            },
+            is_held: ev.is_held,
+            prefer_character_input: false,
+        });
+    }
+    // Cmd+Up/Down/Home/End (batch 469) are
+    // the Mod forms of paragraph movement
+    // and document start/end on macOS
+    // alone (engine caret.paraUp/paraDown
+    // declare Mod+Up/Down, caret.docStart/
+    // docEnd Mod+Home/End; off macOS Mod
+    // is Control and the shell already
+    // wires those). Exact platform, no
+    // control or Alt; Shift rides along
+    // so Cmd+Shift+Up/Home extend the
+    // selection exactly as Ctrl+Shift+Up/
+    // Home do. Normalized to the Ctrl twin
+    // before routing. Cmd+Alt+Up/Home and
+    // Cmd+Ctrl+Up/Home stay inert, and off
+    // macOS platform+Up/Down/Home/End stay
+    // inert.
+    if cfg!(target_os = "macos")
+        && m.platform
+        && !m.control
+        && !m.alt
+        && matches!(ks.key.as_str(), "up" | "down" | "home" | "end")
+    {
+        return Some(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    shift: m.shift,
+                    ..Default::default()
+                },
+                key: ks.key.clone(),
                 key_char: None,
             },
             is_held: ev.is_held,
@@ -60753,8 +60829,9 @@ mod tests {
         }
         // --- Document navigation named keys. ---
         for key in [
-            "alt-up",
-            "alt-down",
+            // Alt+Up/Down left this list in
+            // batch 469: they move by
+            // paragraph now.
             "alt-home",
             "alt-end",
             "alt-pageup",
@@ -60771,7 +60848,12 @@ mod tests {
             // search when there is none).
             // Cmd+Left left in batch 467: on
             // macOS it goes to the line start.
+            // Cmd+Up/Home left in batch 469:
+            // on macOS they move by paragraph
+            // / to the document start.
+            #[cfg(not(target_os = "macos"))]
             "cmd-up",
+            #[cfg(not(target_os = "macos"))]
             "cmd-home",
         ] {
             cx.simulate_keystrokes(key);
@@ -79864,11 +79946,12 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(body(cx), "two\none\nthree");
 
-        // Inexact Alt+Down (no Shift) is not
-        // the chord on either platform.
+        // Alt+Down (no Shift) is paragraph
+        // movement since batch 469, not this
+        // chord: the body stands.
         cx.simulate_keystrokes("alt-down");
         cx.run_until_parked();
-        assert_eq!(body(cx), "two\none\nthree", "inexact variant inert");
+        assert_eq!(body(cx), "two\none\nthree", "alt-down moves no paragraph");
 
         // Left promotes the caret paragraph
         // ("one", body text) to heading 1,
@@ -82927,6 +83010,154 @@ mod tests {
                 shell.doc.borrow().body_text(),
                 "alpha beta alpha gamma alpha"
             );
+        });
+    }
+
+    /// Batch 469: Alt+Up/Down move by
+    /// paragraph (engine caret.paraUp/
+    /// paraDown declare Mod+Up/Down /
+    /// Alt+Up/Down) and Cmd+Up/Down/Home/
+    /// End are the Mod forms on macOS
+    /// (caret.docStart/docEnd Mod+Home/
+    /// End). Normalized to the Ctrl twins
+    /// before routing; Alt+Shift+Up/Down
+    /// stay paragraph move, inexact
+    /// variants and off-macOS platform
+    /// forms stay inert.
+    #[gpui::test]
+    fn alt_cmd_para_doc_nav_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("one\ntwo\nthree"),
+                "batch469".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selection = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().selection_key())
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let at_start = selection(cx);
+
+        // Inexact variants move nothing on
+        // any platform.
+        for chord in [
+            "ctrl-alt-up",
+            "ctrl-alt-down",
+            "cmd-alt-up",
+            "cmd-alt-home",
+            "cmd-ctrl-up",
+            "cmd-ctrl-end",
+        ] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(selection(cx), at_start, "{chord} is inert");
+        }
+
+        // Alt+Down lands exactly where
+        // Ctrl+Down lands; Alt+Up returns.
+        cx.simulate_keystrokes("alt-down");
+        cx.run_until_parked();
+        let para_two = selection(cx);
+        assert_ne!(para_two, at_start, "alt-down moves a paragraph");
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.simulate_keystrokes("ctrl-down");
+        cx.run_until_parked();
+        assert_eq!(selection(cx), para_two, "alt-down is Ctrl+Down's twin");
+        // Held Alt+Down steps again
+        // (navigation repeat-by-design).
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-down").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let para_three = selection(cx);
+        assert_ne!(para_three, para_two, "held alt-down steps again");
+        cx.simulate_keystrokes("alt-up");
+        cx.run_until_parked();
+        assert_eq!(selection(cx), para_two, "alt-up moves back a paragraph");
+
+        if cfg!(target_os = "macos") {
+            // Cmd+Down is the Mod paragraph
+            // form; Cmd+Home/End the document
+            // ends; Cmd+Shift+Home extends.
+            cx.simulate_keystrokes("cmd-down");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), para_three, "cmd-down moves a paragraph");
+            cx.simulate_keystrokes("cmd-home");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), at_start, "cmd-home is document start");
+            cx.simulate_keystrokes("cmd-end");
+            cx.run_until_parked();
+            let at_end = selection(cx);
+            assert_ne!(at_end, para_three, "cmd-end is document end");
+            cx.simulate_keystrokes("cmd-shift-home");
+            cx.run_until_parked();
+            let extended = selection(cx);
+            assert_ne!(extended, at_end, "cmd-shift-home extends");
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            });
+            cx.simulate_keystrokes("ctrl-shift-home");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), extended, "cmd-shift-home is Ctrl+Shift+Home's twin");
+            // Behind an open comments panel
+            // the document selection stands.
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            });
+            cx.simulate_keystrokes("ctrl-alt-m");
+            cx.run_until_parked();
+            let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+            let guarded = selection(cx);
+            cx.simulate_keystrokes("cmd-home");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), guarded, "guarded cmd-home moves no document caret");
+            view.read_with(cx, |shell, _| {
+                assert!(shell.comments_panel.is_some(), "panel stands");
+            });
+        } else {
+            // Off macOS platform forms stay
+            // inert; Ctrl+Home keeps document
+            // start.
+            for chord in ["cmd-up", "cmd-down", "cmd-home", "cmd-end"] {
+                cx.simulate_keystrokes(chord);
+                cx.run_until_parked();
+                assert_eq!(selection(cx), para_two, "{chord} is inert off macOS");
+            }
+            cx.simulate_keystrokes("ctrl-home");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), at_start, "ctrl-home still document start");
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "navigation bumps no revision"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "one\ntwo\nthree");
         });
     }
 }
