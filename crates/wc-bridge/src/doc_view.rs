@@ -6157,6 +6157,20 @@ impl NoteKind {
 /// notes inserted in reading order is reading order; a
 /// file's notes keep the order its parts carry, so the
 /// shell must not claim these are numbered positions.
+/// Outcome of a Next Footnote walk (batch 449,
+/// Dot PR #467 P3): "caret did not move" alone
+/// cannot distinguish a document with no
+/// footnotes from one whose only footnote
+/// reference the caret already stands on, and
+/// the shell status must not claim the former
+/// in the latter case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextFootnoteOutcome {
+    Moved,
+    NoFootnotes,
+    NoFurther,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteEntry {
     pub id: u32,
@@ -11728,24 +11742,35 @@ impl DocumentView {
 
     /// Move the caret to the next footnote reference in
     /// the body, wrapping to the first (engine
-    /// `references.nextFootnote`, batch 21). Returns
-    /// whether the caret actually moved — with no
-    /// footnotes it stays and this is false, so the
-    /// shell never claims a jump that did not happen.
+    /// `references.nextFootnote`, batch 21). The
+    /// outcome distinguishes a move from the two
+    /// no-move cases (batch 449): no footnotes at
+    /// all, or footnotes standing but the caret
+    /// already on the only reference the walk can
+    /// reach — existence is judged from the notes
+    /// list, never guessed from the unmoved caret.
     /// Endnotes have no engine next command; that gap
     /// is stated, not papered over. Pure navigation.
-    pub fn next_footnote(&mut self) -> Result<bool, String> {
+    pub fn next_footnote(&mut self) -> Result<NextFootnoteOutcome, String> {
         let before = self.session.sel.clone();
         self.run("references.nextFootnote", serde_json::json!({}))?;
-        let moved = self.session.sel != before;
-        if moved {
+        if self.session.sel != before {
             self.drag = None;
             self.session.close_typing();
             if let Some((page, _)) = self.caret_rect() {
                 self.session.page_hint = page;
             }
+            return Ok(NextFootnoteOutcome::Moved);
         }
-        Ok(moved)
+        let any = self
+            .notes()
+            .iter()
+            .any(|note| note.kind == NoteKind::Footnote);
+        Ok(if any {
+            NextFootnoteOutcome::NoFurther
+        } else {
+            NextFootnoteOutcome::NoFootnotes
+        })
     }
 
     /// Every comment and reply in reading order (see
