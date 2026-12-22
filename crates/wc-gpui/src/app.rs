@@ -178,6 +178,8 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "B" => ("Bold", "Bold", Some("Ctrl+B")),
         "I" => ("Italic", "Italic", Some("Ctrl+I")),
         "U" => ("Underline", "Underline", Some("Ctrl+U")),
+        "x₂" => ("Subscript", "Subscript", None),
+        "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "A−" => (
             "Decrease font size",
             "Decrease font size",
@@ -22349,8 +22351,10 @@ impl Shell {
                 // either way, so it never landed.
                 // Deliberate like the other format
                 // toggles; plain Ctrl+= stays zoom
-                // below (subscript's Word chord
-                // remains unwired), Alt variants
+                // below (subscript's Word chord;
+                // its surface is the toolbar x₂
+                // toggle since batch 472), Alt
+                // variants
                 // are not the chord, and the panel
                 // guard above makes it wait for
                 // Esc behind an open panel.
@@ -37351,6 +37355,8 @@ LinksMode::AutoCorrect => {
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_bold(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_italic(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_underline(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(
                         div()
                             .id("FontFamily")
@@ -45268,6 +45274,10 @@ mod tests {
         assert_eq!(control_spec("B").0, "Bold");
         assert_eq!(control_spec("I").0, "Italic");
         assert_eq!(control_spec("U").0, "Underline");
+        assert_eq!(control_spec("x₂").0, "Subscript");
+        assert_eq!(control_spec("x₂").2, None);
+        assert_eq!(control_spec("x²").0, "Superscript");
+        assert_eq!(control_spec("x²").2, Some("Ctrl+Shift+="));
         assert_eq!(control_spec("A−").0, "Decrease font size");
         assert_eq!(control_spec("−").0, "Zoom out");
         assert_eq!(control_spec("+").0, "Zoom in");
@@ -75500,6 +75510,57 @@ mod tests {
             assert!(shell.comments_panel.is_some(), "the panel stands");
         });
         assert_eq!(state(cx), Default::default(), "guarded chord never lands");
+    }
+
+    /// Batch 472: toolbar x₂/x² toggles —
+    /// subscript's Word chord Ctrl+= stays
+    /// zoom in the shell, so the Font-group
+    /// toggles are its surface (superscript
+    /// gains the same surface beside its
+    /// chord). Clicks flip the selection,
+    /// exclude each other, and keep text,
+    /// selection, and zoom exact.
+    #[gpui::test]
+    fn toolbar_sub_superscript_toggles(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch472".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+        let zoom0 = view.read_with(cx, |shell, _| shell.zoom);
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx.debug_bounds(selector).expect("toggle painted");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-x₂");
+        assert!(state(cx).subscript, "x₂ lowers the selection");
+        assert!(!state(cx).superscript);
+        click(cx, "toolbar-x²");
+        assert!(state(cx).superscript, "x² raises instead");
+        assert!(!state(cx).subscript, "never both at once");
+        click(cx, "toolbar-x²");
+        assert_eq!(state(cx), Default::default(), "second x² click lowers");
+        click(cx, "toolbar-x₂");
+        assert!(state(cx).subscript);
+        click(cx, "toolbar-x₂");
+        assert_eq!(state(cx), Default::default(), "second x₂ click raises");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(shell.zoom, zoom0, "toggles never zoom");
+        });
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
