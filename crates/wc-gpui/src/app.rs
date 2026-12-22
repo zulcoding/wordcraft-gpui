@@ -190,6 +190,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "B" => ("Bold", "Bold", Some("Ctrl+B")),
         "I" => ("Italic", "Italic", Some("Ctrl+I")),
         "U" => ("Underline", "Underline", Some("Ctrl+U")),
+        "S2" => ("Double Strikethrough", "Double Strikethrough", None),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -37411,7 +37412,7 @@ LinksMode::AutoCorrect => {
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .px_3()
                     .py_2()
                     .bg(rgb(palette::TOOLBAR_BG))
@@ -37440,6 +37441,8 @@ LinksMode::AutoCorrect => {
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_bold(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_italic(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_underline(); s.apply_format(result, true); cx.notify(); })))
+                    // Toolbar surface only: the engine declares no chord.
+                    .child(toggle("S2", fmt.double_strike, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_double_strikethrough(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
@@ -45487,6 +45490,14 @@ mod tests {
         assert_eq!(control_spec("B").0, "Bold");
         assert_eq!(control_spec("I").0, "Italic");
         assert_eq!(control_spec("U").0, "Underline");
+        assert_eq!(
+            control_spec("S2"),
+            (
+                "Double Strikethrough".into(),
+                "Double Strikethrough".into(),
+                None
+            )
+        );
         assert_eq!(control_spec("x₂").0, "Subscript");
         assert_eq!(control_spec("x₂").2, None);
         assert_eq!(control_spec("x²").0, "Superscript");
@@ -75800,6 +75811,76 @@ mod tests {
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
             assert_eq!(shell.zoom, zoom0, "toggles never zoom");
         });
+    }
+
+    /// Batch 480: toolbar-only double strike; no engine chord is declared.
+    #[gpui::test]
+    fn toolbar_double_strikethrough_toggle(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch480".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let pressed = |cx: &mut gpui::VisualTestContext| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let node = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|n| n["aria"]["label"] == "Double Strikethrough")
+                .unwrap();
+            match node["aria"]["toggled"].as_str() {
+                Some("True") => true,
+                Some("False") => false,
+                other => panic!("unexpected toggled {other:?}"),
+            }
+        };
+        let toggle = cx.debug_bounds("toolbar-S2").expect("toggle painted");
+        let underline = cx.debug_bounds("toolbar-U").expect("underline painted");
+        let subscript = cx.debug_bounds("toolbar-x₂").expect("subscript painted");
+        let color = cx
+            .debug_bounds("toolbar-UnderlineColor")
+            .expect("underline color painted");
+        let alignment = cx.debug_bounds("toolbar-Left").expect("alignment painted");
+        for bounds in [underline, subscript, color, alignment] {
+            assert_eq!(
+                toggle.center().y,
+                bounds.center().y,
+                "toolbar stays on one row"
+            );
+        }
+        assert!(!pressed(cx));
+        cx.simulate_click(
+            toggle.center(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(!pressed(cx), "modified click inert");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(pressed(cx), "rendered active state");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow_mut().format_state().double_strike);
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!pressed(cx));
     }
 
     /// Batch 473: toolbar [A] character

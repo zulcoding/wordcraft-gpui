@@ -35,6 +35,8 @@ pub struct FormatState {
     pub caps: bool,
     pub small_caps: bool,
     pub strike: bool,
+    /// Uniform resolved double strikethrough (mixed is false).
+    pub double_strike: bool,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -20509,6 +20511,140 @@ impl DocumentView {
         Ok(())
     }
 
+    // Mirrors pinned engine cmd::format::resolved for this one unreported property.
+    // Column rows precede box/stream targets; waiting caret props precede the word;
+    // sampling stops after the row or paragraph that exceeds 10,000 runs.
+    fn double_strike_state(&self) -> bool {
+        use wordcraft_engine::doc::{InlineObject, PartKind};
+        let s = &self.session;
+        let mut count = 0usize;
+        let mut all = true;
+        if let Some(segments) = s.column_segments() {
+            let cells = s.cell_range().is_some();
+            for (a, b) in segments {
+                let (a, b) = (s.doc.clamp(a), s.doc.clamp(b));
+                if (a == b && !cells) || a.path != b.path || a.story != b.story {
+                    continue;
+                }
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                let Some(p) = s.doc.para_at(&a) else { continue };
+                if a == b {
+                    count += 1;
+                    all &= s
+                        .doc
+                        .styles
+                        .resolve_char(p.props.style.as_deref(), &p.mark)
+                        .double_strike;
+                }
+                for (r, c) in p.run_ranges() {
+                    if r.end > a.off && r.start < b.off {
+                        count += 1;
+                        all &= s
+                            .doc
+                            .styles
+                            .resolve_char(p.props.style.as_deref(), c)
+                            .double_strike;
+                    }
+                }
+                if count > 10_000 {
+                    break;
+                }
+            }
+            if count != 0 {
+                return all;
+            }
+        }
+        let box_range = wordcraft_engine::cmd::objects::object_selection(s).and_then(|(_, obj)| {
+            let InlineObject::Shape {
+                story: Some(id), ..
+            } = obj
+            else {
+                return None;
+            };
+            s.doc
+                .parts
+                .get(id)
+                .filter(|p| p.kind == PartKind::TextBox)
+                .map(|_| {
+                    let story = StoryRef::Part(*id);
+                    (s.doc.start_of(story), s.doc.end_of(story))
+                })
+        });
+        let (a, b) = s.sel.ordered();
+        let target = if a != b {
+            Some((a, b))
+        } else {
+            s.doc.para_at(&a).and_then(|p| {
+                let is_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '_');
+                let before = p.text.get(..a.off)?.chars().next_back();
+                let after = p.text.get(a.off..)?.chars().next();
+                if !before.is_some_and(is_word) || !after.is_some_and(is_word) {
+                    return None;
+                }
+                let (x, y) = p.word_at(a.off);
+                let end = p
+                    .text
+                    .get(x..y)
+                    .map(|w| x + w.trim_end().len())
+                    .unwrap_or(y);
+                Some((
+                    Pos {
+                        off: x,
+                        ..a.clone()
+                    },
+                    Pos { off: end, ..a },
+                ))
+            })
+        };
+        let waiting = s.sel.is_collapsed() && s.waiting().is_some();
+        let range = box_range.clone().or(target).filter(|_| !waiting);
+        if let Some((a, b)) = range {
+            for path in s.doc.paths_between(&a, &b) {
+                let Some(p) = s.doc.para(a.story, &path) else {
+                    continue;
+                };
+                let from = if path == a.path { a.off } else { 0 };
+                let to = if path == b.path { b.off } else { p.len() };
+                for (r, c) in p.run_ranges() {
+                    if r.end > from && r.start < to {
+                        count += 1;
+                        all &= s
+                            .doc
+                            .styles
+                            .resolve_char(p.props.style.as_deref(), c)
+                            .double_strike;
+                    }
+                }
+                if count > 10_000 {
+                    break;
+                }
+            }
+            if count != 0 {
+                return all;
+            }
+            let p = s.doc.para_at(&a);
+            let style = p.and_then(|p| p.props.style.as_deref());
+            if box_range.is_some()
+                && let Some(p) = p
+            {
+                return s.doc.styles.resolve_char(style, &p.mark).double_strike;
+            }
+            return s
+                .doc
+                .styles
+                .resolve_char(style, &s.typing_props())
+                .double_strike;
+        }
+        let style = s
+            .doc
+            .para_at(&s.sel.focus)
+            .and_then(|p| p.props.style.as_deref());
+        s.doc
+            .styles
+            .resolve_char(style, &s.typing_props())
+            .double_strike
+    }
+
     pub fn format_state(&mut self) -> FormatState {
         self.toolbar_state().0
     }
@@ -20530,6 +20666,7 @@ impl DocumentView {
             caps: get("caps"),
             small_caps: get("smallCaps"),
             strike: get("strike"),
+            double_strike: self.double_strike_state(),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -20711,6 +20848,11 @@ impl DocumentView {
     pub fn toggle_small_caps(&mut self) -> Result<(), String> {
         self.run_formatting("format.smallCaps", serde_json::json!({}))
     }
+    /// Toolbar surface only; upstream declares no chord for this command.
+    pub fn toggle_double_strikethrough(&mut self) -> Result<(), String> {
+        self.run_formatting("format.doubleStrikethrough", serde_json::json!({}))
+    }
+
     pub fn toggle_strikethrough(&mut self) -> Result<(), String> {
         self.run_formatting("format.strikethrough", serde_json::json!({}))
     }
@@ -38270,6 +38412,149 @@ mod tests {
         v.nav("caret.end", true).unwrap();
         v.toggle_bold().unwrap();
         assert!(v.format_state().bold);
+    }
+
+    #[test]
+    fn double_strike_selection_word_pending_and_history() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "double".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_strikethrough().unwrap();
+        v.toggle_double_strikethrough().unwrap();
+        assert!(v.format_state().double_strike && v.format_state().strike);
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.undo().unwrap();
+        assert!(!v.format_state().double_strike && v.format_state().strike);
+        v.redo().unwrap();
+        assert!(v.format_state().double_strike && v.format_state().strike);
+        v.toggle_double_strikethrough().unwrap();
+        assert!(
+            !v.format_state().double_strike && v.format_state().strike,
+            "double off leaves single on"
+        );
+        v.toggle_double_strikethrough().unwrap();
+        v.set_paragraph_selection_bytes(0, 10);
+        assert!(!v.format_state().double_strike, "mixed selection");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().double_strike, "neighbor unchanged");
+        v.set_paragraph_selection_bytes(2, 2);
+        assert!(v.format_state().double_strike, "word at caret");
+        v.session.pending = Some(wordcraft_engine::doc::props::CharProps {
+            double_strike: Some(false),
+            ..Default::default()
+        });
+        assert!(
+            !v.format_state().double_strike,
+            "waiting props override word"
+        );
+        v.session.pending = None;
+        v.set_paragraph_selection_bytes(6, 6);
+        v.toggle_double_strikethrough().unwrap();
+        assert!(v.format_state().double_strike, "pending between words");
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(6, 7);
+        assert!(v.format_state().double_strike, "typed text inherits");
+        assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
+    fn double_strike_multi_paragraph_and_column_rows() {
+        use wordcraft_engine::ColumnBlock;
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\nbeta"), "double-column".into());
+        v.select_all().unwrap();
+        v.toggle_double_strikethrough().unwrap();
+        assert!(v.format_state().double_strike);
+        let a = Pos::body(0, 0);
+        let b = Pos::body(1, 2);
+        v.session.sel = Selection {
+            anchor: a.clone(),
+            focus: b.clone(),
+        };
+        v.session.column = Some(ColumnBlock {
+            sel: v.session.sel.clone(),
+            anchor_x: 0.0,
+            focus_x: 1.0,
+            segments: vec![(a.clone(), Pos::body(0, 2)), (Pos::body(1, 0), b.clone())],
+            cells: None,
+        });
+        assert!(v.format_state().double_strike, "both column rows");
+        v.toggle_double_strikethrough().unwrap();
+        assert!(!v.format_state().double_strike);
+        v.session.column = None;
+        v.session.sel = Selection {
+            anchor: a,
+            focus: b,
+        };
+        assert!(!v.format_state().double_strike, "mixed across paragraphs");
+        assert_eq!(v.body_text(), "alpha\nbeta");
+    }
+
+    #[test]
+    fn double_strike_empty_cell_mark_column() {
+        use wordcraft_engine::doc::{Document, Path};
+        use wordcraft_engine::{CellRange, ColumnBlock};
+        let mut v = DocumentView::from_document(Document::from_text(""), "empty-cell-mark".into());
+        let a = Pos::body(0, 0);
+        v.session.sel = Selection::caret(a.clone());
+        v.session.column = Some(ColumnBlock {
+            sel: v.session.sel.clone(),
+            anchor_x: 0.0,
+            focus_x: 0.0,
+            segments: vec![(a.clone(), a)],
+            cells: Some(CellRange {
+                story: StoryRef::Body,
+                table: Path::top(0),
+                rows: (0, 0),
+                cols: (0, 0),
+                stream: false,
+            }),
+        });
+        assert!(!v.format_state().double_strike);
+        v.toggle_double_strikethrough().unwrap();
+        assert!(
+            v.format_state().double_strike,
+            "empty row resolves its paragraph mark"
+        );
+        assert!(
+            v.session
+                .doc
+                .para_at(&v.session.sel.focus)
+                .unwrap()
+                .mark
+                .double_strike
+                == Some(true)
+        );
+    }
+
+    #[test]
+    fn double_strike_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "double-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert!(!v.format_state().double_strike);
+            v.toggle_double_strikethrough().unwrap();
+            assert!(v.format_state().double_strike, "selected box {text:?}");
+            v.toggle_double_strikethrough().unwrap();
+            assert!(!v.format_state().double_strike);
+        }
     }
 
     #[test]
