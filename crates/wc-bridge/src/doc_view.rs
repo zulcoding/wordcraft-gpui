@@ -16863,6 +16863,18 @@ impl DocumentView {
         Ok(self.mail_merge_state())
     }
 
+    /// Flip Preview Results (batch 442, the
+    /// Alt+Shift+K chord): the standing state
+    /// decides the direction, so the chord and
+    /// the panel toggle can never disagree
+    /// about which way is on. No recipients
+    /// refuses in `set_mail_merge_preview`
+    /// before any command runs.
+    pub fn toggle_mail_merge_preview(&mut self) -> Result<MailMergeState, String> {
+        let preview = !self.mail_merge_state().preview;
+        self.set_mail_merge_preview(preview)
+    }
+
     /// Show record `record` (1-based) in Preview
     /// Results (engine `mailings.goToRecord`, batch
     /// 29), clamped to the list as the engine clamps
@@ -37456,6 +37468,33 @@ mod tests {
         v.insert_text("Y").unwrap();
         assert_eq!(v.paragraph_text(), "XYplain");
         assert_eq!(v.format_state(), FormatState::default());
+    }
+
+    /// Batch 442: Alt+Shift+K Preview
+    /// Results through the bridge — no
+    /// recipients refuses before any command
+    /// runs, then the toggle flips the merge
+    /// field between its placeholder and the
+    /// standing record's value.
+    #[test]
+    fn toggle_mail_merge_preview_flips_and_refuses_without_recipients() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("Dear "), "batch442".into());
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_merge_field("FirstName").unwrap();
+        let revision = v.content_revision();
+        let err = v.toggle_mail_merge_preview().unwrap_err();
+        assert!(err.contains("select recipients first"), "{err}");
+        assert_eq!(v.content_revision(), revision);
+        assert!(!v.mail_merge_state().preview);
+        v.load_mail_merge_csv("FirstName\nAda\nGrace\n").unwrap();
+        let state = v.toggle_mail_merge_preview().unwrap();
+        assert!(state.preview);
+        assert_eq!((state.record, state.records), (1, 2));
+        assert!(v.body_text().contains("Ada"), "{}", v.body_text());
+        let state = v.toggle_mail_merge_preview().unwrap();
+        assert!(!state.preview);
+        assert!(v.body_text().contains("«FirstName»"), "{}", v.body_text());
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
