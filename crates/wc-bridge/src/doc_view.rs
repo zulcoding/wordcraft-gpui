@@ -37046,14 +37046,28 @@ mod tests {
         let mut v = DocumentView::from_document(Document::from_text("x"), "batch437".into());
         v.nav("caret.docStart", false).unwrap();
         v.insert_table(1, 2).unwrap();
-        assert!(v.table_state().is_some(), "caret in table");
+        // Batch 438 (Dot PR #456 P3): pin the
+        // exact table state and first-cell text
+        // before and after, so a tab that moved
+        // the caret to the next cell or added a
+        // row cannot pass on a body-contains-tab
+        // check alone.
+        let first_cell = Some(TableState {
+            rows: 1,
+            cols: 2,
+            row: 0,
+            col: 0,
+            col_span: 1,
+        });
+        assert_eq!(v.table_state(), first_cell, "caret in first cell");
+        assert_eq!(v.paragraph_text(), "", "first cell starts empty");
         assert_eq!(v.insert_tab_char(), Ok(true), "tab lands in cell");
-        assert!(
-            v.body_text().contains('\t'),
-            "cell holds the tab: {:?}",
-            v.body_text()
+        assert_eq!(
+            v.table_state(),
+            first_cell,
+            "caret stays in first cell, no row added"
         );
-        assert!(v.table_state().is_some(), "still in the table");
+        assert_eq!(v.paragraph_text(), "\t", "first cell holds only the tab");
     }
 
     #[test]
