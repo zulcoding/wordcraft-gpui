@@ -813,6 +813,22 @@ fn is_styles_pane_chord(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Paste Special (batch 457):
+/// Ctrl+Alt+V (Cmd+Alt+V on macOS),
+/// exactly the chord the engine
+/// declares for edit.pasteSpecial.
+/// Ctrl+V stays paste, Ctrl+Shift+V /
+/// Ctrl+Shift+Alt+V stay paste text
+/// only.
+fn is_paste_special_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    ks.key == "v"
+        && !ks.modifiers.shift
+        && ks.modifiers.alt
+        && (ks.modifiers.control || ks.modifiers.platform)
+        && !ks.modifiers.function
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -10795,6 +10811,12 @@ impl Shell {
         if self.styles_pane_chord(ev, cx) {
             return;
         }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11002,6 +11024,12 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.styles_pane_chord(ev, cx) {
+            return;
+        }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11648,6 +11676,12 @@ impl Shell {
         if self.styles_pane_chord(ev, cx) {
             return;
         }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -12061,6 +12095,12 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.styles_pane_chord(ev, cx) {
+            return;
+        }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -18343,6 +18383,114 @@ impl Shell {
         true
     }
 
+    /// Paste Special (batch 457):
+    /// Ctrl+Alt+V reports what the
+    /// clipboard offers and which paste
+    /// chord takes it, in the status
+    /// line — the shell has no Paste
+    /// Special dialog, so the summary
+    /// stands in for it. Read-only like
+    /// the Styles Pane: acts behind an
+    /// open panel and from the
+    /// panel/find handlers alike, draft
+    /// intact, clipboard untouched.
+    /// Deliberate press only. Returns
+    /// true when the chord was consumed.
+    fn paste_special_chord(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !is_paste_special_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            self.status = self.paste_special_summary(cx);
+            cx.notify();
+        }
+        true
+    }
+
+    fn paste_special_summary(&self, cx: &mut Context<Self>) -> String {
+        let Some(item) = cx.read_from_clipboard() else {
+            return "Paste Special: clipboard is empty \u{2014} nothing to paste".into();
+        };
+        let mut text = String::new();
+        let mut metadata = None;
+        let mut string_entries = 0usize;
+        let mut picture = false;
+        let mut files: Vec<PathBuf> = Vec::new();
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::String(string) => {
+                    string_entries += 1;
+                    text.push_str(&string.text);
+                    metadata = string.metadata.clone();
+                }
+                ClipboardEntry::Image(_) => picture = true,
+                ClipboardEntry::ExternalPaths(paths) => {
+                    files.extend(paths.paths().iter().cloned())
+                }
+            }
+        }
+        // The summary mirrors paste_clipboard
+        // precedence exactly, so it never
+        // promises a paste the document path
+        // would refuse: own rich copy first
+        // (batch 387 provenance tag; its
+        // picture/files legs are skipped),
+        // then copied files (pictures only,
+        // batch 386), then a clipboard
+        // picture, then text. Plain paste
+        // refuses any copied files, even
+        // beside a path string (batch 390).
+        let private_clipboard = string_entries == 1
+            && metadata.is_some()
+            && metadata == self.clipboard_copy_token;
+        let plain_offer = |text: &str| {
+            let chars = text.chars().count();
+            format!(
+                "plain text ({chars} character{})",
+                if chars == 1 { "" } else { "s" }
+            )
+        };
+        if private_clipboard {
+            return if text.is_empty() {
+                "Paste Special: clipboard offers rich text (this app's copy) \u{2014} Ctrl+V pastes it in the document".into()
+            } else {
+                format!(
+                    "Paste Special: clipboard offers rich text (this app's copy), {} \u{2014} Ctrl+V pastes rich in the document, Ctrl+Shift+V pastes plain text only",
+                    plain_offer(&text)
+                )
+            };
+        }
+        if !files.is_empty() {
+            let count = files.len();
+            return if files.iter().all(|path| dropped_picture(path)) {
+                format!(
+                    "Paste Special: clipboard offers {count} copied picture file{} \u{2014} Ctrl+V inserts {} in the document, Ctrl+Shift+V refuses copied files",
+                    if count == 1 { "" } else { "s" },
+                    if count == 1 { "it" } else { "them" }
+                )
+            } else {
+                "Paste Special: copied files include non-pictures \u{2014} Ctrl+V refuses them in the document, open the document instead".into()
+            };
+        }
+        if picture {
+            return if text.is_empty() {
+                "Paste Special: clipboard offers a picture \u{2014} Ctrl+V inserts it in the document".into()
+            } else {
+                format!(
+                    "Paste Special: clipboard offers a picture, {} \u{2014} Ctrl+V inserts the picture in the document, Ctrl+Shift+V pastes plain text only",
+                    plain_offer(&text)
+                )
+            };
+        }
+        if text.is_empty() {
+            return "Paste Special: clipboard holds nothing pasteable".into();
+        }
+        format!(
+            "Paste Special: clipboard offers {} \u{2014} Ctrl+V pastes it in the document, Ctrl+Shift+V pastes plain text only",
+            plain_offer(&text)
+        )
+    }
+
     fn links_panel_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
@@ -18369,6 +18517,12 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.styles_pane_chord(ev, cx) {
+            return;
+        }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -19788,6 +19942,12 @@ impl Shell {
         if self.styles_pane_chord(ev, cx) {
             return;
         }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -20096,6 +20256,12 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.styles_pane_chord(ev, cx) {
+            return;
+        }
+        // Paste Special (batch 457) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.paste_special_chord(ev, cx) {
             return;
         }
         let ks = &ev.keystroke;
@@ -51283,7 +51449,6 @@ mod tests {
         for key in [
             "ctrl-alt-x",
             "ctrl-alt-c",
-            "ctrl-alt-v",
             "ctrl-alt-a",
             "ctrl-alt-z",
             "ctrl-alt-s",
@@ -51352,7 +51517,6 @@ mod tests {
         cx.run_until_parked();
         for key in [
             "ctrl-alt-x",
-            "ctrl-alt-v",
             "ctrl-alt-a",
             "ctrl-alt-z",
             "alt-backspace",
@@ -60133,8 +60297,10 @@ mod tests {
         // in the document) and Ctrl+Alt+C/R in
         // batch 409 (copyright / registered now
         // insert) and Ctrl+Alt+Shift+S in batch
-        // 455 (styles pane summary now reports);
-        // the panel legs below keep
+        // 455 (styles pane summary now reports)
+        // and Ctrl+Alt+V in batch 457 (paste
+        // special summary now reports); the
+        // panel legs below keep
         // them — a focused panel still swallows
         // all of them.
         view.update(cx, |shell, _| shell.status = "sentinel".into());
@@ -60145,7 +60311,6 @@ mod tests {
             "ctrl-shift-i",
             "ctrl-shift-u",
             "ctrl-alt-x",
-            "ctrl-alt-v",
             "ctrl-alt-a",
             "ctrl-alt-b",
             "ctrl-alt-u",
@@ -78983,8 +79148,9 @@ mod tests {
     /// normalized to Ctrl+Shift+V at every
     /// handler entrance, so document plain
     /// paste and field paste are the twin's.
-    /// Ctrl+Alt+V (Paste Special, unwired)
-    /// stays inert. Batch 435 (Dot P3 on
+    /// Ctrl+Alt+V (Paste Special, batch
+    /// 457) reports the clipboard offers
+    /// and pastes nothing. Batch 435 (Dot P3 on
     /// #453): the clipboard holds this app's
     /// own rich bold copy, so the text-only
     /// paste must prove it strips the bold —
@@ -79032,6 +79198,13 @@ mod tests {
         cx.simulate_keystrokes("ctrl-alt-v");
         cx.run_until_parked();
         assert_eq!(body(cx), "Bold plain", "ctrl-alt-v pastes nothing");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("rich text (this app's copy)"),
+                "paste special names the rich copy: {}",
+                shell.status
+            );
+        });
         cx.simulate_keystrokes("ctrl-shift-alt-v");
         cx.run_until_parked();
         assert_eq!(body(cx), "Bold Boldplain", "ctrl-shift-alt-v pastes text");
@@ -79562,6 +79735,155 @@ mod tests {
         view.read_with(cx, |shell, _| {
             assert!(
                 shell.status.starts_with("Styles Pane: "),
+                "summary acts behind the panel: {}",
+                shell.status
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "summary behind panel bumps no revision"
+            );
+        });
+    }
+
+    /// Batch 457: Ctrl+Alt+V Paste
+    /// Special (Word; engine
+    /// edit.pasteSpecial). The shell has
+    /// no Paste Special dialog, so the
+    /// chord reports the clipboard offers
+    /// in the status line: deliberate
+    /// press only, held/inexact inert,
+    /// clipboard and document exact, and
+    /// behind an open comments panel it
+    /// acts with the panel intact.
+    #[gpui::test]
+    fn ctrl_alt_v_paste_special_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch457".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Plain external text is offered as
+        // plain text only, with its length.
+        cx.write_to_clipboard(ClipboardItem::new_string("hello".into()));
+        cx.simulate_keystrokes("ctrl-alt-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Paste Special: clipboard offers plain text (5 characters) \u{2014} Ctrl+V pastes it in the document, Ctrl+Shift+V pastes plain text only"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert!(!shell.doc.borrow().dirty(), "summary dirties nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "summary bumps no revision"
+            );
+        });
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("hello".to_string()),
+            "summary leaves the clipboard exact"
+        );
+
+        // Copied picture files are offered
+        // as inserts, and plain paste is
+        // named as refusing copied files.
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                vec![PathBuf::from("a.png"), PathBuf::from("b.jpg")].into(),
+            ))],
+        });
+        cx.simulate_keystrokes("ctrl-alt-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Paste Special: clipboard offers 2 copied picture files \u{2014} Ctrl+V inserts them in the document, Ctrl+Shift+V refuses copied files"
+            );
+        });
+
+        // A copied document beside its path
+        // string is a refusal, never a plain
+        // text offer (Dot PR #476 P2).
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    vec![PathBuf::from("copied.docx")].into(),
+                )),
+                ClipboardEntry::String(gpui::ClipboardString {
+                    text: "copied.docx".into(),
+                    metadata: None,
+                }),
+            ],
+        });
+        cx.simulate_keystrokes("ctrl-alt-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Paste Special: copied files include non-pictures \u{2014} Ctrl+V refuses them in the document, open the document instead"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "refusal summary bumps no revision"
+            );
+        });
+
+        // Held repeat and the inexact Alt+V
+        // report nothing.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("ctrl-alt-v").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "held/inexact report nothing");
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // acts and the panel stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Paste Special: "),
                 "summary acts behind the panel: {}",
                 shell.status
             );
