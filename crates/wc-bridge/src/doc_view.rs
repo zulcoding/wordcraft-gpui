@@ -20,10 +20,20 @@ use wordcraft_engine::{Selection, Session, io, sample};
 use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, RasterSlot, Rect, SceneCache, SceneCacheStats, SlotKind};
 
+/// Batch 485: uniform emphasis mark reported by the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmphasisMark {
+    None,
+    Dot,
+    Comma,
+    Circle,
+    UnderDot,
+}
+
 /// Toolbar format state from engine `format.state`
 /// (selection, the word at a caret inside one, or the
 /// pending format at a caret between words).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormatState {
     pub bold: bool,
     pub italic: bool,
@@ -47,6 +57,8 @@ pub struct FormatState {
     pub emboss: bool,
     /// Uniform resolved engrave text effect (mixed is false); `format.state` omits it.
     pub engrave: bool,
+    /// Batch 485: uniform emphasis mark; `None` means mixed or unreported.
+    pub emphasis_mark: Option<EmphasisMark>,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -80,6 +92,33 @@ pub struct FormatState {
     /// toggle (the engine declares no
     /// chord).
     pub shading: Option<u32>,
+}
+
+/// Uniform unmarked is `Some(EmphasisMark::None)`; `None` means mixed or unreported.
+/// The default represents the unmarked state.
+impl Default for FormatState {
+    fn default() -> Self {
+        Self {
+            bold: false,
+            italic: false,
+            underline: false,
+            caps: false,
+            small_caps: false,
+            strike: false,
+            double_strike: false,
+            outline: false,
+            shadow: false,
+            emboss: false,
+            engrave: false,
+            emphasis_mark: Some(EmphasisMark::None),
+            hidden: false,
+            highlight: None,
+            superscript: false,
+            subscript: false,
+            border: false,
+            shading: None,
+        }
+    }
 }
 
 /// Batch 476/477: the one character-shading
@@ -20665,6 +20704,14 @@ impl DocumentView {
             shadow: self.resolved_char_bool(|r| r.shadow),
             emboss: self.resolved_char_bool(|r| r.emboss),
             engrave: self.resolved_char_bool(|r| r.engrave),
+            emphasis_mark: match v.get("emphasisMark").and_then(|x| x.as_str()) {
+                Some("none") => Some(EmphasisMark::None),
+                Some("dot") => Some(EmphasisMark::Dot),
+                Some("comma") => Some(EmphasisMark::Comma),
+                Some("circle") => Some(EmphasisMark::Circle),
+                Some("underDot") => Some(EmphasisMark::UnderDot),
+                _ => None,
+            },
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -20859,6 +20906,16 @@ impl DocumentView {
     /// Toolbar surface only; upstream declares no chord.
     pub fn toggle_shadow(&mut self) -> Result<(), String> {
         self.run_formatting("format.shadow", serde_json::json!({}))
+    }
+
+    /// Batch 485: apply dot, or clear a uniform dot; other marks are replaced by dot.
+    pub fn toggle_emphasis_mark(&mut self) -> Result<(), String> {
+        let mark = if self.format_state().emphasis_mark == Some(EmphasisMark::Dot) {
+            "none"
+        } else {
+            "dot"
+        };
+        self.run_formatting("format.emphasisMark", serde_json::json!({"mark": mark}))
     }
 
     /// Toggle the engrave text effect (batch 484).
@@ -38588,6 +38645,58 @@ mod tests {
         assert_eq!(v.body_text(), "alpha Xbeta");
     }
 
+    /// Batch 485: dot is a toggle only for a uniform dot selection.
+    #[test]
+    fn emphasis_mark_selection_word_pending_and_history() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "mark".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+        v.toggle_emphasis_mark().unwrap();
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+        v.toggle_emphasis_mark().unwrap();
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+        v.toggle_emphasis_mark().unwrap();
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().emphasis_mark, None);
+        v.toggle_emphasis_mark().unwrap();
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().emphasis_mark, None);
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+        v.set_paragraph_selection_bytes(2, 2);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+        v.session.pending = Some(wordcraft_engine::doc::props::CharProps {
+            emphasis: Some(wordcraft_engine::doc::props::EmphasisMark::Comma),
+            ..Default::default()
+        });
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Comma));
+        v.session.pending = None;
+        v.set_paragraph_selection_bytes(6, 6);
+        v.toggle_emphasis_mark().unwrap();
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(6, 7);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+        assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
+    fn emphasis_mark_replaces_other_mark() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha"), "mark".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        for (name, mark) in [("comma", EmphasisMark::Comma), ("circle", EmphasisMark::Circle), ("underDot", EmphasisMark::UnderDot)] {
+            v.run("format.emphasisMark", serde_json::json!({"mark": name})).unwrap();
+            assert_eq!(v.format_state().emphasis_mark, Some(mark));
+            v.toggle_emphasis_mark().unwrap();
+            assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+            v.undo().unwrap();
+            assert_eq!(v.format_state().emphasis_mark, Some(mark));
+        }
+    }
+
     #[test]
     fn engrave_selection_word_pending_and_history() {
         use wordcraft_engine::doc::Document;
@@ -38865,6 +38974,28 @@ mod tests {
             assert!(v.format_state().emboss, "selected box {text:?}");
             v.toggle_emboss().unwrap();
             assert!(!v.format_state().emboss);
+        }
+    }
+
+    #[test]
+    fn emphasis_mark_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v = DocumentView::from_document(Document::from_text("Before "), "mark-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v.run("insert.textBox", serde_json::json!({"text": text})).unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos { off: anchor.off - '\u{fffc}'.len_utf8(), ..anchor.clone() },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+            v.toggle_emphasis_mark().unwrap();
+            assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot), "selected box {text:?}");
+            v.toggle_emphasis_mark().unwrap();
+            assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
         }
     }
 
