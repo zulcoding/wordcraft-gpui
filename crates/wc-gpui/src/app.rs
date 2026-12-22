@@ -878,6 +878,27 @@ fn is_split_chord(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Spelling & Grammar (batch 461):
+/// Alt+F7 on every platform, plus
+/// Cmd+Alt+L on macOS — exactly the
+/// chords the engine declares for
+/// review.spelling beside plain F7.
+/// Shift+F7 stays Thesaurus,
+/// Alt+Shift+F7 and Ctrl variants
+/// stay inert, Ctrl+L stays Align
+/// Left.
+fn is_spelling_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    !ks.modifiers.shift
+        && ks.modifiers.alt
+        && !ks.modifiers.function
+        && ((ks.key == "f7" && !ks.modifiers.control && !ks.modifiers.platform)
+            || (cfg!(target_os = "macos")
+                && ks.key == "l"
+                && ks.modifiers.platform
+                && !ks.modifiers.control))
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -20720,9 +20741,20 @@ impl Shell {
                 // state: it falls through from a
                 // focused control.
                 "8" if (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt => {}
-                // F7 next issue / Shift+F10 suggestions
-                // (batch 18) are panel keys, not edits.
-                "f7" if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {}
+                // F7 / Alt+F7 next issue (batch
+                // 461) / Shift+F10 suggestions
+                // (batch 18) are panel keys, not
+                // edits; Alt+Shift+F7 is no chord.
+                // Cmd+Alt+L is the macOS spelling
+                // chord likewise.
+                "f7" if !ks.modifiers.control
+                    && !ks.modifiers.platform
+                    && !(ks.modifiers.shift && ks.modifiers.alt) => {}
+                "l" if cfg!(target_os = "macos")
+                    && ks.modifiers.platform
+                    && ks.modifiers.alt
+                    && !ks.modifiers.control
+                    && !ks.modifiers.shift => {}
                 // Ctrl+K link / Ctrl+Shift+F5 bookmark
                 // (batch 23) open panels, not edits.
                 "k" if (ks.modifiers.control || ks.modifiers.platform)
@@ -20928,7 +20960,12 @@ impl Shell {
             };
         let noncmd_panel_chord = (!cmd_mod || para_arrow)
             && match ks.key.as_str() {
-                "f7" => !ks.modifiers.alt,
+                // Alt+F7 spelling (batch 461)
+                // moves the selection to the
+                // next issue like plain F7, so
+                // it waits too; Alt+Shift+F7
+                // is no chord and stays out.
+                "f7" => !(extend && ks.modifiers.alt),
                 // Shift+F3 change case (batch 394)
                 // edits, so it waits for Esc like
                 // the panel chords above; the find
@@ -21329,7 +21366,10 @@ impl Shell {
         // Shift+F10 opens suggestions for the caret word.
         // Shift+F7 (batch 37) is Word's Thesaurus: the
         // panel opens over the word at the caret.
-        if ks.key == "f7" && !cmd_mod && !ks.modifiers.alt {
+        // Alt+F7 (batch 461) is the engine's other
+        // review.spelling chord: the same next-issue
+        // act as plain F7, repeat-by-design like it.
+        if ks.key == "f7" && !cmd_mod && !(extend && ks.modifiers.alt) {
             if extend {
                 if !ev.is_held {
                     self.open_links_panel(LinksMode::Thesaurus, window, cx);
@@ -22744,6 +22784,20 @@ impl Shell {
                 // Ctrl+E below stays Align Center.
                 "e" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.toggle_track_changes_click(window, cx);
+                    return;
+                }
+                // Spelling & Grammar (batch 461):
+                // Cmd+Alt+L on macOS, the engine's
+                // review.spelling chord there —
+                // the same next-issue act as F7 /
+                // Alt+F7, repeat-by-design. The
+                // panel guard above makes it wait
+                // for Esc behind an open panel;
+                // Ctrl+Alt+L off macOS stays
+                // inert, Ctrl+L below stays
+                // Align Left.
+                "l" if is_spelling_chord(ev) => {
+                    self.next_issue(window, cx);
                     return;
                 }
                 // Alignment (Word: Ctrl+L/E/R/J). Shifted
@@ -53951,8 +54005,12 @@ mod tests {
                 )
             })
         };
-        const CHORDS: [&str; 10] = [
+        const CHORDS: [&str; 11] = [
             "f7",
+            // Alt+F7 spelling (batch 461)
+            // moves to the next issue, so it
+            // waits too.
+            "alt-f7",
             "shift-f7",
             // Shift+F3 change case (batch 394)
             // edits, so it waits too.
@@ -54036,7 +54094,7 @@ mod tests {
         // Inexact variants are not the chords: no
         // Esc status, no act, draft exact.
         let before = doc_state(cx);
-        for key in ["alt-f7", "f10", "alt-f10", "shift-f8", "alt-shift-f8"] {
+        for key in ["alt-shift-f7", "f10", "alt-f10", "shift-f8", "alt-shift-f8"] {
             view.update(cx, |shell, _| shell.status = "sentinel".into());
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
@@ -81617,5 +81675,145 @@ mod tests {
         assert_eq!(level, 0, "guarded chord shows nothing new");
         assert_eq!(rev, revision);
         assert_eq!(text, body);
+    }
+
+    /// Batch 461: Alt+F7 Spelling &
+    /// Grammar — the engine declares
+    /// review.spelling on F7 / Alt+F7
+    /// (plus Cmd+Alt+L on macOS), but
+    /// the shell only wired plain F7,
+    /// so Alt+F7 did nothing. The same
+    /// next-issue act as F7:
+    /// repeat-by-design steps issue to
+    /// issue, held included; inexact
+    /// Alt+Shift+F7 / Ctrl+Alt+F7 stay
+    /// inert, Shift+F7 stays Thesaurus;
+    /// behind an open comments panel
+    /// with the document focused it
+    /// waits for Esc like F7. Exact
+    /// selection/status/revision each
+    /// step, never a substring alone.
+    #[gpui::test]
+    fn alt_f7_spelling_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new(
+                DocumentView::from_document(
+                    Document::from_text("zxqonezz alpha zxqtwozz beta"),
+                    "batch461".into(),
+                ),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.paragraph_selection_bytes(),
+                    doc.selected_text(),
+                    doc.content_revision(),
+                    doc.dirty(),
+                    shell.status.clone(),
+                    shell.suggestions_menu,
+                    shell.links_panel.is_some(),
+                )
+            })
+        };
+        let revision = state(cx).2;
+
+        // Fresh Alt+F7 selects the first
+        // misspelling and opens
+        // suggestions, exactly as F7.
+        cx.simulate_keystrokes("alt-f7");
+        cx.run_until_parked();
+        let first = state(cx);
+        assert_eq!(first.0, (0, 8), "fresh Alt+F7 exact range");
+        assert_eq!(first.1, "zxqonezz", "fresh Alt+F7 first issue");
+        assert!(!first.3, "Alt+F7 dirties nothing");
+        assert_eq!(first.2, revision, "Alt+F7 bumps no revision");
+        assert!(
+            first.4.starts_with("Spelling: \"zxqonezz\""),
+            "fresh Alt+F7 status: {}",
+            first.4
+        );
+        assert!(first.5, "fresh Alt+F7 opens suggestions");
+
+        // Held repeat steps to the second
+        // issue, repeat-by-design like F7.
+        let keystroke = gpui::Keystroke::parse("alt-f7").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let second = state(cx);
+        assert_eq!(second.0, (15, 23), "held Alt+F7 exact range");
+        assert_eq!(second.1, "zxqtwozz", "held Alt+F7 second issue");
+        assert_eq!(second.2, revision, "held Alt+F7 bumps no revision");
+        assert!(
+            second.4.starts_with("Spelling: \"zxqtwozz\""),
+            "held Alt+F7 status: {}",
+            second.4
+        );
+
+        // Inexact variants are inert:
+        // selection, status, revision and
+        // suggestions stand exact.
+        for chord in ["alt-shift-f7", "ctrl-alt-f7"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            let after = state(cx);
+            assert_eq!(after.0, (15, 23), "{chord} moves no selection");
+            assert_eq!(after.1, "zxqtwozz", "{chord} keeps the issue");
+            assert_eq!(after.2, revision, "{chord} bumps no revision");
+            assert_eq!(after.4, "sentinel", "{chord} is inert");
+            assert!(after.5, "{chord} keeps suggestions");
+            assert!(!after.6, "{chord} opens no links panel");
+        }
+
+        // Behind an open comments panel
+        // with the document focused,
+        // Alt+F7 waits for Esc like F7:
+        // draft and selection exact, no
+        // suggestions raised over it.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.suggestions_menu = false);
+        cx.simulate_keystrokes("alt-f7");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open \u{2014} Esc closes it, then edit",
+                "Alt+F7 waits behind the panel"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert!(!shell.suggestions_menu, "no suggestions over the draft");
+        });
+        let guarded = state(cx);
+        assert_eq!(guarded.0, (15, 23), "guarded Alt+F7 moves no selection");
+        assert_eq!(guarded.2, revision, "guarded Alt+F7 bumps no revision");
     }
 }
