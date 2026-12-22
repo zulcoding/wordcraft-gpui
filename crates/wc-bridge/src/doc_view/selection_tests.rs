@@ -1352,3 +1352,63 @@ fn column_selection_mode_block_rows_and_rects() {
     assert!(!v.column_selection_mode());
     assert_eq!(v.column_selection_rows(), rows, "block stands");
 }
+
+#[test]
+fn zero_width_column_block_copy_cut_keep_standing_copy() {
+    // Batch 428 (Dot PR #446 P3): column mode at
+    // the left edge, Down once, no horizontal
+    // move — the stream corners differ so the
+    // engine would allow Copy/Cut, yet both row
+    // slices are empty and nothing is painted;
+    // joining them would overwrite the standing
+    // copy with a newline. Both acts refuse and
+    // the seeded copy, body, and revision stand.
+    let mut v = view("aaaa bbbb\ncccc dddd");
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..4 {
+        nav(&mut v, "caret.right", true);
+    }
+    assert_eq!(v.copy_plain().unwrap(), "aaaa", "seed the standing copy");
+    nav(&mut v, "caret.docStart", false);
+    assert!(v.toggle_column_selection().unwrap(), "mode on");
+    nav(&mut v, "caret.down", false);
+    assert_eq!(
+        v.column_selection_rows(),
+        vec![String::new(), String::new()],
+        "zero-width block rows"
+    );
+    assert!(v.has_selection(), "stream corners differ");
+    let revision = v.content_revision();
+    let err = v.copy_plain().unwrap_err();
+    assert!(err.contains("column block is empty"), "copy refusal: {err}");
+    let err = v.cut_plain().unwrap_err();
+    assert!(err.contains("column block is empty"), "cut refusal: {err}");
+    assert_eq!(
+        v.clipboard_snapshot().text,
+        "aaaa",
+        "standing copy survives both refusals"
+    );
+    assert_eq!(v.body_text(), "aaaa bbbb\ncccc dddd", "body exact");
+    assert_eq!(v.content_revision(), revision, "refusals bump nothing");
+    assert!(!v.dirty(), "refusals dirty nothing");
+
+    // Empty rows inside a block that holds text
+    // somewhere are real rows: copy keeps them.
+    let mut v = view("aaaa\n\ncccc");
+    nav(&mut v, "caret.docStart", false);
+    assert!(v.toggle_column_selection().unwrap(), "mode on");
+    nav(&mut v, "caret.down", false);
+    nav(&mut v, "caret.down", false);
+    nav(&mut v, "caret.right", false);
+    nav(&mut v, "caret.right", false);
+    assert_eq!(
+        v.column_selection_rows(),
+        vec!["aa".to_string(), String::new(), "cc".to_string()],
+        "empty middle row stands"
+    );
+    let copied = v.copy_plain().unwrap();
+    assert!(
+        copied.contains("aa") && copied.contains("cc"),
+        "nonempty block copies: {copied:?}"
+    );
+}
