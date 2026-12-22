@@ -1245,6 +1245,7 @@ fn refused_page_setup_acts_keep_pending_caret_format() {
             east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
+            underline_color: Some(FontColor::Auto),
         },
         "pending state seeded at the caret"
     );

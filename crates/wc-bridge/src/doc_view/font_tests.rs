@@ -25,6 +25,48 @@ fn select(v: &mut DocumentView, start: usize, end: usize) {
 }
 
 #[test]
+fn batch479_underline_color_selection_auto_mixed_and_undo() {
+    let mut v = view("alpha beta");
+    select(&mut v, 0, 5);
+    v.toggle_underline().unwrap();
+    v.set_font_color(FontColor::Rgb(0x0070C0)).unwrap();
+    assert!(v.set_underline_color(FontColor::Rgb(0xC00000)).unwrap());
+    assert_eq!(
+        v.font_state().underline_color,
+        Some(FontColor::Rgb(0xC00000))
+    );
+    assert_eq!(v.font_state().color, Some(FontColor::Rgb(0x0070C0)));
+    assert_eq!(v.selected_text(), "alpha");
+    assert_eq!(v.paragraph_text(), "alpha beta");
+    v.undo().unwrap();
+    assert_eq!(v.font_state().underline_color, Some(FontColor::Auto));
+    assert!(v.format_state().underline);
+    assert_eq!(v.font_state().color, Some(FontColor::Rgb(0x0070C0)));
+    v.redo().unwrap();
+    select(&mut v, 5, 10);
+    assert_eq!(v.font_state().underline_color, Some(FontColor::Auto));
+    assert_eq!(v.font_state().color, Some(FontColor::Auto));
+    v.select_all().unwrap();
+    assert_eq!(v.font_state().underline_color, None);
+    select(&mut v, 0, 5);
+    let rev = v.revision();
+    assert!(v.set_underline_color(FontColor::Rgb(0x1000000)).is_err());
+    assert_eq!(v.revision(), rev);
+    assert_eq!(
+        v.font_state().underline_color,
+        Some(FontColor::Rgb(0xC00000))
+    );
+    assert!(v.set_underline_color(FontColor::Auto).unwrap());
+    assert_eq!(v.font_state().underline_color, Some(FontColor::Auto));
+    assert_eq!(v.font_state().color, Some(FontColor::Rgb(0x0070C0)));
+    v.undo().unwrap();
+    assert_eq!(
+        v.font_state().underline_color,
+        Some(FontColor::Rgb(0xC00000))
+    );
+}
+
+#[test]
 fn font_apply_selection_state_and_undo_redo() {
     let mut v = view("alpha beta");
     v.select_all().unwrap();
@@ -44,6 +86,7 @@ fn font_apply_selection_state_and_undo_redo() {
             east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
+            underline_color: Some(FontColor::Auto),
         }
     );
     assert_eq!(v.selected_text(), "alpha beta", "selection survives");
@@ -71,6 +114,7 @@ fn font_apply_selection_state_and_undo_redo() {
             east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
+            underline_color: Some(FontColor::Auto),
         },
         "redo reapplies family, size, and color"
     );
@@ -93,7 +137,14 @@ fn font_mixed_selection_reports_none_per_field() {
     // Whole line: every field differs across the two words,
     // so every field is mixed — never the first run's value.
     v.select_all().unwrap();
-    assert_eq!(v.font_state(), FontState::default(), "all mixed");
+    assert_eq!(
+        v.font_state(),
+        FontState {
+            underline_color: Some(FontColor::Auto),
+            ..FontState::default()
+        },
+        "other fields mixed"
+    );
 
     // Unifying one field leaves the others honestly mixed.
     v.set_font_size(14.0).unwrap();
@@ -181,6 +232,7 @@ fn font_pending_caret_format_inherited_by_typing() {
             east_asian_named: false,
             size: Some(24.0),
             color: Some(FontColor::Rgb(0x00_70C0)),
+            underline_color: Some(FontColor::Auto),
         },
         "pending state at collapsed caret"
     );
@@ -196,6 +248,7 @@ fn font_pending_caret_format_inherited_by_typing() {
             east_asian_named: false,
             size: Some(24.0),
             color: Some(FontColor::Rgb(0x00_70C0)),
+            underline_color: Some(FontColor::Auto),
         },
         "typed text inherits pending format"
     );
@@ -499,12 +552,19 @@ fn font_save_reopen_round_trip() {
             east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
+            underline_color: Some(FontColor::Auto),
         },
         "family/size/color survive save/reopen"
     );
     // The unformatted word still differs: mixed overall.
     reopened.select_all().unwrap();
-    assert_eq!(reopened.font_state(), FontState::default());
+    assert_eq!(
+        reopened.font_state(),
+        FontState {
+            underline_color: Some(FontColor::Auto),
+            ..FontState::default()
+        }
+    );
 }
 
 #[test]
@@ -1066,6 +1126,7 @@ fn refused_formatting_acts_keep_pending_caret_format() {
             east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
+            underline_color: Some(FontColor::Auto),
         },
         "pending state seeded at the caret"
     );
