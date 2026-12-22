@@ -76694,6 +76694,35 @@ mod tests {
             cx.simulate_click(bounds.center(), modifiers);
             cx.run_until_parked();
         };
+        let selected = |cx: &mut gpui::VisualTestContext, expected: Option<&str>| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            for name in [
+                "Condensed 2 pt",
+                "Condensed 1 pt",
+                "Condensed 0.5 pt",
+                "Normal",
+                "Expanded 0.5 pt",
+                "Expanded 1 pt",
+                "Expanded 2 pt",
+            ] {
+                let label = format!("Character spacing {name}");
+                let nodes: Vec<_> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|n| n["aria"]["label"] == label)
+                    .collect();
+                assert_eq!(nodes.len(), 1, "{label}");
+                assert_eq!(
+                    nodes[0]["aria"]["selected"].as_bool(),
+                    Some(expected == Some(name)),
+                    "{label}"
+                );
+            }
+        };
         let normal = gpui::Modifiers::default();
         let modified = gpui::Modifiers {
             shift: true,
@@ -76702,11 +76731,21 @@ mod tests {
         click(cx, "toolbar-Sp", modified);
         assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
         click(cx, "toolbar-Sp", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
         click(cx, "character-spacing-expanded-1", modified);
         assert_eq!(
             view.read_with(cx, |s, _| s.font_menu),
             Some(FontMenu::CharacterSpacing)
         );
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_spacing,
+                Some(0.0)
+            );
+        });
         click(cx, "character-spacing-expanded-1", normal);
         view.read_with(cx, |s, _| {
             assert_eq!(
@@ -76728,12 +76767,59 @@ mod tests {
             .find(|n| n["aria"]["label"] == "Character spacing Expanded 1 pt")
             .unwrap();
         assert_eq!(node["aria"]["selected"].as_bool(), Some(true));
+        selected(cx, Some("Expanded 1 pt"));
         let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
         click(cx, "character-spacing-expanded-1", normal);
         assert_eq!(
             view.read_with(cx, |s, _| s.doc.borrow().content_revision()),
             revision
         );
+
+        // Reopen on a different target, then on a mixed selection.
+        view.update(cx, |s, cx| {
+            s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Sp", normal);
+        selected(cx, Some("Normal"));
+        click(cx, "toolbar-Sp", normal);
+        view.update(cx, |s, cx| {
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |s, _| s
+                .doc
+                .borrow_mut()
+                .format_state()
+                .character_spacing),
+            None
+        );
+        click(cx, "toolbar-Sp", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Sp", normal);
+
+        // A valid value between presets must not select the nearest one.
+        view.update(cx, |s, cx| {
+            let mut doc = s.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(6, 10);
+            assert!(doc.set_character_spacing(0.75).unwrap());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |s, _| s
+                .doc
+                .borrow_mut()
+                .format_state()
+                .character_spacing),
+            Some(0.75)
+        );
+        click(cx, "toolbar-Sp", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Sp", normal);
 
         view.update(cx, |s, cx| {
             let mut doc = Document::from_text("protected");
