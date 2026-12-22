@@ -19682,6 +19682,12 @@ impl Shell {
                 "p" if (ks.modifiers.control || ks.modifiers.platform)
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
+                // Ctrl+Shift+F/P font menus (batch
+                // 433) open menus, not edits.
+                "f" | "p"
+                    if (ks.modifiers.control || ks.modifiers.platform)
+                        && ks.modifiers.shift
+                        && !ks.modifiers.alt => {}
                 // Field keys (Word, batch 31): Ctrl+F9
                 // opens the fields panel; F9 / Alt+F9 /
                 // Shift+F9 / Alt+F1 act on fields, like
@@ -20591,6 +20597,30 @@ impl Shell {
                 }
                 "f" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_find_bar(false, window, cx);
+                    return;
+                }
+                // Font family / size menus (Word:
+                // Ctrl+Shift+F / Ctrl+Shift+P, batch
+                // 433): the engine declares
+                // format.font / format.size on both,
+                // but the shell never wired them, so
+                // they did nothing in the document —
+                // the toolbar menus were mouse-only.
+                // The toolbar's own toggle act runs;
+                // a second press closes the menu.
+                // Deliberate: a held repeat would
+                // flip it at repeat rate. Plain
+                // Ctrl+F/P stay find/print, Alt
+                // variants stay footnote/page-field,
+                // and the panel guard makes both
+                // wait for Esc behind an open panel
+                // (the toggle clears panels).
+                "f" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.toggle_font_menu(FontMenu::Family, window, cx);
+                    return;
+                }
+                "p" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.toggle_font_menu(FontMenu::Size, window, cx);
                     return;
                 }
                 "h" if !extend && !ks.modifiers.alt && !ev.is_held => {
@@ -76710,6 +76740,109 @@ mod tests {
             );
         });
         assert_eq!(selected(cx).1, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 433: Ctrl+Shift+F / Ctrl+Shift+P
+    /// font family / size menus (Word; the
+    /// engine declares format.font / format.size
+    /// on both). Each toggles the toolbar's own
+    /// menu, a held repeat flips nothing, Alt
+    /// variants stay footnote/page-field, and
+    /// behind an open comments panel both wait
+    /// for Esc.
+    #[gpui::test]
+    fn ctrl_shift_f_p_toggle_font_menus(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch433".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let menu =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.font_menu);
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Each chord opens its menu; the other
+        // chord switches; the same chord closes.
+        assert_eq!(menu(cx), None, "no menu stands");
+        cx.simulate_keystrokes("ctrl-shift-f");
+        cx.run_until_parked();
+        assert_eq!(
+            menu(cx),
+            Some(FontMenu::Family),
+            "ctrl-shift-f opens family"
+        );
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        assert_eq!(
+            menu(cx),
+            Some(FontMenu::Size),
+            "ctrl-shift-p switches to size"
+        );
+        cx.simulate_keystrokes("ctrl-shift-p");
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None, "same chord closes");
+
+        // Held repeat flips nothing.
+        held(cx, "ctrl-shift-f");
+        assert_eq!(menu(cx), None, "held chord opens nothing");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "menus bump no revision"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+
+        // Behind an open comments panel with the
+        // document focused, both wait for Esc —
+        // the toggle would clear the panel.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for chord in ["ctrl-shift-f", "ctrl-shift-p"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{chord} waits for Esc"
+                );
+                assert!(shell.comments_panel.is_some(), "{chord} keeps the panel");
+                assert_eq!(shell.font_menu, None, "{chord} opens no menu");
+            });
+        }
     }
 
     /// Batch 432: F5 / Ctrl+Alt+G Go To (Word;
