@@ -10830,6 +10830,26 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Tab character (batch 437, Word's
+    /// Ctrl+Tab, Alt+Tab on macOS; engine
+    /// `text.insertTab`): a literal tab even
+    /// inside a table cell, where plain Tab
+    /// moves to the next cell, and in a list
+    /// item, where plain Tab demotes. The
+    /// refusal is asked first (the batch-85
+    /// rule, as Tab since batch 423), so a
+    /// protected target refuses before the
+    /// run can clear the AutoCorrect
+    /// continuation or the redo stack; the
+    /// landed oracle keeps an engine no-op
+    /// from bumping the revision.
+    pub fn insert_tab_char(&mut self) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("text.insertTab", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run_landed("text.insertTab")
+    }
+
     /// Whether the caret is in the last cell of the last
     /// row of its innermost table — where Tab adds a row
     /// instead of only navigating.
@@ -36998,6 +37018,42 @@ mod tests {
         );
         assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
         assert_eq!(v.body_text(), "two\nthree\none", "text exact throughout");
+    }
+
+    #[test]
+    fn insert_tab_char_in_cell_and_selection() {
+        // Batch 437: Ctrl+Tab (Alt+Tab on
+        // macOS) inserts a literal tab even
+        // in a table cell, where plain Tab
+        // would move to the next cell, and
+        // replaces a selection like typing.
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch437".into());
+        v.set_paragraph_selection_bytes(5, 5);
+        assert_eq!(v.insert_tab_char(), Ok(true), "tab lands at caret");
+        assert_eq!(v.body_text(), "alpha\t beta");
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.insert_tab_char(), Ok(true), "tab replaces selection");
+        assert_eq!(v.body_text(), "\t\t beta");
+        v.undo().expect("one undo step per tab");
+        assert_eq!(v.body_text(), "alpha\t beta");
+
+        // In a table cell the tab lands in
+        // the cell instead of moving to the
+        // next one: the caret stays in the
+        // first cell and no row is added.
+        let mut v = DocumentView::from_document(Document::from_text("x"), "batch437".into());
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_table(1, 2).unwrap();
+        assert!(v.table_state().is_some(), "caret in table");
+        assert_eq!(v.insert_tab_char(), Ok(true), "tab lands in cell");
+        assert!(
+            v.body_text().contains('\t'),
+            "cell holds the tab: {:?}",
+            v.body_text()
+        );
+        assert!(v.table_state().is_some(), "still in the table");
     }
 
     #[test]
