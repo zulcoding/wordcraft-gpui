@@ -798,6 +798,21 @@ fn is_style_inspector_chord(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Styles Pane (batch 455):
+/// Ctrl+Alt+Shift+S (Cmd+Alt+Shift+S on
+/// macOS), exactly the chord the engine
+/// declares for styles.pane. Ctrl+S stays
+/// save, Ctrl+Shift+S stays Save As,
+/// Ctrl+Alt+S stays unbound here.
+fn is_styles_pane_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    ks.key == "s"
+        && ks.modifiers.shift
+        && ks.modifiers.alt
+        && (ks.modifiers.control || ks.modifiers.platform)
+        && !ks.modifiers.function
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -10774,6 +10789,12 @@ impl Shell {
         if self.style_inspector_chord(ev, cx) {
             return;
         }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -10975,6 +10996,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.style_inspector_chord(ev, cx) {
+            return;
+        }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11615,6 +11642,12 @@ impl Shell {
         if self.style_inspector_chord(ev, cx) {
             return;
         }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -12022,6 +12055,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.style_inspector_chord(ev, cx) {
+            return;
+        }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -18278,6 +18317,32 @@ impl Shell {
         true
     }
 
+    /// Styles Pane (batch 455):
+    /// Ctrl+Alt+Shift+S reports the style
+    /// counts by kind and the paragraph
+    /// style at the caret in the status
+    /// line — the shell has no styles pane,
+    /// so the summary stands in for it.
+    /// Read-only like the Style Inspector:
+    /// acts behind an open panel and from
+    /// the panel/find handlers alike, draft
+    /// intact. Deliberate press only.
+    /// Returns true when the chord was
+    /// consumed.
+    fn styles_pane_chord(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !is_styles_pane_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            self.status = match self.doc.borrow_mut().styles_pane_summary() {
+                Ok(summary) => summary,
+                Err(error) => error,
+            };
+            cx.notify();
+        }
+        true
+    }
+
     fn links_panel_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
@@ -18298,6 +18363,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.style_inspector_chord(ev, cx) {
+            return;
+        }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -19711,6 +19782,12 @@ impl Shell {
         if self.style_inspector_chord(ev, cx) {
             return;
         }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -20013,6 +20090,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.style_inspector_chord(ev, cx) {
+            return;
+        }
+        // Styles Pane (batch 455) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.styles_pane_chord(ev, cx) {
             return;
         }
         let ks = &ev.keystroke;
@@ -60049,7 +60132,9 @@ mod tests {
         // 402 (strikethrough / all caps now act
         // in the document) and Ctrl+Alt+C/R in
         // batch 409 (copyright / registered now
-        // insert); the panel legs below keep
+        // insert) and Ctrl+Alt+Shift+S in batch
+        // 455 (styles pane summary now reports);
+        // the panel legs below keep
         // them — a focused panel still swallows
         // all of them.
         view.update(cx, |shell, _| shell.status = "sentinel".into());
@@ -60065,7 +60150,6 @@ mod tests {
             "ctrl-alt-b",
             "ctrl-alt-u",
             "ctrl-alt-s",
-            "ctrl-alt-shift-s",
             "ctrl-alt-l",
             "ctrl-alt-e",
             "ctrl-alt-j",
@@ -79386,6 +79470,106 @@ mod tests {
                 shell.doc.borrow().content_revision(),
                 revision,
                 "inspector behind panel bumps no revision"
+            );
+        });
+    }
+
+    /// Batch 455: Ctrl+Alt+Shift+S Styles
+    /// Pane (Word; engine styles.pane). The
+    /// shell has no styles pane, so the
+    /// chord reports the style summary in
+    /// the status line: deliberate press
+    /// only, held/inexact inert, and behind
+    /// an open comments panel it acts with
+    /// the panel intact — it edits nothing.
+    #[gpui::test]
+    fn ctrl_alt_shift_s_styles_pane_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch455".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        cx.simulate_keystrokes("ctrl-alt-shift-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Styles Pane: "),
+                "summary reported: {}",
+                shell.status
+            );
+            assert!(
+                shell.status.contains("paragraph at caret Normal"),
+                "current style named: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert!(!shell.doc.borrow().dirty(), "summary dirties nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "summary bumps no revision"
+            );
+        });
+
+        // Held repeat and the inexact
+        // Ctrl+Alt+S report nothing.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("ctrl-alt-shift-s").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "held/inexact report nothing");
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // acts — a status summary edits
+        // nothing — and the panel stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-shift-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Styles Pane: "),
+                "summary acts behind the panel: {}",
+                shell.status
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "summary behind panel bumps no revision"
             );
         });
     }

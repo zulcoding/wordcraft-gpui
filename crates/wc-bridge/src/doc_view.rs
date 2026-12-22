@@ -33038,6 +33038,38 @@ impl DocumentView {
         ))
     }
 
+    /// Styles Pane summary (batch 455, Word
+    /// Ctrl+Alt+Shift+S; engine `styles.pane`):
+    /// the document's styles counted by kind
+    /// with the paragraph style at the caret,
+    /// as one status line. The shell has no
+    /// styles pane, so the chord reports this
+    /// summary instead of opening one — the
+    /// same listing the pane would draw from,
+    /// read-only: no undo step, no dirty flag,
+    /// no content revision.
+    pub fn styles_pane_summary(&mut self) -> Result<String, String> {
+        let organizer = self.run("styles.organizer", serde_json::json!({}))?;
+        let styles = Self::parse_organizer_styles(organizer.get("document"), "document")?;
+        if styles.is_empty() {
+            return Err("engine document style list was empty".into());
+        }
+        let count = |kind: &str| styles.iter().filter(|style| style.kind == kind).count();
+        let inspect = self.run("styles.inspect", serde_json::json!({}))?;
+        let current = inspect
+            .get("paragraph")
+            .and_then(|level| level.get("styleName"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("none");
+        Ok(format!(
+            "Styles Pane: {} paragraph, {} character, {} table, {} numbering styles; paragraph at caret {current}",
+            count("paragraph"),
+            count("character"),
+            count("table"),
+            count("numbering"),
+        ))
+    }
+
     /// The standing document view when it is one of
     /// the chord-bound three (batch 450); Web/Read
     /// read as `None`.
@@ -37282,6 +37314,37 @@ mod tests {
         assert!(
             summary.contains("character none + direct bold"),
             "direct bold named over no character style: {summary}"
+        );
+        assert_eq!(v.body_text(), "alpha beta");
+    }
+
+    #[test]
+    fn styles_pane_summary_counts_kinds_and_current() {
+        // Batch 455: Ctrl+Alt+Shift+S summary
+        // counts the document styles by kind
+        // and names the paragraph style at
+        // the caret; the read edits nothing.
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch455".into());
+        v.set_paragraph_selection_bytes(0, 0);
+        let revision = v.content_revision();
+        let summary = v.styles_pane_summary().unwrap();
+        assert!(
+            summary.starts_with("Styles Pane: "),
+            "summary named: {summary}"
+        );
+        assert!(
+            summary.contains("paragraph at caret Normal"),
+            "current style named: {summary}"
+        );
+        assert_eq!(v.content_revision(), revision, "summary bumps no revision");
+        assert!(!v.dirty(), "summary dirties nothing");
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        let summary = v.styles_pane_summary().unwrap();
+        assert!(
+            summary.contains("paragraph at caret Heading 1"),
+            "heading named after restyle: {summary}"
         );
         assert_eq!(v.body_text(), "alpha beta");
     }
