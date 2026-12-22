@@ -39,6 +39,13 @@ pub struct FormatState {
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
     pub hidden: bool,
+    /// Batch 439: the selection's uniform
+    /// highlight colour as `0xRRGGBB`, or
+    /// `None` when unhighlighted (or mixed,
+    /// which `format.state` reports the same
+    /// way), carried for its Ctrl+Alt+H
+    /// chord.
+    pub highlight: Option<u32>,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -20351,6 +20358,10 @@ impl DocumentView {
             small_caps: get("smallCaps"),
             strike: get("strike"),
             hidden: get("hidden"),
+            highlight: v
+                .get("highlight")
+                .and_then(|x| x.as_str())
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok()),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20527,6 +20538,21 @@ impl DocumentView {
     /// paints.
     pub fn toggle_hidden(&mut self) -> Result<(), String> {
         self.run_formatting("format.hidden", serde_json::json!({}))
+    }
+
+    /// Text highlight (batch 439): Word's
+    /// Ctrl+Alt+H, engine `format.highlight`
+    /// with no colour named, through the
+    /// same refusal-first route. The engine
+    /// toggles its last chosen colour
+    /// (yellow until another is picked):
+    /// a selection already carrying it
+    /// loses the highlight, anything else
+    /// gains it; at a collapsed caret the
+    /// next typed text inherits it instead
+    /// of the word the caret stands in.
+    pub fn toggle_highlight(&mut self) -> Result<(), String> {
+        self.run_formatting("format.highlight", serde_json::json!({}))
     }
 
     /// Underline variants (batch 402): Word's
@@ -37430,6 +37456,64 @@ mod tests {
         v.insert_text("Y").unwrap();
         assert_eq!(v.paragraph_text(), "XYplain");
         assert_eq!(v.format_state(), FormatState::default());
+    }
+
+    /// Batch 439: Ctrl+Alt+H text highlight
+    /// through the bridge — the engine
+    /// toggles its last chosen colour
+    /// (yellow first) on the selection, a
+    /// second toggle removes it, and at a
+    /// collapsed caret the pending format
+    /// carries it to the next typed text
+    /// instead of the standing word.
+    #[test]
+    fn toggle_highlight_selection_and_caret() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch439".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().highlight, None);
+        v.toggle_highlight().unwrap();
+        assert_eq!(
+            v.format_state().highlight,
+            Some(0xFFFF00),
+            "first toggle highlights yellow"
+        );
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.toggle_highlight().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState::default(),
+            "second toggle removes the highlight"
+        );
+        v.undo().unwrap();
+        assert_eq!(
+            v.format_state().highlight,
+            Some(0xFFFF00),
+            "one undo restores the highlight"
+        );
+
+        // Collapsed caret inside "beta": the
+        // word stands unhighlighted and the
+        // typed text inherits the pending
+        // highlight.
+        v.set_paragraph_selection_bytes(8, 8);
+        v.toggle_highlight().unwrap();
+        v.insert_text("Z").unwrap();
+        assert_eq!(v.body_text(), "alpha beZta");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(
+            v.format_state().highlight,
+            None,
+            "standing word never highlighted"
+        );
+        v.set_paragraph_selection_bytes(8, 9);
+        assert_eq!(
+            v.format_state().highlight,
+            Some(0xFFFF00),
+            "typed text carries the highlight"
+        );
     }
 
     #[test]

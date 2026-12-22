@@ -552,6 +552,15 @@ const PARA_ARROW_CTRL: bool = cfg!(target_os = "macos");
 /// the next cell.
 const INSERT_TAB_ALT: bool = cfg!(target_os = "macos");
 
+/// Whether Ctrl+Alt+H toggles the text
+/// highlight (batch 439): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord — there Option+H types
+/// a character, so the shell leaves the
+/// keystroke to text input instead of
+/// taking it over.
+const HIGHLIGHT_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -20996,6 +21005,26 @@ impl Shell {
                 // open panel.
                 "h" if extend && !ks.modifiers.alt && !ev.is_held => {
                     let result = self.doc.borrow_mut().toggle_hidden();
+                    self.apply_format(result, true);
+                    cx.notify();
+                    return;
+                }
+                // Text highlight (Word:
+                // Ctrl+Alt+H, batch 439): the
+                // engine declares the chord, but
+                // the shell never wired it, so it
+                // did nothing in the document.
+                // One toggle per deliberate press
+                // like hidden above; plain Ctrl+H
+                // stays Replace, Ctrl+Shift+H
+                // stays hidden, the shifted twin
+                // is not the chord, and on macOS
+                // the keystroke stays text input
+                // (HIGHLIGHT_CHORD). The panel
+                // guard makes it wait for Esc
+                // behind an open panel.
+                "h" if HIGHLIGHT_CHORD && !extend && ks.modifiers.alt && !ev.is_held => {
+                    let result = self.doc.borrow_mut().toggle_highlight();
                     self.apply_format(result, true);
                     cx.notify();
                     return;
@@ -73353,6 +73382,114 @@ mod tests {
             size(cx),
             Some(before + 2.0),
             "guarded point step never lands"
+        );
+    }
+
+    /// Batch 439: Ctrl+Alt+H text highlight
+    /// (Word) — the engine declares the
+    /// chord, but the shell never wired it,
+    /// so it did nothing in the document.
+    /// One toggle per deliberate press;
+    /// plain Ctrl+H stays Replace,
+    /// Ctrl+Shift+H stays hidden, the
+    /// shifted twin is not the chord, and
+    /// behind an open panel it waits for
+    /// Esc. Non-macOS only, like the
+    /// engine's declared chord.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn ctrl_alt_h_highlight_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch439".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+
+        // Highlight flips on yellow, then
+        // back off, selection and text
+        // standing.
+        cx.simulate_keystrokes("ctrl-alt-h");
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx).highlight,
+            Some(0xFFFF00),
+            "ctrl-alt-h highlights the selection"
+        );
+        cx.simulate_keystrokes("ctrl-alt-h");
+        cx.run_until_parked();
+        assert_eq!(state(cx), Default::default(), "second press unhighlights");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+
+        // Held repeat never flips it back,
+        // and the shifted twin is not the
+        // chord: revision stands exact.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let keystroke = gpui::Keystroke::parse("ctrl-alt-h").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-shift-h");
+        cx.run_until_parked();
+        assert_eq!(state(cx), Default::default(), "held/inexact inert");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "held/inexact bump no revision"
+            );
+        });
+
+        // Behind an open panel with the
+        // document focused, the chord waits
+        // for Esc: status names it, state
+        // exact.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("ctrl-alt-h");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "ctrl-alt-h waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
+        });
+        assert_eq!(
+            state(cx),
+            Default::default(),
+            "guarded highlight never flips"
         );
     }
 
