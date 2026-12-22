@@ -698,7 +698,10 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// Alt+F2 is Save As off macOS (batch 465,
 /// engine file.saveAs declares F12 /
 /// Alt+F2 there, F12 / Cmd+Shift+S on
-/// macOS) —
+/// macOS), and Cmd+Left/Right go to the
+/// line's ends on macOS (batch 467, engine
+/// caret.home/caret.end declare Mod+Left/
+/// Right there, word movement elsewhere) —
 /// the pinned engine declares each beside its
 /// primary chord (`file.save`, `file.open`,
 /// `file.print`, `edit.goBack`, `file.saveAs`),
@@ -752,6 +755,44 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
                 prefer_character_input: false,
             });
         }
+    }
+    // Cmd+Left/Right (batch 467) go to the
+    // line's ends on macOS alone (engine
+    // caret.home/caret.end declare
+    // Mod+Left/Right there; off macOS Mod
+    // is Control and the same chords move
+    // by word, which the shell already
+    // wires). Exact platform, no control
+    // or Alt; Shift rides along so
+    // Cmd+Shift+Left/Right extend the
+    // selection to the line end, exactly
+    // as Shift+Home/End do. Normalized to
+    // the Home/End twin before routing, so
+    // document navigation, panel-field
+    // cursor movement, and the panel
+    // guards are the twin's by
+    // construction. Cmd+Alt+Left/Right
+    // and Cmd+Ctrl+Left/Right stay inert,
+    // and off macOS platform+Left/Right
+    // stay inert.
+    if cfg!(target_os = "macos")
+        && m.platform
+        && !m.control
+        && !m.alt
+        && matches!(ks.key.as_str(), "left" | "right")
+    {
+        return Some(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    shift: m.shift,
+                    ..Default::default()
+                },
+                key: if ks.key == "left" { "home" } else { "end" }.into(),
+                key_char: None,
+            },
+            is_held: ev.is_held,
+            prefer_character_input: false,
+        });
     }
     // Ctrl+Shift+D/T/P (batch 466) insert
     // DATE/TIME/PAGE fields on macOS alone
@@ -50638,6 +50679,12 @@ mod tests {
             held(cx, "ctrl-alt-backspace");
             cx.simulate_keystrokes("cmd-backspace");
             cx.run_until_parked();
+            // Held Cmd+Left left this leg in
+            // batch 467: on macOS it is the
+            // field Home twin and moves the
+            // cursor; off macOS it stays a
+            // rejected modifier.
+            #[cfg(not(target_os = "macos"))]
             held(cx, "cmd-left");
             assert_eq!(
                 state(cx),
@@ -60642,7 +60689,8 @@ mod tests {
             // in batch 417: they step the find
             // results now (and name the missing
             // search when there is none).
-            "cmd-left",
+            // Cmd+Left left in batch 467: on
+            // macOS it goes to the line start.
             "cmd-up",
             "cmd-home",
         ] {
@@ -82488,5 +82536,130 @@ mod tests {
                 assert_eq!(fields(cx), 0, "{chord} inserts no field off macOS");
             }
         }
+    }
+
+    /// Batch 467: Cmd+Left/Right go to the
+    /// line's ends on macOS (Word for Mac;
+    /// the engine declares caret.home/
+    /// caret.end on Mod+Left/Right there,
+    /// word movement elsewhere). Normalized
+    /// to the Home/End twin before routing,
+    /// Shift extending exactly as
+    /// Shift+Home/End; inexact variants and
+    /// off-macOS platform arrows stay
+    /// inert, and Ctrl+Left/Right keep
+    /// moving by word off macOS.
+    #[gpui::test]
+    fn cmd_left_right_line_ends_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch467".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let selection = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().selection_key())
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let at_end = selection(cx);
+
+        // Inexact variants move nothing on
+        // any platform.
+        for chord in ["cmd-alt-left", "cmd-alt-right", "cmd-ctrl-left", "cmd-ctrl-right"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(selection(cx), at_end, "{chord} is inert");
+        }
+
+        if cfg!(target_os = "macos") {
+            // Cmd+Left lands exactly where
+            // Home lands from the same caret.
+            cx.simulate_keystrokes("cmd-left");
+            cx.run_until_parked();
+            let cmd_home = selection(cx);
+            assert_ne!(cmd_home, at_end, "cmd-left moves to the line start");
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            });
+            cx.simulate_keystrokes("home");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), cmd_home, "cmd-left is Home's twin");
+            // Cmd+Right returns to the line
+            // end; held repeat navigates too
+            // (the twin's repeat-by-design).
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("cmd-right").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            assert_eq!(selection(cx), at_end, "held cmd-right reaches the line end");
+            // Cmd+Shift+Left extends to the
+            // line start, exactly Shift+Home.
+            cx.simulate_keystrokes("cmd-shift-left");
+            cx.run_until_parked();
+            let extended = selection(cx);
+            assert_ne!(extended, at_end, "cmd-shift-left extends");
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            });
+            cx.simulate_keystrokes("shift-home");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), extended, "cmd-shift-left is Shift+Home's twin");
+            // Behind an open comments panel
+            // the document selection stands,
+            // as it does for Home.
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            });
+            cx.simulate_keystrokes("ctrl-alt-m");
+            cx.run_until_parked();
+            let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-left");
+            cx.run_until_parked();
+            assert_eq!(selection(cx), at_end, "guarded cmd-left moves no document caret");
+            view.read_with(cx, |shell, _| {
+                assert!(shell.comments_panel.is_some(), "panel stands");
+            });
+        } else {
+            // Off macOS platform arrows stay
+            // inert and Ctrl+Left keeps
+            // moving by word.
+            for chord in ["cmd-left", "cmd-right", "cmd-shift-left"] {
+                cx.simulate_keystrokes(chord);
+                cx.run_until_parked();
+                assert_eq!(selection(cx), at_end, "{chord} is inert off macOS");
+            }
+            cx.simulate_keystrokes("ctrl-left");
+            cx.run_until_parked();
+            assert_ne!(selection(cx), at_end, "ctrl-left still moves by word");
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "navigation bumps no revision"
+            );
+        });
     }
 }
