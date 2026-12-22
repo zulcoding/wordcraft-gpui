@@ -561,6 +561,12 @@ const INSERT_TAB_ALT: bool = cfg!(target_os = "macos");
 /// taking it over.
 const HIGHLIGHT_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+F3 creates an AutoText
+/// entry (batch 441): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord for insert.autoText.
+const AUTOTEXT_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -18023,6 +18029,16 @@ impl Shell {
             }
             return;
         }
+        // Create AutoText (Word: Alt+F3,
+        // batch 441) switches to the blocks
+        // panel on its AutoText gallery.
+        if AUTOTEXT_CHORD && ks.key == "f3" && ks.modifiers.alt && !extend && !cmd_mod {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Blocks, window, cx);
+                self.blocks_gallery_click(BuildingBlockGallery::AutoText);
+            }
+            return;
+        }
         // Macros (Word: Alt+F8, batch 43)
         // switches to the macros mode likewise.
         if ks.key == "f8" && ks.modifiers.alt && !extend && !cmd_mod {
@@ -19772,6 +19788,13 @@ impl Shell {
                     && !ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+F3 AutoText (batch 441) opens
+                // the blocks panel, not an edit.
+                "f3" if AUTOTEXT_CHORD
+                    && ks.modifiers.alt
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 // Alt+F8 macros (batch 43) opens the
                 // macros panel, not an edit.
                 "f8" if ks.modifiers.alt
@@ -19856,7 +19879,9 @@ impl Shell {
                 // the panel chords above; the find
                 // bar's own Shift+F3 (previous
                 // match) never reaches here.
-                "f3" => extend && !ks.modifiers.alt,
+                "f3" => {
+                    (extend && !ks.modifiers.alt) || (AUTOTEXT_CHORD && !extend && ks.modifiers.alt)
+                }
                 // Shift+F5 go back (batch 395) moves
                 // the caret behind an open panel, so
                 // it waits for Esc like the chords
@@ -20450,6 +20475,28 @@ impl Shell {
             if !ev.is_held {
                 let result = self.doc.borrow_mut().change_case();
                 self.apply_format(result, true);
+            }
+            cx.notify();
+            return;
+        }
+        // Create AutoText (Word: Alt+F3,
+        // batch 441): the engine declares
+        // insert.autoText on this chord
+        // (non-macOS), but the shell never
+        // wired it, so it did nothing in the
+        // document. The blocks panel opens on
+        // its AutoText gallery over the
+        // selection, ready to name and save
+        // it; one open per deliberate press,
+        // and the panel guard above makes it
+        // wait for Esc behind an open panel
+        // while the document holds focus.
+        // Shift+F3 stays change case,
+        // Ctrl+F3 / Ctrl+Shift+F3 stay Spike.
+        if AUTOTEXT_CHORD && ks.key == "f3" && !extend && ks.modifiers.alt && !cmd_mod {
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Blocks, window, cx);
+                self.blocks_gallery_click(BuildingBlockGallery::AutoText);
             }
             cx.notify();
             return;
@@ -72439,7 +72486,12 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        for chord in ["alt-f3", "ctrl-alt-f3", "ctrl-alt-shift-f3"] {
+        // Alt+F3 is Create AutoText since
+        // batch 441 (opens the blocks panel,
+        // collects nothing); its own fixture
+        // covers it. Ctrl+Alt variants stay
+        // inert here.
+        for chord in ["ctrl-alt-f3", "ctrl-alt-shift-f3"] {
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
         }
@@ -73491,6 +73543,80 @@ mod tests {
             Default::default(),
             "guarded highlight never flips"
         );
+    }
+
+    /// Batch 441: Alt+F3 Create AutoText
+    /// (Word) — the engine declares
+    /// insert.autoText on this chord
+    /// (non-macOS), but the shell never
+    /// wired it. The blocks panel opens on
+    /// its AutoText gallery over the
+    /// selection; held/inexact variants are
+    /// inert and behind an open panel with
+    /// the document focused it waits for Esc.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_f3_autotext_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch441".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Inexact variant opens nothing.
+        cx.simulate_keystrokes("alt-shift-f3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "alt-shift-f3 inert");
+        });
+
+        // Alt+F3 opens Blocks on AutoText,
+        // selection and text standing.
+        cx.simulate_keystrokes("alt-f3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().expect("blocks panel open");
+            assert_eq!(panel.mode, LinksMode::Blocks);
+            assert_eq!(panel.blocks_gallery, BuildingBlockGallery::AutoText);
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+
+        // Esc closes; behind the comments
+        // panel with the document focused,
+        // Alt+F3 waits for Esc.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("alt-f3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-f3 waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
+            assert!(shell.links_panel.is_none(), "no blocks panel behind guard");
+        });
     }
 
     /// Batch 411: field lock keys (Word) —
