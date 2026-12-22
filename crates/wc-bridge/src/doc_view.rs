@@ -39103,6 +39103,35 @@ mod tests {
     }
 
     #[test]
+    fn phonetic_truncation_precedes_trim_and_noop_preserves_redo() {
+        use wordcraft_engine::doc::Document;
+
+        let mut v = DocumentView::from_document(Document::from_text("ab"), "ruby".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let long = "漢".repeat(255);
+        let shortened = "漢".repeat(254);
+        assert!(v.set_phonetic(Some(&long)).unwrap());
+        let object = (0, wordcraft_engine::doc::para::OBJ.len_utf8());
+        assert!(v.set_phonetic(Some(&format!(" {long}"))).unwrap());
+        assert_eq!(v.phonetic_state().ruby, shortened);
+        assert_eq!(v.paragraph_selection_bytes(), object);
+        v.undo().unwrap();
+        assert_eq!(v.phonetic_state().ruby, long);
+        assert_eq!(v.paragraph_selection_bytes(), object);
+        assert!(v.can_redo());
+        let revision = v.content_revision();
+        assert!(!v.set_phonetic(Some(&format!("{long}x"))).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.phonetic_state().ruby, long);
+        assert_eq!(v.paragraph_selection_bytes(), object);
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert_eq!(v.phonetic_state().ruby, shortened);
+        assert_eq!(v.paragraph_selection_bytes(), object);
+        assert!(!v.can_redo());
+    }
+
+    #[test]
     fn phonetic_adjacent_objects_prefer_object_after_boundary() {
         use wordcraft_engine::doc::Document;
 
@@ -39125,6 +39154,32 @@ mod tests {
         v.set_paragraph_selection_bytes(2 * w, 2 * w);
         assert_eq!(v.phonetic_state().ruby, "edited");
         assert!(v.set_phonetic(None).unwrap());
+        let check_first = |v: &DocumentView| {
+            let para = v.session.doc.para_at(&Pos::body(0, 0)).unwrap();
+            assert!(matches!(
+                para.object_at(0),
+                Some(wordcraft_engine::doc::InlineObject::Ruby { base, ruby, .. })
+                    if base == "ab" && ruby == "first-edited"
+            ));
+            assert_eq!(v.body_text(), "abcd");
+        };
+        check_first(&v);
+        assert_eq!(v.paragraph_selection_bytes(), (w, w + 2));
+        let state = v.phonetic_state();
+        assert_eq!((state.base.as_str(), state.existing), ("cd", false));
+        v.undo().unwrap();
+        check_first(&v);
+        assert_eq!(v.paragraph_selection_bytes(), (2 * w, 2 * w));
+        let state = v.phonetic_state();
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("cd", "edited", true)
+        );
+        v.redo().unwrap();
+        check_first(&v);
+        assert_eq!(v.paragraph_selection_bytes(), (w, w + 2));
+        let state = v.phonetic_state();
+        assert_eq!((state.base.as_str(), state.existing), ("cd", false));
         v.set_paragraph_selection_bytes(0, w);
         assert_eq!(v.phonetic_state().ruby, "first-edited");
         assert_eq!(v.phonetic_state().base, "ab");
