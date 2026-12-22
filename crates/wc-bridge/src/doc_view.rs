@@ -32995,6 +32995,49 @@ impl DocumentView {
         Ok(value)
     }
 
+    /// Style Inspector summary at the caret
+    /// (batch 454, Word Shift+F1; engine
+    /// `styles.inspect`): the paragraph style
+    /// and character style standing there,
+    /// each with the direct formatting layered
+    /// over it, as one status line. The shell
+    /// has no inspector pane, so the chord
+    /// reports this summary instead of opening
+    /// one — the same data the pane would
+    /// show, read-only: no undo step, no dirty
+    /// flag, no content revision.
+    pub fn style_inspector_summary(&mut self) -> Result<String, String> {
+        let out = self.run("styles.inspect", serde_json::json!({}))?;
+        let level = |key: &str| -> String {
+            let level = out.get(key);
+            let name = level
+                .and_then(|level| level.get("styleName"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("none");
+            let direct: Vec<&str> = level
+                .and_then(|level| level.get("direct"))
+                .and_then(serde_json::Value::as_array)
+                .map(|direct| {
+                    direct
+                        .iter()
+                        .filter_map(|entry| entry.get("prop"))
+                        .filter_map(serde_json::Value::as_str)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if direct.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} + direct {}", direct.join(", "))
+            }
+        };
+        Ok(format!(
+            "Style Inspector: paragraph {}, character {}",
+            level("paragraph"),
+            level("character")
+        ))
+    }
+
     /// The standing document view when it is one of
     /// the chord-bound three (batch 450); Web/Read
     /// read as `None`.
@@ -37205,6 +37248,42 @@ mod tests {
         let scene = v.scene(0).expect("scene");
         assert!(scene.stats.native_glyph_share() > 0.9);
         assert!(v.scene(9999).is_none());
+    }
+
+    #[test]
+    fn style_inspector_summary_reports_styles_and_direct() {
+        // Batch 454: Shift+F1 summary — plain
+        // text reads Normal with no character
+        // style and no direct formatting; a
+        // heading with a bold word names both
+        // the style and the direct layer. The
+        // read itself edits nothing.
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch454".into());
+        v.set_paragraph_selection_bytes(0, 0);
+        let revision = v.content_revision();
+        assert_eq!(
+            v.style_inspector_summary().unwrap(),
+            "Style Inspector: paragraph Normal, character none"
+        );
+        assert_eq!(v.content_revision(), revision, "inspect bumps no revision");
+        assert!(!v.dirty(), "inspect dirties nothing");
+
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_bold().unwrap();
+        v.set_paragraph_selection_bytes(0, 0);
+        let summary = v.style_inspector_summary().unwrap();
+        assert!(
+            summary.starts_with("Style Inspector: paragraph Heading 1"),
+            "heading style named: {summary}"
+        );
+        assert!(
+            summary.contains("character none + direct bold"),
+            "direct bold named over no character style: {summary}"
+        );
+        assert_eq!(v.body_text(), "alpha beta");
     }
 
     #[test]

@@ -783,6 +783,21 @@ fn is_save_as_f12(ev: &KeyDownEvent) -> bool {
 /// stays previous field, Ctrl+F11 /
 /// Ctrl+Shift+F11 stay field lock/unlock,
 /// and Alt variants stay inert.
+/// Style Inspector (batch 454): Shift+F1,
+/// exactly the chord the engine declares
+/// for styles.inspector. Plain F1 stays
+/// unbound, Alt+Shift+F1 stays previous
+/// field, Ctrl variants stay inert.
+fn is_style_inspector_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    ks.key == "f1"
+        && ks.modifiers.shift
+        && !ks.modifiers.control
+        && !ks.modifiers.platform
+        && !ks.modifiers.alt
+        && !ks.modifiers.function
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -10753,6 +10768,12 @@ impl Shell {
         if self.fullscreen_chord(ev, window, cx) {
             return;
         }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -10948,6 +10969,12 @@ impl Shell {
         // Full Screen (batch 453) acts here
         // too: a window toggle edits nothing.
         if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11582,6 +11609,12 @@ impl Shell {
         if self.fullscreen_chord(ev, window, cx) {
             return;
         }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11983,6 +12016,12 @@ impl Shell {
         // Full Screen (batch 453) acts here
         // too: a window toggle edits nothing.
         if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -18214,6 +18253,31 @@ impl Shell {
         true
     }
 
+    /// Style Inspector (batch 454): Shift+F1
+    /// reports the paragraph/character style
+    /// and direct formatting at the caret in
+    /// the status line — the shell has no
+    /// inspector pane, so the summary stands
+    /// in for it. Read-only like Full Screen:
+    /// acts behind an open panel and from the
+    /// panel/find handlers alike, draft
+    /// intact. Deliberate press only.
+    /// Returns true when the chord was
+    /// consumed.
+    fn style_inspector_chord(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !is_style_inspector_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            self.status = match self.doc.borrow_mut().style_inspector_summary() {
+                Ok(summary) => summary,
+                Err(error) => error,
+            };
+            cx.notify();
+        }
+        true
+    }
+
     fn links_panel_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
@@ -18228,6 +18292,12 @@ impl Shell {
         // Full Screen (batch 453) acts here
         // too: a window toggle edits nothing.
         if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -19635,6 +19705,12 @@ impl Shell {
         if self.fullscreen_chord(ev, window, cx) {
             return;
         }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -19931,6 +20007,12 @@ impl Shell {
         // Full Screen (batch 453) acts here
         // too: a window toggle edits nothing.
         if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
+        // Style Inspector (batch 454) acts
+        // here too: a status summary edits
+        // nothing.
+        if self.style_inspector_chord(ev, cx) {
             return;
         }
         let ks = &ev.keystroke;
@@ -79208,6 +79290,104 @@ mod tests {
         cx.simulate_keystrokes("f11");
         cx.run_until_parked();
         assert!(!fullscreen(cx), "f11 exits behind the panel");
+    }
+
+    /// Batch 454: Shift+F1 Style Inspector
+    /// (Word; engine styles.inspector). The
+    /// shell has no inspector pane, so the
+    /// chord reports the style summary in
+    /// the status line: deliberate press
+    /// only, held/inexact inert, and behind
+    /// an open comments panel it acts with
+    /// the panel intact — it edits nothing.
+    #[gpui::test]
+    fn shift_f1_style_inspector_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch454".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        cx.simulate_keystrokes("shift-f1");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Style Inspector: paragraph Normal, character none"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert!(!shell.doc.borrow().dirty(), "inspector dirties nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "inspector bumps no revision"
+            );
+        });
+
+        // Held repeat and inexact variants
+        // report nothing.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("shift-f1").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        // Alt+Shift+F1 is previous field, not
+        // an inexact variant to pin here.
+        for chord in ["f1", "ctrl-shift-f1"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "held/inexact report nothing");
+        });
+
+        // Behind an open comments panel with
+        // the document focused, Shift+F1 acts
+        // — a status summary edits nothing —
+        // and the panel stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-f1");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Style Inspector: paragraph Normal, character none",
+                "inspector acts behind the panel"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "inspector behind panel bumps no revision"
+            );
+        });
     }
 
     /// Batch 432: F5 / Ctrl+Alt+G Go To (Word;
