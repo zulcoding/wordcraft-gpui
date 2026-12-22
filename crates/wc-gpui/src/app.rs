@@ -80692,9 +80692,25 @@ mod tests {
             .advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            assert_eq!(
-                shell.status, "Read Aloud: stopped",
-                "poll surfaces the terminal state"
+            // The speech worker runs on
+            // its own thread: without a
+            // speech program it may record
+            // its error before the stop
+            // lands, so the terminal line
+            // is plain stopped or stopped
+            // with that error in parens
+            // (CI run 51029664103 attempt
+            // 1 flaked on exactly this).
+            // Either proves the poll
+            // replaced the playing line;
+            // a stale sentence line or any
+            // other wording still fails.
+            assert!(
+                shell.status == "Read Aloud: stopped"
+                    || (shell.status.starts_with("Read Aloud: stopped (")
+                        && shell.status.ends_with(')')),
+                "poll surfaces the terminal state: {}",
+                shell.status
             );
             assert!(!shell.read_aloud_polling, "poll loop ends");
         });
