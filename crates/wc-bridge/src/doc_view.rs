@@ -39588,6 +39588,15 @@ mod tests {
         assert!(!v.can_redo());
         v.redo().unwrap();
         assert_state(&mut v, 6.0);
+        v.undo().unwrap();
+        assert_state(&mut v, 3.0);
+        v.undo().unwrap();
+        assert_state(&mut v, 0.0);
+        v.redo().unwrap();
+        assert_state(&mut v, 3.0);
+        v.redo().unwrap();
+        assert_state(&mut v, 6.0);
+        assert!(!v.can_redo());
     }
 
     #[test]
