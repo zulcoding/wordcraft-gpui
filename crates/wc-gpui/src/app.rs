@@ -685,14 +685,20 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// save, Ctrl+Alt+F2 opens, Ctrl+F2 and
 /// Ctrl+Alt+I print, Ctrl+Alt+Z goes back,
 /// Ctrl+Shift+Alt+V pastes text only
-/// (batch 434, engine edit.pasteText) —
+/// (batch 434, engine edit.pasteText), and
+/// Cmd+Alt+E inserts an endnote on macOS
+/// (batch 463, engine references.endnote:
+/// macOS takes Cmd+Alt+D for the Dock, so
+/// Word for Mac uses Cmd+Alt+E there while
+/// Ctrl+Alt+D stands elsewhere) —
 /// the pinned engine declares each beside its
 /// primary chord (`file.save`, `file.open`,
 /// `file.print`, `edit.goBack`), but the shell
 /// never wired the aliases, so they did
 /// nothing anywhere. Each handler normalizes
 /// the exact alias to its Ctrl+S / Ctrl+O /
-/// Ctrl+P / Shift+F5 twin before any routing,
+/// Ctrl+P / Shift+F5 / Ctrl+Alt+D twin
+/// before any routing,
 /// like the classic clipboard chords above, so
 /// the discard guard, picker pins, panel
 /// guards, plain-paste shaping, and
@@ -707,6 +713,32 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
     let m = ks.modifiers;
     if m.function {
         return None;
+    }
+    // Cmd+Alt+E (batch 463) is the macOS
+    // endnote chord alone: platform, not
+    // control, and no Shift — Ctrl+Alt+E
+    // and Cmd+Alt+Shift+E stay inert, and
+    // off macOS the chord does not exist.
+    if cfg!(target_os = "macos")
+        && ks.key == "e"
+        && m.platform
+        && !m.control
+        && m.alt
+        && !m.shift
+    {
+        return Some(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    alt: true,
+                    ..Default::default()
+                },
+                key: "d".into(),
+                key_char: None,
+            },
+            is_held: ev.is_held,
+            prefer_character_input: false,
+        });
     }
     let cmd = m.control || m.platform;
     let (key, modifiers) = match (ks.key.as_str(), cmd, m.alt, m.shift) {
@@ -81831,5 +81863,157 @@ mod tests {
         let guarded = state(cx);
         assert_eq!(guarded.0, (15, 23), "guarded Alt+F7 moves no selection");
         assert_eq!(guarded.2, revision, "guarded Alt+F7 bumps no revision");
+    }
+
+    /// Batch 463: Cmd+Alt+E inserts an
+    /// endnote on macOS — the engine
+    /// declares references.endnote on it
+    /// there (macOS takes Cmd+Alt+D for
+    /// the Dock) beside Ctrl+Alt+D
+    /// elsewhere, but the shell only
+    /// wired the D chord, so the macOS
+    /// chord did nothing. Normalized to
+    /// its Ctrl+Alt+D twin before any
+    /// routing, so the deliberate-press
+    /// rule and the panel guard are the
+    /// twin's by construction: held
+    /// repeat stacks no second endnote,
+    /// behind an open comments panel it
+    /// waits for Esc. Ctrl+Alt+E and
+    /// Cmd+Alt+Shift+E are not the chord
+    /// on any platform, and off macOS
+    /// Cmd+Alt+E itself stays inert.
+    #[gpui::test]
+    fn cmd_alt_e_endnote_chord(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let endnotes = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .notes()
+                    .iter()
+                    .filter(|note| note.kind == NoteKind::Endnote)
+                    .count()
+            })
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        assert_eq!(endnotes(cx), 0, "no endnotes stand");
+
+        // Inexact variants are inert on
+        // every platform: no endnote, no
+        // revision, status sentinel exact.
+        for chord in ["ctrl-alt-e", "cmd-alt-shift-e"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(endnotes(cx), 0, "{chord} inserts no endnote");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{chord} is inert");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "{chord} bumps no revision"
+                );
+            });
+        }
+
+        if cfg!(target_os = "macos") {
+            // Fresh Cmd+Alt+E inserts one
+            // endnote and lands the caret
+            // in it, exactly as Ctrl+Alt+D
+            // does elsewhere.
+            cx.simulate_keystrokes("cmd-alt-e");
+            cx.run_until_parked();
+            assert_eq!(endnotes(cx), 1, "one endnote");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.doc.borrow().note_kind_at_caret(),
+                    Some(NoteKind::Endnote),
+                    "caret lands in the endnote"
+                );
+                assert_eq!(
+                    shell.status,
+                    "Endnote inserted \u{2014} type the note, Back to body or Esc returns"
+                );
+            });
+            // Held repeat stacks no second
+            // endnote (the twin's
+            // deliberate-press rule).
+            let before = view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.status.clone(),
+                )
+            });
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("cmd-alt-e").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            assert_eq!(endnotes(cx), 1, "held Cmd+Alt+E stacks no second endnote");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    (
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone()
+                    ),
+                    before,
+                    "held Cmd+Alt+E keeps exact standing"
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            // Behind an open comments panel
+            // with the document focused, it
+            // waits for Esc like its twin.
+            cx.simulate_keystrokes("ctrl-alt-m");
+            cx.run_until_parked();
+            let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-alt-e");
+            cx.run_until_parked();
+            assert_eq!(endnotes(cx), 1, "guarded Cmd+Alt+E inserts nothing");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open \u{2014} Esc closes it, then edit",
+                    "Cmd+Alt+E waits behind the panel"
+                );
+                assert!(shell.comments_panel.is_some(), "panel stands");
+            });
+        } else {
+            // Off macOS the chord does not
+            // exist: Cmd+Alt+E stays inert,
+            // Ctrl+Alt+D above remains the
+            // endnote chord.
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes("cmd-alt-e");
+            cx.run_until_parked();
+            assert_eq!(endnotes(cx), 0, "Cmd+Alt+E inserts no endnote off macOS");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "Cmd+Alt+E is inert off macOS");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "Cmd+Alt+E bumps no revision off macOS"
+                );
+            });
+        }
     }
 }
