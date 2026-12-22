@@ -567,6 +567,13 @@ const HIGHLIGHT_CHORD: bool = cfg!(not(target_os = "macos"));
 /// no macOS chord for insert.autoText.
 const AUTOTEXT_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+Shift+K toggles mail-merge
+/// Preview Results (batch 442): Word's
+/// chord on Windows/Linux, and the engine
+/// declares no macOS chord for
+/// mailings.preview.
+const MERGE_PREVIEW_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -13160,13 +13167,32 @@ impl Shell {
             .doc
             .borrow_mut()
             .set_mail_merge_preview(preview)
-            .map(|state| {
-                if state.preview {
-                    format!("Previewing record {} of {}", state.record, state.records)
-                } else {
-                    "Preview off — merge fields show their names".to_string()
-                }
-            });
+            .map(Self::merge_preview_status);
+        self.apply_merge_keep(result);
+    }
+
+    fn merge_preview_status(state: MailMergeState) -> String {
+        if state.preview {
+            format!("Previewing record {} of {}", state.record, state.records)
+        } else {
+            "Preview off — merge fields show their names".to_string()
+        }
+    }
+
+    /// Preview Results chord (Word:
+    /// Alt+Shift+K, batch 442): the same
+    /// toggle the panel button runs, from
+    /// the document — the bridge reads the
+    /// standing state for the direction, a
+    /// refusal (no recipients, protected
+    /// document) names itself in the status,
+    /// and the reading position stands.
+    fn merge_preview_chord(&mut self) {
+        let result = self
+            .doc
+            .borrow_mut()
+            .toggle_mail_merge_preview()
+            .map(Self::merge_preview_status);
         self.apply_merge_keep(result);
     }
 
@@ -18039,6 +18065,17 @@ impl Shell {
             }
             return;
         }
+        // Preview Results (Word: Alt+Shift+K,
+        // batch 442) toggles in the panel too,
+        // like the field keys below; the draft
+        // stands, deliberate press only.
+        if MERGE_PREVIEW_CHORD && ks.key == "k" && ks.modifiers.alt && extend && !cmd_mod {
+            if !ev.is_held {
+                self.merge_preview_chord();
+            }
+            cx.notify();
+            return;
+        }
         // Macros (Word: Alt+F8, batch 43)
         // switches to the macros mode likewise.
         if ks.key == "f8" && ks.modifiers.alt && !extend && !cmd_mod {
@@ -19913,6 +19950,13 @@ impl Shell {
                 // likewise; Alt+Shift+X above stays
                 // mark entry either way.
                 "d" | "t" | "p" | "i" => extend && ks.modifiers.alt,
+                // Alt+Shift+K Preview Results
+                // (batch 442) rewrites merge-field
+                // results, an edit, so it waits
+                // for Esc like the chords above.
+                // Ctrl+Shift+K small caps never
+                // reaches here (cmd_mod).
+                "k" => MERGE_PREVIEW_CHORD && extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
                 "=" => !extend && ks.modifiers.alt,
                 // Plain F8 extend selection (batch
@@ -20269,6 +20313,27 @@ impl Shell {
                 cx.notify();
                 return;
             }
+        }
+        // Preview Results (Word: Alt+Shift+K,
+        // batch 442): the engine declares
+        // mailings.preview on this chord
+        // (non-macOS), but the shell never
+        // wired it, so it did nothing in the
+        // document — the panel toggle was
+        // mouse-only. One toggle per
+        // deliberate press: a held repeat
+        // would flip preview at repeat rate.
+        // Ctrl+Shift+K stays small caps,
+        // Alt+K stays unbound, and the panel
+        // guard above makes it wait for Esc
+        // behind an open panel while the
+        // document holds focus.
+        if MERGE_PREVIEW_CHORD && ks.key == "k" && extend && ks.modifiers.alt && !cmd_mod {
+            if !ev.is_held {
+                self.merge_preview_chord();
+            }
+            cx.notify();
+            return;
         }
         // Paragraph arrows (Word:
         // Alt+Shift+Arrow, Ctrl+Shift+Arrow
@@ -73616,6 +73681,134 @@ mod tests {
             );
             assert!(shell.comments_panel.is_some(), "panel kept");
             assert!(shell.links_panel.is_none(), "no blocks panel behind guard");
+        });
+    }
+
+    /// Batch 442: Alt+Shift+K Preview
+    /// Results (Word) — the engine declares
+    /// mailings.preview on this chord
+    /// (non-macOS), but the shell never
+    /// wired it. No recipients refuses by
+    /// name; with a list loaded the chord
+    /// flips the merge field between its
+    /// placeholder and the record's value,
+    /// held/inexact variants are inert, and
+    /// behind an open panel with the
+    /// document focused it waits for Esc.
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_shift_k_merge_preview_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Dear "),
+                "batch442".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_merge_field("FirstName").unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // No recipients: refusal names itself,
+        // body and preview standing exact.
+        cx.simulate_keystrokes("alt-shift-k");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("select recipients first"),
+                "{}",
+                shell.status
+            );
+            assert!(!shell.doc.borrow().mail_merge_state().preview);
+            assert!(shell.doc.borrow().body_text().contains("«FirstName»"));
+        });
+
+        view.update(cx, |shell, _| {
+            shell
+                .doc
+                .borrow_mut()
+                .load_mail_merge_csv("FirstName\nAda\nGrace\n")
+                .unwrap();
+        });
+
+        // Inexact variants toggle nothing.
+        for chord in ["alt-k", "ctrl-alt-shift-k"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    !shell.doc.borrow().mail_merge_state().preview,
+                    "{chord} inert"
+                );
+            });
+        }
+
+        // Alt+Shift+K previews record 1.
+        cx.simulate_keystrokes("alt-shift-k");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Previewing record 1 of 2");
+            assert!(shell.doc.borrow().mail_merge_state().preview);
+            assert!(shell.doc.borrow().body_text().contains("Ada"));
+        });
+
+        // A held repeat never flips it back.
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("alt-shift-k").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow().mail_merge_state().preview, "held inert");
+        });
+
+        // A fresh press toggles preview off.
+        cx.simulate_keystrokes("alt-shift-k");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Preview off — merge fields show their names");
+            assert!(!shell.doc.borrow().mail_merge_state().preview);
+            assert!(shell.doc.borrow().body_text().contains("«FirstName»"));
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-k");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "alt-shift-k waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel kept");
+            assert!(
+                !shell.doc.borrow().mail_merge_state().preview,
+                "guarded chord toggles nothing"
+            );
         });
     }
 
