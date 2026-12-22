@@ -617,6 +617,15 @@ const LINK_PREVIOUS_CHORD: bool = cfg!(not(target_os = "macos"));
 /// references.nextFootnote.
 const NEXT_FOOTNOTE_CHORD: bool = cfg!(not(target_os = "macos"));
 
+/// Whether Alt+Shift+L toggles Show First
+/// Line Only (batch 451): Word's chord on
+/// Windows/Linux, and the engine declares
+/// no macOS chord for outline.firstLineOnly.
+/// The sibling outline chords (Alt+Shift+1..9,
+/// Alt+Shift+A, Alt+Shift+=, Alt+Shift+-)
+/// are declared on every platform.
+const OUTLINE_FIRST_LINE_CHORD: bool = cfg!(not(target_os = "macos"));
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -13765,6 +13774,56 @@ impl Shell {
         }
     }
 
+    /// Outline view chords (batch 451, Word's
+    /// Alt+Shift+1..9 Show Level, Alt+Shift+A
+    /// Show All, Alt+Shift+= / Alt+Shift+-
+    /// expand/collapse, Alt+Shift+L first line
+    /// only): the engine declares every chord,
+    /// but the shell never wired them. View
+    /// state only — the reading position
+    /// stands, a refusal outside Outline view
+    /// names itself in the status.
+    fn outline_chord_click(&mut self, key: &str) {
+        let mut doc = self.doc.borrow_mut();
+        let result = match key {
+            "a" => doc.set_outline_show_level(0).map(|_| {
+                "Outline: show all levels (Alt+Shift+A)".to_string()
+            }),
+            "=" => doc.outline_expand_collapse(true).map(|changed| {
+                if changed {
+                    "Outline: expanded (Alt+Shift+=)".to_string()
+                } else {
+                    "Outline: nothing to expand".to_string()
+                }
+            }),
+            "-" => doc.outline_expand_collapse(false).map(|changed| {
+                if changed {
+                    "Outline: collapsed (Alt+Shift+-)".to_string()
+                } else {
+                    "Outline: nothing to collapse".to_string()
+                }
+            }),
+            "l" => doc.toggle_outline_first_line_only().map(|on| {
+                if on {
+                    "Outline: first line only (Alt+Shift+L)".to_string()
+                } else {
+                    "Outline: all lines (Alt+Shift+L)".to_string()
+                }
+            }),
+            digit => {
+                let level = digit.parse::<u8>().unwrap_or(0);
+                doc.set_outline_show_level(level).map(|_| {
+                    format!("Outline: show level {level} (Alt+Shift+{level})")
+                })
+            }
+        };
+        drop(doc);
+        self.status = match result {
+            Ok(status) => status,
+            Err(e) => e,
+        };
+    }
+
     /// Lock the selected fields, or unlock them when
     /// every one already stands locked (batch 31):
     /// the button label names the direction, and the
@@ -19976,6 +20035,18 @@ impl Shell {
                     && !ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Outline chords (batch 451) are
+                // view state, not edits.
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "a" | "=" | "-"
+                    if ks.modifiers.alt
+                        && ks.modifiers.shift
+                        && !ks.modifiers.control
+                        && !ks.modifiers.platform => {}
+                "l" if OUTLINE_FIRST_LINE_CHORD
+                    && ks.modifiers.alt
+                    && ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 // Alt+F3 AutoText (batch 441) opens
                 // the blocks panel, not an edit.
                 "f3" if AUTOTEXT_CHORD
@@ -20191,8 +20262,21 @@ impl Shell {
                 // Ctrl+Shift+. grow font never
                 // reaches here (cmd_mod).
                 "." | ">" => NEXT_FOOTNOTE_CHORD && extend && ks.modifiers.alt,
+                // Outline chords (batch 451)
+                // reflow what the panel stands
+                // over, so they wait for Esc
+                // likewise. Ctrl+Shift+digit /
+                // Ctrl+Shift+A caps never reach
+                // here (cmd_mod).
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "a" | "-" => {
+                    extend && ks.modifiers.alt
+                }
+                "l" => OUTLINE_FIRST_LINE_CHORD && extend && ks.modifiers.alt,
                 "x" => ks.modifiers.alt && (extend || ALT_X_TOGGLE_UNICODE),
-                "=" => !extend && ks.modifiers.alt,
+                // Alt+= equation (!extend) and
+                // Alt+Shift+= outline expand
+                // (batch 451) both wait.
+                "=" => ks.modifiers.alt,
                 // Plain F8 extend selection (batch
                 // 429) moves the selection behind an
                 // open panel, so it waits for Esc
@@ -20706,6 +20790,24 @@ impl Shell {
             && !cmd_mod
         {
             self.next_footnote_chord();
+            cx.notify();
+            return;
+        }
+        // Outline chords (batch 451): Alt+Shift+1..9/A/=/-/L.
+        // Engine declares every chord, shell never wired them.
+        // Deliberate press only; panel guard waits Esc;
+        // outside Outline view refusal names itself.
+        if extend
+            && ks.modifiers.alt
+            && !cmd_mod
+            && (matches!(
+                ks.key.as_str(),
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "a" | "=" | "-"
+            ) || (OUTLINE_FIRST_LINE_CHORD && ks.key == "l"))
+        {
+            if !ev.is_held {
+                self.outline_chord_click(&ks.key.clone());
+            }
             cx.notify();
             return;
         }
@@ -79337,5 +79439,149 @@ mod tests {
         assert_eq!(mode, Some(ViewModeKind::Print), "guarded chord switches nothing");
         assert_eq!(rev, revision, "guarded chord bumps no revision");
         assert_eq!(text, body, "guarded chord edits no text");
+    }
+
+    /// Batch 451: outline chords (Word's
+    /// Alt+Shift+1..9/A/=/-/L) act in Outline
+    /// view, refuse by name outside it, held
+    /// and inexact variants inert, content
+    /// never moves, panel guard waits Esc.
+    #[gpui::test]
+    fn alt_shift_outline_chords(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Title\nbody line"),
+                "batch451".into(),
+            )));
+            shell
+                .doc
+                .borrow_mut()
+                .set_para_style(ParaStyle::Heading1)
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.outline_shown_level(),
+                    doc.outline_first_line_only(),
+                    doc.outline_collapsed_count(),
+                    shell.status.clone(),
+                    doc.content_revision(),
+                    doc.body_text(),
+                )
+            })
+        };
+        let (_, _, _, _, revision, body) = state(cx);
+        // Outside Outline view: refusal names
+        // itself, nothing changes.
+        cx.simulate_keystrokes("alt-shift-1");
+        cx.run_until_parked();
+        let (level, _, _, status, rev, text) = state(cx);
+        assert_eq!(level, 0, "print view shows all");
+        assert!(status.contains("only in Outline view"), "{status}");
+        assert_eq!(rev, revision);
+        assert_eq!(text, body);
+
+        cx.simulate_keystrokes("ctrl-alt-o");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-1");
+        cx.run_until_parked();
+        let (level, _, _, status, rev, _) = state(cx);
+        assert_eq!(level, 1, "alt-shift-1 shows level 1");
+        assert_eq!(status, "Outline: show level 1 (Alt+Shift+1)");
+        assert_eq!(rev, revision, "show level bumps no revision");
+        cx.simulate_keystrokes("alt-shift-a");
+        cx.run_until_parked();
+        let (level, _, _, status, _, _) = state(cx);
+        assert_eq!(level, 0, "alt-shift-a shows all");
+        assert_eq!(status, "Outline: show all levels (Alt+Shift+A)");
+
+        // Held repeat and inexact variants inert.
+        let keystroke = gpui::Keystroke::parse("alt-shift-2").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        for chord in ["alt-2", "ctrl-alt-shift-2"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        let (level, _, _, _, rev, text) = state(cx);
+        assert_eq!(level, 0, "held/inexact show nothing new");
+        assert_eq!(rev, revision);
+        assert_eq!(text, body);
+
+        // Collapse the heading at show-all,
+        // then Show All reopens it even though
+        // the level already stands at 0 (Dot
+        // PR #470 R1 P2).
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+        });
+        cx.simulate_keystrokes("alt-shift--");
+        cx.run_until_parked();
+        let (level, _, collapsed, status, rev, _) = state(cx);
+        assert_eq!(collapsed, 1, "alt-shift-- collapses");
+        assert_eq!(status, "Outline: collapsed (Alt+Shift+-)");
+        assert_eq!(level, 0);
+        assert_eq!(rev, revision);
+        cx.simulate_keystrokes("alt-shift-a");
+        cx.run_until_parked();
+        let (level, _, collapsed, status, rev, text) = state(cx);
+        assert_eq!(collapsed, 0, "show all reopens the heading");
+        assert_eq!(status, "Outline: show all levels (Alt+Shift+A)");
+        assert_eq!(level, 0);
+        assert_eq!(rev, revision);
+        assert_eq!(text, body);
+
+        if OUTLINE_FIRST_LINE_CHORD {
+            cx.simulate_keystrokes("alt-shift-l");
+            cx.run_until_parked();
+            let (_, first_line, _, status, rev, _) = state(cx);
+            assert!(first_line, "alt-shift-l first line only");
+            assert_eq!(status, "Outline: first line only (Alt+Shift+L)");
+            assert_eq!(rev, revision);
+        }
+
+        // Behind an open comments panel with the
+        // document focused, the chords wait.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-3");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "outline chord waits behind the panel"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        let (level, _, _, _, rev, text) = state(cx);
+        assert_eq!(level, 0, "guarded chord shows nothing new");
+        assert_eq!(rev, revision);
+        assert_eq!(text, body);
     }
 }
