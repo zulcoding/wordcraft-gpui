@@ -39502,6 +39502,42 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_nondefault_noop_preserves_pending_redo() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_bold().unwrap();
+        assert!(v.set_character_spacing(1.0).unwrap());
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert!(v.set_character_scale(80.0).unwrap());
+        v.undo().unwrap();
+
+        let check = |v: &mut DocumentView, scale| {
+            assert_eq!(v.format_state().character_scale, Some(scale));
+            assert!(v.format_state().bold);
+            assert_eq!(v.format_state().character_spacing, Some(1.0));
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        };
+        check(&mut v, 110.0);
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        assert!(!v.set_character_scale(110.0).unwrap());
+        check(&mut v, 110.0);
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+
+        v.redo().unwrap();
+        check(&mut v, 80.0);
+        v.undo().unwrap();
+        check(&mut v, 110.0);
+        v.redo().unwrap();
+        check(&mut v, 80.0);
+        v.undo().unwrap();
+        check(&mut v, 110.0);
+    }
+
+    #[test]
     fn character_scale_mixed_restoration_preserves_redo() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
