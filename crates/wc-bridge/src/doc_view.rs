@@ -51,7 +51,7 @@ pub struct PhoneticState {
 /// Toolbar format state from engine `format.state`
 /// (selection, the word at a caret inside one, or the
 /// pending format at a caret between words).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FormatState {
     pub bold: bool,
     pub italic: bool,
@@ -77,6 +77,8 @@ pub struct FormatState {
     pub engrave: bool,
     /// Batch 485: uniform emphasis mark; `None` means mixed or unreported.
     pub emphasis_mark: Option<EmphasisMark>,
+    /// Uniform character spacing in points; `None` means mixed or unreported.
+    pub character_spacing: Option<f32>,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -129,6 +131,7 @@ impl Default for FormatState {
             emboss: false,
             engrave: false,
             emphasis_mark: Some(EmphasisMark::None),
+            character_spacing: Some(0.0),
             hidden: false,
             highlight: None,
             superscript: false,
@@ -20730,6 +20733,7 @@ impl DocumentView {
                 Some("underDot") => Some(EmphasisMark::UnderDot),
                 _ => None,
             },
+            character_spacing: v.get("spacing").and_then(|x| x.as_f64()).map(|x| x as f32),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -20931,7 +20935,6 @@ impl DocumentView {
     // also changes, even when the toolbar reports only the word or the caret.
     fn emphasis_target_matches(&self, mark: EmphasisMark) -> bool {
         use wordcraft_engine::doc::props::EmphasisMark as EngineMark;
-        use wordcraft_engine::doc::{InlineObject, PartKind};
         let expected = match mark {
             EmphasisMark::None => EngineMark::None,
             EmphasisMark::Dot => EngineMark::Dot,
@@ -20939,6 +20942,15 @@ impl DocumentView {
             EmphasisMark::Circle => EngineMark::Circle,
             EmphasisMark::UnderDot => EngineMark::UnderDot,
         };
+        self.character_target_matches(|r| r.emphasis == expected)
+    }
+
+    // Match the complete target of format::apply, including its pending props.
+    fn character_target_matches(
+        &self,
+        matches: impl Fn(&wordcraft_engine::doc::resolve::ResolvedChar) -> bool,
+    ) -> bool {
+        use wordcraft_engine::doc::{InlineObject, PartKind};
         let s = &self.session;
         let matches_range = |a: &Pos, b: &Pos| {
             for path in s.doc.paths_between(a, b) {
@@ -20951,14 +20963,14 @@ impl DocumentView {
                 for (r, props) in p.run_ranges() {
                     if r.end > from
                         && r.start < to
-                        && s.doc.styles.resolve_char(style, props).emphasis != expected
+                        && !matches(&s.doc.styles.resolve_char(style, props))
                     {
                         return false;
                     }
                 }
                 if to == p.len()
                     && (from == 0 || path != a.path)
-                    && s.doc.styles.resolve_char(style, &p.mark).emphasis != expected
+                    && !matches(&s.doc.styles.resolve_char(style, &p.mark))
                 {
                     return false;
                 }
@@ -21036,7 +21048,7 @@ impl DocumentView {
                 .doc
                 .para_at(&s.sel.focus)
                 .and_then(|p| p.props.style.as_deref());
-            s.doc.styles.resolve_char(style, &s.typing_props()).emphasis == expected
+            matches(&s.doc.styles.resolve_char(style, &s.typing_props()))
         };
         if let Some((a, b)) = range {
             if !matches_range(&a, &b) {
@@ -21050,7 +21062,7 @@ impl DocumentView {
                         .doc
                         .para_at(&s.sel.focus)
                         .and_then(|p| p.props.style.as_deref());
-                    s.doc.styles.resolve_char(style, pending).emphasis == expected
+                    matches(&s.doc.styles.resolve_char(style, pending))
                 });
         }
         if !pending_matches() {
@@ -21058,12 +21070,7 @@ impl DocumentView {
         }
         // A caret in an empty paragraph formats its mark as well as pending.
         s.doc.para_at(&s.sel.focus).is_none_or(|p| {
-            !p.is_empty()
-                || s.doc
-                    .styles
-                    .resolve_char(p.props.style.as_deref(), &p.mark)
-                    .emphasis
-                    == expected
+            !p.is_empty() || matches(&s.doc.styles.resolve_char(p.props.style.as_deref(), &p.mark))
         })
     }
 
@@ -21174,6 +21181,22 @@ impl DocumentView {
             EncloseShape::Diamond => Some("diamond"),
         };
         self.run_formatting("format.enclose", serde_json::json!({"shape": value}))?;
+        Ok(true)
+    }
+
+    /// Set character spacing in points, refusing invalid or protected targets first.
+    pub fn set_character_spacing(&mut self, points: f32) -> Result<bool, String> {
+        if !points.is_finite() || !(-100.0..=100.0).contains(&points) {
+            return Err("Character spacing must be between -100 and 100 points".into());
+        }
+        if let Some(refusal) = self.refusal_at("format.spacing", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let points = if points == 0.0 { 0.0 } else { points };
+        if self.character_target_matches(|r| r.spacing == points) {
+            return Ok(false);
+        }
+        self.run_formatting("format.spacing", serde_json::json!({"points": points}))?;
         Ok(true)
     }
 
@@ -39326,6 +39349,59 @@ mod tests {
     }
 
     #[test]
+    fn character_spacing_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "spacing".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_bold().unwrap();
+        assert!(v.set_character_spacing(1.0).unwrap());
+        assert!(v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(1.0));
+        assert!(v.set_character_spacing(2.0).unwrap());
+        v.undo().unwrap();
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        assert!(!v.set_character_spacing(1.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        v.redo().unwrap();
+        assert_eq!(v.format_state().character_spacing, Some(2.0));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -100.1, 100.1] {
+            let revision = v.content_revision();
+            assert!(v.set_character_spacing(invalid).is_err());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+        }
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().character_spacing, None);
+        assert!(v.set_character_spacing(-0.5).unwrap());
+        assert_eq!(v.format_state().character_spacing, Some(-0.5));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().character_spacing, None);
+        v.set_paragraph_selection_bytes(8, 8);
+        assert!(v.set_character_spacing(0.5).unwrap());
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().character_spacing, Some(0.5));
+        v.set_paragraph_selection_bytes(5, 5);
+        assert!(v.set_character_spacing(-1.0).unwrap());
+        assert!(!v.set_character_spacing(-1.0).unwrap());
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(5, 6);
+        assert_eq!(v.format_state().character_spacing, Some(-1.0));
+        assert_eq!(v.body_text(), "alphaX beta");
+
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_character_spacing(0.0).is_err());
+        assert!(v.set_character_spacing(1.0).is_err());
+        assert_eq!(v.content_revision(), revision);
+    }
+
+    #[test]
     fn emphasis_mark_picker_presets_and_noop() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "picker".into());
@@ -39832,6 +39908,37 @@ mod tests {
             assert!(v.format_state().emboss, "selected box {text:?}");
             v.toggle_emboss().unwrap();
             assert!(!v.format_state().emboss);
+        }
+    }
+
+    #[test]
+    fn character_spacing_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "spacing-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert_eq!(v.format_state().character_spacing, Some(0.0));
+            assert!(v.set_character_spacing(1.0).unwrap());
+            assert_eq!(v.format_state().character_spacing, Some(1.0), "{text:?}");
+            let revision = v.content_revision();
+            let selection = v.session.sel.clone();
+            assert!(!v.set_character_spacing(1.0).unwrap());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.session.sel, selection);
         }
     }
 

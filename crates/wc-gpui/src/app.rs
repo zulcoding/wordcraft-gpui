@@ -212,6 +212,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Phonetic Guide — set ruby text over the selection",
             None,
         ),
+        "Sp" => (
+            "Character Spacing",
+            "Character Spacing — choose a spacing preset",
+            None,
+        ),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -581,6 +586,7 @@ enum FontMenu {
     EmphasisMark,
     Enclose,
     Phonetic,
+    CharacterSpacing,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25378,6 +25384,63 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::CharacterSpacing => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, points) in [
+                        ("condensed-2", "Condensed 2 pt", -2.0),
+                        ("condensed-1", "Condensed 1 pt", -1.0),
+                        ("condensed-0.5", "Condensed 0.5 pt", -0.5),
+                        ("normal", "Normal", 0.0),
+                        ("expanded-0.5", "Expanded 0.5 pt", 0.5),
+                        ("expanded-1", "Expanded 1 pt", 1.0),
+                        ("expanded-2", "Expanded 2 pt", 2.0),
+                    ] {
+                        let active = fmt.character_spacing == Some(points);
+                        let selector = format!("character-spacing-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Character spacing {label}"))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_character_spacing(points);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 FontMenu::Phonetic => {
                     let field = &self.phonetic_field;
                     let shown = if let Some(range) = field.selected_range() {
@@ -37725,7 +37788,7 @@ LinksMode::AutoCorrect => {
                     .flex_row()
                     .flex_wrap()
                     .items_center()
-                    .gap_1()
+                    .gap(px(2.0))
                     .px_1()
                     .py_2()
                     .bg(rgb(palette::TOOLBAR_BG))
@@ -37847,6 +37910,34 @@ LinksMode::AutoCorrect => {
                             .on_click(cx.listener(|s, ev, window, cx| {
                                 if !modified_control_click(ev) {
                                     s.toggle_font_menu(FontMenu::Phonetic, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("Sp")
+                            .debug_selector(|| "toolbar-Sp".to_string())
+                            .aria_label("Character Spacing")
+                            .aria_expanded(self.font_menu == Some(FontMenu::CharacterSpacing))
+                            .tooltip(tooltip(control_spec("Sp").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::CharacterSpacing) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Sp")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if !modified_control_click(ev) {
+                                    s.toggle_font_menu(FontMenu::CharacterSpacing, window, cx);
                                 }
                             })),
                     )
@@ -76558,6 +76649,119 @@ mod tests {
         cx.simulate_click(toggle.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(!pressed(cx));
+    }
+
+    #[gpui::test]
+    fn toolbar_character_spacing_picker(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "spacing".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        assert_eq!(
+            control_spec("Sp"),
+            (
+                "Character Spacing".into(),
+                "Character Spacing — choose a spacing preset".into(),
+                None,
+            )
+        );
+        let button = cx.debug_bounds("toolbar-Sp").unwrap();
+        let underline = cx.debug_bounds("toolbar-U").unwrap();
+        for selector in [
+            "toolbar-Ph",
+            "toolbar-Left",
+            "toolbar-FontFamily",
+            "toolbar-EastAsianFontFamily",
+            "toolbar-FontSize",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert_eq!(bounds.center().y, button.center().y, "{selector}");
+            if selector.contains("Font") {
+                assert_eq!(bounds.size.height, underline.size.height, "{selector}");
+            }
+        }
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str, modifiers| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), modifiers);
+            cx.run_until_parked();
+        };
+        let normal = gpui::Modifiers::default();
+        let modified = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        click(cx, "toolbar-Sp", modified);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Sp", normal);
+        click(cx, "character-spacing-expanded-1", modified);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.font_menu),
+            Some(FontMenu::CharacterSpacing)
+        );
+        click(cx, "character-spacing-expanded-1", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_spacing,
+                Some(1.0)
+            );
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+        });
+        click(cx, "toolbar-Sp", normal);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let node = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["label"] == "Character spacing Expanded 1 pt")
+            .unwrap();
+        assert_eq!(node["aria"]["selected"].as_bool(), Some(true));
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-spacing-expanded-1", normal);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.doc.borrow().content_revision()),
+            revision
+        );
+
+        view.update(cx, |s, cx| {
+            let mut doc = Document::from_text("protected");
+            doc.settings.protection = Some("readOnly".into());
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                doc,
+                "protected".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 9);
+            s.status = "unrelated earlier status".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Sp", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-spacing-expanded-1", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, Some(FontMenu::CharacterSpacing));
+            assert!(s.status.contains("format.spacing"));
+            assert!(s.status.contains("protected"));
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "protected");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 9));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_spacing,
+                Some(0.0)
+            );
+        });
     }
 
     /// Batch 486: the preset picker uses the font-menu lifecycle.
