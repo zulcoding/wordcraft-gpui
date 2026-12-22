@@ -37324,27 +37324,78 @@ mod tests {
         // counts the document styles by kind
         // and names the paragraph style at
         // the caret; the read edits nothing.
-        use wordcraft_engine::doc::Document;
+        // Batch 456 (Dot PR #474 P3): the
+        // counts themselves are the oracle —
+        // each is pinned to an independent
+        // count of the standing collection,
+        // so a count closure returning zero
+        // (or counting the wrong kind) fails,
+        // and custom paragraph + character
+        // styles move exactly their own
+        // counts by one.
+        use wordcraft_engine::doc::{Document, Style, StyleKind};
         let mut v =
             DocumentView::from_document(Document::from_text("alpha beta"), "batch455".into());
         v.set_paragraph_selection_bytes(0, 0);
+        let counts = |v: &DocumentView| {
+            let count = |kind: StyleKind| {
+                v.session
+                    .doc
+                    .styles
+                    .styles
+                    .iter()
+                    .filter(|style| style.kind == kind)
+                    .count()
+            };
+            (
+                count(StyleKind::Paragraph),
+                count(StyleKind::Character),
+                count(StyleKind::Table),
+                count(StyleKind::Numbering),
+            )
+        };
+        let expected = |v: &DocumentView, current: &str| {
+            let (paragraph, character, table, numbering) = counts(v);
+            format!(
+                "Styles Pane: {paragraph} paragraph, {character} character, \
+                 {table} table, {numbering} numbering styles; \
+                 paragraph at caret {current}"
+            )
+        };
+        let (paragraph, character, table, numbering) = counts(&v);
+        assert!(
+            paragraph > 0 && character > 0 && table > 0,
+            "standing collection is nonempty per kind: {:?}",
+            counts(&v)
+        );
+        let _ = numbering;
         let revision = v.content_revision();
-        let summary = v.styles_pane_summary().unwrap();
-        assert!(
-            summary.starts_with("Styles Pane: "),
-            "summary named: {summary}"
-        );
-        assert!(
-            summary.contains("paragraph at caret Normal"),
-            "current style named: {summary}"
-        );
+        assert_eq!(v.styles_pane_summary().unwrap(), expected(&v, "Normal"));
         assert_eq!(v.content_revision(), revision, "summary bumps no revision");
         assert!(!v.dirty(), "summary dirties nothing");
+        for (id, kind) in [
+            ("Batch456Para", StyleKind::Paragraph),
+            ("Batch456Char", StyleKind::Character),
+        ] {
+            std::sync::Arc::make_mut(&mut v.session.doc.styles)
+                .styles
+                .push(Style {
+                    id: id.into(),
+                    name: id.into(),
+                    kind,
+                    ..Default::default()
+                });
+        }
+        let (paragraph_after, character_after, table_after, numbering_after) = counts(&v);
+        assert_eq!(paragraph_after, paragraph + 1, "custom paragraph counted");
+        assert_eq!(character_after, character + 1, "custom character counted");
+        assert_eq!(table_after, table, "table count unmoved");
+        assert_eq!(numbering_after, numbering, "numbering count unmoved");
+        assert_eq!(v.styles_pane_summary().unwrap(), expected(&v, "Normal"));
         v.set_para_style(ParaStyle::Heading1).unwrap();
-        let summary = v.styles_pane_summary().unwrap();
-        assert!(
-            summary.contains("paragraph at caret Heading 1"),
-            "heading named after restyle: {summary}"
+        assert_eq!(
+            v.styles_pane_summary().unwrap(),
+            expected(&v, "Heading 1")
         );
         assert_eq!(v.body_text(), "alpha beta");
     }
