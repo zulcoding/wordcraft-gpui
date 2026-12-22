@@ -11441,13 +11441,24 @@ impl DocumentView {
             // back to the body (re-entering would
             // create a fresh own story and undo
             // the link).
-            let has_previous = self.session.doc.sections()[..index].iter().any(|(_, s)| {
-                let refs = match kind {
-                    HeaderFooterKind::Header => &s.headers,
-                    HeaderFooterKind::Footer => &s.footers,
-                };
-                refs.default.is_some() || refs.first.is_some() || refs.even.is_some()
+            // Only the story this page actually
+            // resolves to counts: a previous
+            // section holding another variant
+            // (first/even) while this page's
+            // variant resolves to nothing must
+            // not re-enter, or the engine would
+            // create a blank part in that
+            // previous section (Dot #466 R1).
+            let page = self
+                .session
+                .page_hint
+                .min(self.layout.pages.len().saturating_sub(1));
+            let resolved = self.layout.pages.get(page).and_then(|page| match kind {
+                HeaderFooterKind::Header => page.header_story,
+                HeaderFooterKind::Footer => page.footer_story,
             });
+            let has_previous =
+                resolved.is_some_and(|id| self.session.doc.parts.contains_key(&id));
             if has_previous {
                 self.edit_header_footer(kind)?;
             } else {
