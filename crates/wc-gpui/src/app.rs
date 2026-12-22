@@ -76759,7 +76759,13 @@ mod tests {
     /// handler entrance, so document plain
     /// paste and field paste are the twin's.
     /// Ctrl+Alt+V (Paste Special, unwired)
-    /// stays inert.
+    /// stays inert. Batch 435 (Dot P3 on
+    /// #453): the clipboard holds this app's
+    /// own rich bold copy, so the text-only
+    /// paste must prove it strips the bold —
+    /// a plain clipboard string could not —
+    /// and a following Ctrl+V still pastes
+    /// the same copy rich.
     #[gpui::test]
     fn ctrl_shift_alt_v_pastes_text_only(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
@@ -76774,10 +76780,14 @@ mod tests {
         cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
         view.update(cx, |shell, cx| {
             shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
-                Document::from_text("alpha"),
+                Document::from_text("Bold plain"),
                 "batch434".into(),
             )));
-            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(0, 4);
+            doc.toggle_bold().unwrap();
+            doc.set_paragraph_selection_bytes(0, 4);
+            drop(doc);
             cx.notify();
         });
         cx.run_until_parked();
@@ -76785,13 +76795,43 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
         };
 
-        cx.write_to_clipboard(ClipboardItem::new_string(" TEXT".into()));
+        // Copy the bold word (own rich copy), then
+        // text-only paste at a plain caret: the
+        // words land, the bold does not.
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(5, 5);
+            cx.notify();
+        });
         cx.simulate_keystrokes("ctrl-alt-v");
         cx.run_until_parked();
-        assert_eq!(body(cx), "alpha", "ctrl-alt-v pastes nothing");
+        assert_eq!(body(cx), "Bold plain", "ctrl-alt-v pastes nothing");
         cx.simulate_keystrokes("ctrl-shift-alt-v");
         cx.run_until_parked();
-        assert_eq!(body(cx), "alpha TEXT", "ctrl-shift-alt-v pastes text");
+        assert_eq!(body(cx), "Bold Boldplain", "ctrl-shift-alt-v pastes text");
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(5, 9);
+            assert!(!doc.format_state().bold, "text-only paste strips bold");
+            doc.nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // The text-only paste did not consume the
+        // copy: Ctrl+V still pastes it rich.
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(doc.body_text(), "Bold BoldplainBold");
+            let end = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(end - 4, end);
+            assert!(doc.format_state().bold, "rich paste still stands");
+            cx.notify();
+        });
+        cx.run_until_parked();
 
         // The find field takes it as Ctrl+Shift+V.
         cx.simulate_keystrokes("ctrl-f");
@@ -76803,7 +76843,11 @@ mod tests {
             let bar = shell.find_bar.as_ref().expect("find bar open");
             assert_eq!(bar.query.text, "query", "field paste stands");
         });
-        assert_eq!(body(cx), "alpha TEXT", "field paste edits no document");
+        assert_eq!(
+            body(cx),
+            "Bold BoldplainBold",
+            "field paste edits no document"
+        );
     }
 
     /// Batch 433: Ctrl+Shift+F / Ctrl+Shift+P
