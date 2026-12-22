@@ -42,6 +42,7 @@ pub struct FormatState {
     /// locally like double strikethrough
     /// because `format.state` omits it.
     pub outline: bool,
+    pub shadow: bool,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -20657,6 +20658,7 @@ impl DocumentView {
             strike: get("strike"),
             double_strike: self.resolved_char_bool(|r| r.double_strike),
             outline: self.resolved_char_bool(|r| r.outline),
+            shadow: self.resolved_char_bool(|r| r.shadow),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -20846,6 +20848,11 @@ impl DocumentView {
     /// Toolbar surface only (batch 481); upstream declares no chord.
     pub fn toggle_outline(&mut self) -> Result<(), String> {
         self.run_formatting("format.outline", serde_json::json!({}))
+    }
+
+    /// Toolbar surface only; upstream declares no chord.
+    pub fn toggle_shadow(&mut self) -> Result<(), String> {
+        self.run_formatting("format.shadow", serde_json::json!({}))
     }
 
     pub fn toggle_strikethrough(&mut self) -> Result<(), String> {
@@ -38492,6 +38499,62 @@ mod tests {
     }
 
     #[test]
+    fn shadow_selection_word_pending_and_history() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "shadow".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_shadow().unwrap();
+        assert!(v.format_state().shadow);
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.undo().unwrap();
+        assert!(!v.format_state().shadow);
+        v.redo().unwrap();
+        assert!(v.format_state().shadow);
+        v.toggle_shadow().unwrap();
+        assert!(!v.format_state().shadow, "shadow off");
+        v.toggle_shadow().unwrap();
+        v.set_paragraph_selection_bytes(0, 10);
+        assert!(!v.format_state().shadow, "mixed selection");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().shadow, "neighbor unchanged");
+        v.set_paragraph_selection_bytes(2, 2);
+        assert!(v.format_state().shadow, "word at caret");
+        v.session.pending = Some(wordcraft_engine::doc::props::CharProps {
+            shadow: Some(false),
+            ..Default::default()
+        });
+        assert!(!v.format_state().shadow, "waiting props override word");
+        v.session.pending = None;
+        v.set_paragraph_selection_bytes(6, 6);
+        v.toggle_shadow().unwrap();
+        assert!(v.format_state().shadow, "pending between words");
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(6, 7);
+        assert!(v.format_state().shadow, "typed text inherits");
+        assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
+    fn shadow_outline_independent() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha"), "effects".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_outline().unwrap();
+        assert!(v.format_state().outline);
+        assert!(!v.format_state().shadow);
+        v.toggle_shadow().unwrap();
+        assert!(v.format_state().outline);
+        assert!(v.format_state().shadow);
+        v.toggle_outline().unwrap();
+        assert!(!v.format_state().outline);
+        assert!(v.format_state().shadow);
+        v.toggle_shadow().unwrap();
+        assert!(!v.format_state().outline);
+        assert!(!v.format_state().shadow);
+    }
+
+    #[test]
     fn double_strike_multi_paragraph_and_column_rows() {
         use wordcraft_engine::ColumnBlock;
         use wordcraft_engine::doc::Document;
@@ -38615,6 +38678,34 @@ mod tests {
             assert!(v.format_state().outline, "selected box {text:?}");
             v.toggle_outline().unwrap();
             assert!(!v.format_state().outline);
+        }
+    }
+
+    #[test]
+    fn shadow_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "shadow-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert!(!v.format_state().shadow);
+            v.toggle_shadow().unwrap();
+            assert!(v.format_state().shadow, "selected box {text:?}");
+            v.toggle_shadow().unwrap();
+            assert!(!v.format_state().shadow);
         }
     }
 
