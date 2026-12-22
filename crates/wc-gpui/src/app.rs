@@ -76550,8 +76550,26 @@ mod tests {
         let revision = selected(cx).1;
 
         // Each deliberate press grows one unit.
+        // Held repeat and inexact variants are
+        // exercised after the first (word)
+        // selection, before document saturation
+        // could hide an extra extend (batch430,
+        // Dot PR #448 P3).
         let mut grown = Vec::new();
-        for _ in 0..4 {
+        cx.simulate_keystrokes("f8");
+        cx.run_until_parked();
+        grown.push(selected(cx).0);
+        held(cx, "f8");
+        for chord in ["shift-f8", "ctrl-f8"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            selected(cx).0,
+            grown[0],
+            "held/inexact grow nothing past the word"
+        );
+        for _ in 0..3 {
             cx.simulate_keystrokes("f8");
             cx.run_until_parked();
             grown.push(selected(cx).0);
@@ -76570,15 +76588,6 @@ mod tests {
             "then the document: {grown:?}"
         );
         assert_eq!(selected(cx).1, revision, "pure navigation");
-
-        // Held repeat and inexact variants grow
-        // nothing further.
-        held(cx, "f8");
-        for chord in ["shift-f8", "ctrl-f8"] {
-            cx.simulate_keystrokes(chord);
-            cx.run_until_parked();
-        }
-        assert_eq!(selected(cx).0, grown[3], "held/inexact stand");
 
         // Behind an open comments panel with the
         // document focused, plain F8 waits for
