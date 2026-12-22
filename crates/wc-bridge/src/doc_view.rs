@@ -39654,6 +39654,60 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_selection_history_restores_direction() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
+        let assert_state = |v: &mut DocumentView, selection, text, scale| {
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.selected_text(), text);
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(v.format_state().character_scale, Some(scale));
+        };
+
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert_state(&mut v, (5, 0), "alpha", 110.0);
+        v.set_paragraph_selection_bytes(10, 6);
+        assert_state(&mut v, (10, 6), "beta", 100.0);
+
+        // Undo snapshots its reversed traversal-time selection for redo.
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.can_redo());
+        v.set_paragraph_selection_bytes(2, 0);
+        assert_state(&mut v, (2, 0), "al", 100.0);
+        v.redo().unwrap();
+        assert_state(&mut v, (10, 6), "beta", 100.0);
+        assert!(!v.can_redo());
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 110.0);
+
+        // Redo likewise snapshots its reversed traversal-time selection for undo.
+        v.set_paragraph_selection_bytes(10, 6);
+        v.undo().unwrap();
+        assert_state(&mut v, (2, 0), "al", 100.0);
+        assert!(v.can_redo());
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.set_character_scale(90.0).unwrap());
+        assert_state(&mut v, (5, 0), "alpha", 90.0);
+        assert!(!v.can_redo());
+        v.set_paragraph_selection_bytes(10, 6);
+        assert_state(&mut v, (10, 6), "beta", 100.0);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", 100.0);
+        assert!(v.can_redo());
+        v.set_paragraph_selection_bytes(2, 0);
+        assert_state(&mut v, (2, 0), "al", 100.0);
+        v.redo().unwrap();
+        assert_state(&mut v, (10, 6), "beta", 100.0);
+        assert!(!v.can_redo());
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", 90.0);
+    }
+
+    #[test]
     fn character_scale_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         let mut v =
