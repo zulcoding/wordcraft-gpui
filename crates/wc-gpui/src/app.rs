@@ -192,6 +192,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "U" => ("Underline", "Underline", Some("Ctrl+U")),
         "S2" => ("Double Strikethrough", "Double Strikethrough", None),
         "Ou" => ("Outline", "Outline", None),
+        "Sd" => ("Shadow", "Shadow", None),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -37439,13 +37440,14 @@ LinksMode::AutoCorrect => {
                     .child(button("Save").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.save(cx) } })))
                     .child(button("Save As").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.save_as_dialog(cx) } })))
                     .child(button("Export PDF").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.export_pdf_dialog(cx) } })))
-                    .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_bold(); s.apply_format(result, true); cx.notify(); })))
-                    .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_italic(); s.apply_format(result, true); cx.notify(); })))
-                    .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_underline(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("B", fmt.bold, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_bold(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("I", fmt.italic, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_italic(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("U", fmt.underline, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_underline(); s.apply_format(result, true); cx.notify(); })))
                     // Toolbar surface only: the engine declares no chord.
-                    .child(toggle("S2", fmt.double_strike, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_double_strikethrough(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("S2", fmt.double_strike, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_double_strikethrough(); s.apply_format(result, true); cx.notify(); })))
                     // Batch 481: toolbar surface only; no chord. Compact padding buys room for the new control.
                     .child(toggle("Ou", fmt.outline, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_outline(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("Sd", fmt.shadow, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_shadow(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
@@ -45500,6 +45502,7 @@ mod tests {
             control_spec("Ou"),
             ("Outline".into(), "Outline".into(), None)
         );
+        assert_eq!(control_spec("Sd"), ("Shadow".into(), "Shadow".into(), None));
         assert_eq!(
             control_spec("S2"),
             (
@@ -75981,6 +75984,99 @@ mod tests {
         assert!(pressed(cx), "rendered active state");
         view.read_with(cx, |shell, _| {
             assert!(shell.doc.borrow_mut().format_state().outline);
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!pressed(cx));
+    }
+
+    /// Batch 482: toolbar-only shadow; no engine chord is declared.
+    #[gpui::test]
+    fn toolbar_shadow_toggle(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch482".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let pressed = |cx: &mut gpui::VisualTestContext| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let node = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|n| n["aria"]["label"] == "Shadow")
+                .unwrap();
+            match node["aria"]["toggled"].as_str() {
+                Some("True") => true,
+                Some("False") => false,
+                other => panic!("unexpected toggled {other:?}"),
+            }
+        };
+        let toggle = cx.debug_bounds("toolbar-Sd").expect("toggle painted");
+        let underline = cx.debug_bounds("toolbar-U").expect("underline painted");
+        for selector in [
+            "toolbar-FontFamily",
+            "toolbar-EastAsianFontFamily",
+            "toolbar-FontSize",
+        ] {
+            let bounds = cx.debug_bounds(selector).expect("font control painted");
+            assert_eq!(
+                bounds.size.height, underline.size.height,
+                "{selector} stays single-line"
+            );
+            assert_eq!(
+                bounds.center().y,
+                underline.center().y,
+                "{selector} stays on the font row"
+            );
+        }
+        for selector in [
+            "toolbar-Ou",
+            "toolbar-U",
+            "toolbar-x₂",
+            "toolbar-UnderlineColor",
+            "toolbar-Left",
+        ] {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            assert_eq!(
+                toggle.center().y,
+                bounds.center().y,
+                "{selector} stays on one row"
+            );
+        }
+        assert!(!pressed(cx));
+        cx.simulate_click(
+            toggle.center(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(!pressed(cx), "modified click inert");
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.doc.borrow_mut().format_state().shadow);
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(pressed(cx), "rendered active state");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow_mut().format_state().shadow);
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
         });
