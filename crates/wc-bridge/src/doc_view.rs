@@ -80,6 +80,7 @@ pub struct FormatState {
     /// Uniform character spacing in points; `None` means mixed or unreported.
     pub character_spacing: Option<f32>,
     pub character_scale: Option<f32>,
+    pub character_position: Option<f32>,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -134,6 +135,7 @@ impl Default for FormatState {
             emphasis_mark: Some(EmphasisMark::None),
             character_spacing: Some(0.0),
             character_scale: Some(100.0),
+            character_position: Some(0.0),
             hidden: false,
             highlight: None,
             superscript: false,
@@ -20764,6 +20766,7 @@ impl DocumentView {
             },
             character_spacing: v.get("spacing").and_then(|x| x.as_f64()).map(|x| x as f32),
             character_scale: self.resolved_char_uniform(|r| r.scale),
+            character_position: self.resolved_char_uniform(|r| r.position),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -21226,6 +21229,22 @@ impl DocumentView {
             return Ok(false);
         }
         self.run_formatting("format.scale", serde_json::json!({"percent": percent}))?;
+        Ok(true)
+    }
+
+    /// Set character position in points, refusing invalid or protected targets first.
+    pub fn set_character_position(&mut self, points: f32) -> Result<bool, String> {
+        if !points.is_finite() || !(-800.0..=800.0).contains(&points) {
+            return Err("Character position must be between -800 and 800 points".into());
+        }
+        if let Some(refusal) = self.refusal_at("format.position", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let points = if points == 0.0 { 0.0 } else { points };
+        if self.character_target_matches(|r| r.position == points) {
+            return Ok(false);
+        }
+        self.run_formatting("format.position", serde_json::json!({"points": points}))?;
         Ok(true)
     }
 
@@ -39447,6 +39466,65 @@ mod tests {
     }
 
     #[test]
+    fn character_position_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "position".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(v.set_character_spacing(1.0).unwrap());
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert!(v.set_character_position(3.0).unwrap());
+        assert!(v.set_character_position(-3.0).unwrap());
+        v.undo().unwrap();
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        assert!(!v.set_character_position(3.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        v.redo().unwrap();
+        assert_eq!(v.format_state().character_position, Some(-3.0));
+        assert_eq!(v.format_state().character_spacing, Some(1.0));
+        assert_eq!(v.format_state().character_scale, Some(110.0));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -801.0, 801.0] {
+            let revision = v.content_revision();
+            assert!(v.set_character_position(invalid).is_err());
+            assert_eq!(v.format_state().character_position, Some(-3.0));
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.body_text(), "alpha beta");
+        }
+        for boundary in [-800.0, 800.0] {
+            assert!(v.set_character_position(boundary).unwrap());
+            assert_eq!(v.format_state().character_position, Some(boundary));
+            v.undo().unwrap();
+            assert_eq!(v.format_state().character_position, Some(-3.0));
+        }
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().character_position, None);
+        assert!(v.set_character_position(1.0).unwrap());
+        v.undo().unwrap();
+        assert_eq!(v.format_state().character_position, None);
+        v.set_paragraph_selection_bytes(8, 8);
+        assert!(v.set_character_position(6.0).unwrap());
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().character_position, Some(6.0));
+        v.set_paragraph_selection_bytes(5, 5);
+        assert!(v.set_character_position(-1.0).unwrap());
+        assert!(!v.set_character_position(-1.0).unwrap());
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(5, 6);
+        assert_eq!(v.format_state().character_position, Some(-1.0));
+
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_character_position(0.0).is_err());
+        assert!(v.set_character_position(1.0).is_err());
+        assert_eq!(v.content_revision(), revision);
+    }
+
+    #[test]
     fn character_scale_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         let mut v =
@@ -40332,6 +40410,37 @@ mod tests {
             let revision = v.content_revision();
             let selection = v.session.sel.clone();
             assert!(!v.set_character_spacing(1.0).unwrap());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.session.sel, selection);
+        }
+    }
+
+    #[test]
+    fn character_position_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "position-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert_eq!(v.format_state().character_position, Some(0.0));
+            assert!(v.set_character_position(3.0).unwrap());
+            assert_eq!(v.format_state().character_position, Some(3.0), "{text:?}");
+            let revision = v.content_revision();
+            let selection = v.session.sel.clone();
+            assert!(!v.set_character_position(3.0).unwrap());
             assert_eq!(v.content_revision(), revision);
             assert_eq!(v.session.sel, selection);
         }
