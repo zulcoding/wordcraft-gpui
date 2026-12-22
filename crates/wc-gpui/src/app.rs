@@ -846,6 +846,23 @@ fn is_search_chord(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Read Aloud (batch 459):
+/// Ctrl+Alt+Space (Cmd+Alt+Space on
+/// macOS), exactly the chord the
+/// engine declares for
+/// review.readAloud. Ctrl+Space stays
+/// reset character formatting,
+/// Ctrl+Shift+Space stays nonbreaking
+/// space, Alt+Space stays inert.
+fn is_read_aloud_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    ks.key == "space"
+        && !ks.modifiers.shift
+        && ks.modifiers.alt
+        && (ks.modifiers.control || ks.modifiers.platform)
+        && !ks.modifiers.function
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -9162,6 +9179,11 @@ struct Shell {
     viewport: Rc<Cell<(f32, f32)>>,
     painter: Rc<RefCell<Painter>>,
     status: String,
+    /// A Read Aloud status poll loop is
+    /// running (batch 459): one loop at
+    /// a time, spawned by the chord
+    /// while the player is playing.
+    read_aloud_polling: bool,
     painted_once: bool,
     confirm_discard: DiscardConfirm,
     /// Mirror of `doc` for the close callback, updated on every
@@ -9718,6 +9740,7 @@ impl Shell {
             } else {
                 "Alpha — editing shell".into()
             },
+            read_aloud_polling: false,
             painted_once: false,
             confirm_discard: Rc::new(RefCell::new(None)),
         }
@@ -10840,6 +10863,11 @@ impl Shell {
         if self.search_chord(ev, cx) {
             return;
         }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11059,6 +11087,11 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.search_chord(ev, cx) {
+            return;
+        }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11717,6 +11750,11 @@ impl Shell {
         if self.search_chord(ev, cx) {
             return;
         }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -12142,6 +12180,11 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.search_chord(ev, cx) {
+            return;
+        }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -18477,6 +18520,83 @@ impl Shell {
         true
     }
 
+    /// Read Aloud (batch 459):
+    /// Ctrl+Alt+Space starts reading
+    /// from the caret (or the selection)
+    /// through the engine player, or
+    /// pauses/resumes a reading already
+    /// under way, and reports the player
+    /// in the status line — the shell
+    /// has no player window, so the
+    /// summary stands in for it. While
+    /// playing, a poll loop refreshes
+    /// that line from the read-only
+    /// player status, so a worker that
+    /// stops (no speech program, last
+    /// sentence done) or advances
+    /// replaces the stale playing line
+    /// (Dot PR #478 P2); the poll never
+    /// overwrites a status line some
+    /// other action has since claimed.
+    /// Edits nothing like Search: acts
+    /// behind an open panel and from the
+    /// panel/find handlers alike, draft
+    /// intact, selection and document
+    /// exact. Deliberate press only.
+    /// Returns true when the chord was
+    /// consumed.
+    fn read_aloud_chord(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !is_read_aloud_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            let playing = match self.doc.borrow_mut().read_aloud_summary() {
+                Ok((summary, playing)) => {
+                    self.status = summary;
+                    playing
+                }
+                Err(error) => {
+                    self.status = error;
+                    false
+                }
+            };
+            cx.notify();
+            if playing && !self.read_aloud_polling {
+                self.read_aloud_polling = true;
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(400))
+                            .await;
+                        let alive = this.update(cx, |shell, cx| {
+                            let (summary, playing) = shell
+                                .doc
+                                .borrow_mut()
+                                .read_aloud_status_summary()
+                                .unwrap_or_else(|e| (e, false));
+                            if shell.status.starts_with("Read Aloud: ")
+                                && shell.status != summary
+                            {
+                                shell.status = summary;
+                                cx.notify();
+                            }
+                            if !playing {
+                                shell.read_aloud_polling = false;
+                            }
+                            playing
+                        });
+                        match alive {
+                            Ok(true) => {}
+                            _ => break,
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
+        true
+    }
+
     fn paste_special_summary(&self, cx: &mut Context<Self>) -> String {
         let Some(item) = cx.read_from_clipboard() else {
             return "Paste Special: clipboard is empty \u{2014} nothing to paste".into();
@@ -18599,6 +18719,11 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.search_chord(ev, cx) {
+            return;
+        }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -20030,6 +20155,11 @@ impl Shell {
         if self.search_chord(ev, cx) {
             return;
         }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -20350,6 +20480,11 @@ impl Shell {
         // too: a status summary edits
         // nothing.
         if self.search_chord(ev, cx) {
+            return;
+        }
+        // Read Aloud (batch 459) acts here
+        // too: reading edits nothing.
+        if self.read_aloud_chord(ev, cx) {
             return;
         }
         let ks = &ev.keystroke;
@@ -75790,7 +75925,8 @@ mod tests {
             // nonbreaking space since batch
             // 409; the Alt variant stays inert.
             "ctrl-alt-shift-space",
-            "ctrl-alt-space",
+            // Ctrl+Alt+Space is Read Aloud
+            // since batch 459, not inert.
         ] {
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
@@ -80103,6 +80239,163 @@ mod tests {
                 revision,
                 "search behind panel bumps no revision"
             );
+        });
+    }
+
+    /// Batch 459: Ctrl+Alt+Space Read
+    /// Aloud (Word; engine
+    /// review.readAloud). The shell has
+    /// no player window, so the chord
+    /// starts the engine player from the
+    /// caret and reports it in the
+    /// status line: deliberate press
+    /// only, held/inexact inert,
+    /// selection and document exact, and
+    /// behind an open comments panel it
+    /// acts with the panel intact. Only
+    /// the synchronous first-press
+    /// result is pinned — a second
+    /// press pauses or restarts
+    /// depending on the system's speech
+    /// program, which CI may not have.
+    /// The status poll surfacing a
+    /// terminal stop is pinned instead
+    /// (Dot PR #478 P2).
+    #[gpui::test]
+    fn ctrl_alt_space_read_aloud_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("Cats purr. Dogs bark."),
+                "batch459".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // The first press starts reading
+        // sentence 1 of 2 from the caret.
+        cx.simulate_keystrokes("ctrl-alt-space");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Read Aloud: sentence 1 of 2 \u{2014} \"Cats purr.\" (press again to pause)"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "Cats purr. Dogs bark.");
+            assert!(!shell.doc.borrow().dirty(), "reading dirties nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "reading bumps no revision"
+            );
+        });
+
+        // A terminal player transition
+        // replaces the playing line via
+        // the status poll, without another
+        // press (Dot PR #478 P2): stop the
+        // player, advance past one poll
+        // tick, and the line reports the
+        // stopped state instead of staying
+        // at sentence 1. The same poll
+        // surfaces a missing speech
+        // program's stopped/error state.
+        view.update(cx, |shell, _| {
+            shell
+                .doc
+                .borrow_mut()
+                .run("readAloud.stop", serde_json::json!({}))
+                .unwrap();
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Read Aloud: stopped",
+                "poll surfaces the terminal state"
+            );
+            assert!(!shell.read_aloud_polling, "poll loop ends");
+        });
+
+        // Held repeat and the inexact
+        // Alt+Space / Ctrl+Alt+Shift+Space
+        // report nothing.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("ctrl-alt-space").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-space");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-shift-space");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "held/inexact report nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "held/inexact bump no revision"
+            );
+        });
+
+        // Behind an open comments panel
+        // with the document focused, the
+        // chord acts and the panel stands.
+        // The player may have paused,
+        // finished, or failed without a
+        // speech program since the first
+        // press, so only the Read Aloud
+        // report itself is pinned here.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-space");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Read Aloud: "),
+                "read aloud acts behind the panel: {}",
+                shell.status
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "reading behind panel bumps no revision"
+            );
+        });
+
+        // Stop the player so no speech
+        // worker outlives the fixture.
+        view.update(cx, |shell, _| {
+            shell
+                .doc
+                .borrow_mut()
+                .run("readAloud.stop", serde_json::json!({}))
+                .unwrap();
         });
     }
 
