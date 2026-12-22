@@ -39502,6 +39502,78 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_mixed_restoration_preserves_redo() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_bold().unwrap();
+        assert!(v.set_character_spacing(1.0).unwrap());
+        assert!(v.set_character_scale(110.0).unwrap());
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().character_scale, Some(100.0));
+        assert!(!v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(0.0));
+
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().character_scale, None);
+        assert!(v.set_character_scale(80.0).unwrap());
+        assert_eq!(v.format_state().character_scale, Some(80.0));
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(1.0));
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(0.0));
+        v.undo().unwrap();
+
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().character_scale, Some(110.0));
+        assert!(v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(1.0));
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().character_scale, Some(100.0));
+        assert!(!v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(0.0));
+
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 601.0] {
+            assert!(v.set_character_scale(invalid).is_err());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.format_state().character_scale, Some(100.0));
+        }
+        assert!(!v.set_character_scale(100.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        v.redo().unwrap();
+
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().character_scale, Some(80.0));
+        assert!(v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(1.0));
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().character_scale, Some(80.0));
+        assert!(!v.format_state().bold);
+        assert_eq!(v.format_state().character_spacing, Some(0.0));
+        assert_eq!(v.body_text(), "alpha beta");
+    }
+
+    #[test]
+    fn character_scale_inclusive_boundaries_restore_on_undo() {
+        use wordcraft_engine::doc::Document;
+        for boundary in [1.0, 600.0] {
+            let mut v = DocumentView::from_document(Document::from_text("alpha"), "scale".into());
+            v.set_paragraph_selection_bytes(0, 5);
+            assert_eq!(v.format_state().character_scale, Some(100.0));
+            assert!(v.set_character_scale(boundary).unwrap());
+            assert_eq!(v.format_state().character_scale, Some(boundary));
+            v.undo().unwrap();
+            assert_eq!(v.format_state().character_scale, Some(100.0));
+        }
+    }
+
+    #[test]
     fn emphasis_mark_picker_presets_and_noop() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "picker".into());
