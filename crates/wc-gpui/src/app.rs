@@ -186,6 +186,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Paste Formatting (Ctrl+Shift+C copies formatting)",
             None,
         ),
+        "⌫" => ("Clear All Formatting", "Clear All Formatting", None),
         "A−" => (
             "Decrease font size",
             "Decrease font size",
@@ -37401,6 +37402,7 @@ LinksMode::AutoCorrect => {
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
                     .child(button("PF").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().paste_formatting(); s.apply_format(result, true); cx.notify(); })))
+                    .child(button("⌫").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().clear_all_formatting(); s.apply_format_changed(result); cx.notify(); })))
                     .child(
                         div()
                             .id("FontFamily")
@@ -37418,7 +37420,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(176.0))
+                            .w(px(160.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -37449,7 +37451,7 @@ LinksMode::AutoCorrect => {
                             .border_color(gpui::transparent_black())
                             .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                            .w(px(176.0))
+                            .w(px(160.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -45326,6 +45328,8 @@ mod tests {
         assert_eq!(control_spec("[A]").2, None);
         assert_eq!(control_spec("PF").0, "Paste Formatting");
         assert_eq!(control_spec("PF").2, None);
+        assert_eq!(control_spec("⌫").0, "Clear All Formatting");
+        assert_eq!(control_spec("⌫").2, None);
         assert_eq!(control_spec("A−").0, "Decrease font size");
         assert_eq!(control_spec("−").0, "Zoom out");
         assert_eq!(control_spec("+").0, "Zoom in");
@@ -75651,6 +75655,54 @@ mod tests {
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+    }
+
+    /// Batch 475: toolbar ⌫ Clear All
+    /// Formatting — the engine declares
+    /// no chord for `format.clear`
+    /// (Word's Font-group eraser button
+    /// is its surface), so the button
+    /// beside PF is its surface here. A
+    /// click returns a Heading 1 italic
+    /// selection to Normal plain,
+    /// keeping text and selection exact.
+    #[gpui::test]
+    fn toolbar_clear_all_formatting(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha\nbeta"),
+                "batch475".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            shell
+                .doc
+                .borrow_mut()
+                .set_para_style(ParaStyle::Heading1)
+                .unwrap();
+            shell.doc.borrow_mut().toggle_italic().unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("toolbar-⌫").expect("button painted");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().para_style(),
+                ParaStyle::Normal,
+                "paragraph reset to Normal"
+            );
+            assert_eq!(
+                shell.doc.borrow_mut().format_state(),
+                Default::default(),
+                "direct formatting cleared"
+            );
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha\nbeta");
         });
     }
 

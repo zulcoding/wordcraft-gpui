@@ -20767,6 +20767,23 @@ impl DocumentView {
         self.run_formatting("edit.pasteFormat", serde_json::json!({}))
     }
 
+    /// Clear All Formatting (batch 475):
+    /// engine `format.clear` — Word's
+    /// Font-group eraser button; the
+    /// engine declares no chord, so the
+    /// toolbar button is its surface
+    /// here. Unlike Ctrl+Space reset,
+    /// it also resets the paragraph to
+    /// Normal (numbering included), as
+    /// the engine documents. Reports
+    /// whether resolved formatting
+    /// actually changed, so clearing
+    /// already-plain text reveals
+    /// nothing.
+    pub fn clear_all_formatting(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("format.clear", serde_json::json!({}))
+    }
+
     /// Underline variants (batch 402): Word's
     /// Ctrl+Shift+D double underline and
     /// Ctrl+Shift+W underline-words-only.
@@ -38521,6 +38538,43 @@ mod tests {
         assert_eq!(v.body_text(), "alpha beta");
         v.undo().unwrap();
         assert!(!v.format_state().bold, "one undo restores");
+    }
+
+    /// Batch 475: Clear All Formatting
+    /// through the bridge — a Heading 1
+    /// paragraph with direct italic
+    /// returns to Normal plain, the
+    /// text and selection stand exact,
+    /// one undo restores both layers,
+    /// and clearing the already-plain
+    /// result reports no change.
+    #[test]
+    fn clear_all_formatting_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\nbeta"), "batch475".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        v.toggle_italic().unwrap();
+        assert_eq!(v.para_style(), ParaStyle::Heading1);
+        assert!(v.format_state().italic, "direct italic stands");
+        assert!(v.clear_all_formatting().unwrap(), "clear changes");
+        assert_eq!(v.para_style(), ParaStyle::Normal, "paragraph reset");
+        assert_eq!(
+            v.format_state(),
+            FormatState::default(),
+            "direct formatting cleared"
+        );
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha\nbeta");
+        v.undo().unwrap();
+        assert_eq!(v.para_style(), ParaStyle::Heading1, "one undo restores");
+        assert!(v.format_state().italic, "one undo restores italic");
+        assert!(v.clear_all_formatting().unwrap(), "clear changes again");
+        assert!(
+            !v.clear_all_formatting().unwrap(),
+            "clearing plain text changes nothing"
+        );
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
