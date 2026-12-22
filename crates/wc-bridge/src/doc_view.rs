@@ -11457,8 +11457,7 @@ impl DocumentView {
                 HeaderFooterKind::Header => page.header_story,
                 HeaderFooterKind::Footer => page.footer_story,
             });
-            let has_previous =
-                resolved.is_some_and(|id| self.session.doc.parts.contains_key(&id));
+            let has_previous = resolved.is_some_and(|id| self.session.doc.parts.contains_key(&id));
             if has_previous {
                 self.edit_header_footer(kind)?;
             } else {
