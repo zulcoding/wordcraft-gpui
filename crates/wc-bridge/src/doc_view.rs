@@ -45,6 +45,8 @@ pub struct FormatState {
     pub shadow: bool,
     /// Uniform resolved emboss text effect (mixed is false); `format.state` omits it.
     pub emboss: bool,
+    /// Uniform resolved engrave text effect (mixed is false); `format.state` omits it.
+    pub engrave: bool,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -20662,6 +20664,7 @@ impl DocumentView {
             outline: self.resolved_char_bool(|r| r.outline),
             shadow: self.resolved_char_bool(|r| r.shadow),
             emboss: self.resolved_char_bool(|r| r.emboss),
+            engrave: self.resolved_char_bool(|r| r.engrave),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -20856,6 +20859,11 @@ impl DocumentView {
     /// Toolbar surface only; upstream declares no chord.
     pub fn toggle_shadow(&mut self) -> Result<(), String> {
         self.run_formatting("format.shadow", serde_json::json!({}))
+    }
+
+    /// Toggle the engrave text effect (batch 484).
+    pub fn toggle_engrave(&mut self) -> Result<(), String> {
+        self.run_formatting("format.engrave", serde_json::json!({}))
     }
 
     /// Toggle the emboss text effect (batch 483).
@@ -38581,6 +38589,67 @@ mod tests {
     }
 
     #[test]
+    fn engrave_selection_word_pending_and_history() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "engrave".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_engrave().unwrap();
+        assert!(v.format_state().engrave);
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.undo().unwrap();
+        assert!(!v.format_state().engrave);
+        v.redo().unwrap();
+        assert!(v.format_state().engrave);
+        v.toggle_engrave().unwrap();
+        assert!(!v.format_state().engrave);
+        v.toggle_engrave().unwrap();
+        v.set_paragraph_selection_bytes(0, 10);
+        assert!(!v.format_state().engrave, "mixed selection");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().engrave, "neighbor unchanged");
+        v.set_paragraph_selection_bytes(2, 2);
+        assert!(v.format_state().engrave, "word at caret");
+        v.session.pending = Some(wordcraft_engine::doc::props::CharProps {
+            engrave: Some(false),
+            ..Default::default()
+        });
+        assert!(!v.format_state().engrave, "waiting props override word");
+        v.session.pending = None;
+        v.set_paragraph_selection_bytes(6, 6);
+        v.toggle_engrave().unwrap();
+        assert!(v.format_state().engrave, "pending between words");
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(6, 7);
+        assert!(v.format_state().engrave, "typed text inherits");
+        assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
+    fn engrave_emboss_shadow_outline_independent() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha"), "effects".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_engrave().unwrap();
+        assert!(v.format_state().engrave);
+        assert!(!v.format_state().emboss && !v.format_state().shadow && !v.format_state().outline);
+        v.toggle_emboss().unwrap();
+        v.toggle_shadow().unwrap();
+        v.toggle_outline().unwrap();
+        let state = v.format_state();
+        assert!(state.engrave && state.emboss && state.shadow && state.outline);
+        v.toggle_engrave().unwrap();
+        let state = v.format_state();
+        assert!(!state.engrave && state.emboss && state.shadow && state.outline);
+        v.toggle_engrave().unwrap();
+        v.toggle_emboss().unwrap();
+        v.toggle_shadow().unwrap();
+        v.toggle_outline().unwrap();
+        let state = v.format_state();
+        assert!(state.engrave && !state.emboss && !state.shadow && !state.outline);
+    }
+
+    #[test]
     fn emboss_shadow_outline_independent() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha"), "effects".into());
@@ -38796,6 +38865,32 @@ mod tests {
             assert!(v.format_state().emboss, "selected box {text:?}");
             v.toggle_emboss().unwrap();
             assert!(!v.format_state().emboss);
+        }
+    }
+
+    #[test]
+    fn engrave_selected_text_box_and_empty_box() {
+        use wordcraft_engine::doc::Document;
+        for text in ["box words", ""] {
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "engrave-box".into());
+            v.set_paragraph_selection_bytes(7, 7);
+            let result = v.run("insert.textBox", serde_json::json!({"text": text})).unwrap();
+            let id = result["story"].as_u64().unwrap() as u32;
+            let anchor = v.session.doc.text_box_anchor(id).unwrap();
+            v.session.sel = Selection {
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
+                focus: anchor,
+            };
+            assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
+            assert!(!v.format_state().engrave);
+            v.toggle_engrave().unwrap();
+            assert!(v.format_state().engrave, "selected box {text:?}");
+            v.toggle_engrave().unwrap();
+            assert!(!v.format_state().engrave);
         }
     }
 
