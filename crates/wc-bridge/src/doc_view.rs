@@ -33070,6 +33070,63 @@ impl DocumentView {
         ))
     }
 
+    /// Search summary (batch 458, Word
+    /// Alt+Q; engine `tools.search`,
+    /// non-macOS): the commands matching
+    /// `query` as one status line — count
+    /// plus the first three labels with
+    /// their shortcuts. The shell has no
+    /// Search box, so the chord searches
+    /// for the selected text and reports
+    /// this summary instead of opening
+    /// one. Read-only: no undo step, no
+    /// dirty flag, no content revision.
+    /// An empty query names how to search
+    /// instead of asking the engine, whose
+    /// no-query form would queue a Search
+    /// box this shell cannot open.
+    pub fn search_commands_summary(&mut self, query: &str) -> Result<String, String> {
+        let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+        if query.is_empty() {
+            return Ok("Search: select a command name in the document, then Alt+Q".into());
+        }
+        let result = self.run("tools.search", serde_json::json!({ "query": query }))?;
+        let matches = result
+            .get("matches")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if matches.is_empty() {
+            return Ok(format!("Search: no commands match \"{query}\""));
+        }
+        let shown = matches
+            .iter()
+            .take(3)
+            .map(|command| {
+                let label = command
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?");
+                let shortcut = command
+                    .get("shortcut")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .replace("Mod+", "Ctrl+");
+                if shortcut.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label} ({shortcut})")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let count = matches.len();
+        Ok(format!(
+            "Search \"{query}\": {count} command{} \u{2014} {shown}",
+            if count == 1 { "" } else { "s" }
+        ))
+    }
+
     /// The standing document view when it is one of
     /// the chord-bound three (batch 450); Web/Read
     /// read as `None`.
@@ -37397,6 +37454,40 @@ mod tests {
             v.styles_pane_summary().unwrap(),
             expected(&v, "Heading 1")
         );
+        assert_eq!(v.body_text(), "alpha beta");
+    }
+
+    #[test]
+    fn search_commands_summary_matches_and_empty() {
+        // Batch 458: Alt+Q summary searches
+        // the engine registry by query words;
+        // the read edits nothing, an empty
+        // query names how to search, and a
+        // query matching nothing says so.
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch458".into());
+        v.set_paragraph_selection_bytes(0, 0);
+        let revision = v.content_revision();
+        let summary = v.search_commands_summary("bold").unwrap();
+        assert!(
+            summary.starts_with("Search \"bold\": "),
+            "query named: {summary}"
+        );
+        assert!(
+            summary.contains("Bold (Ctrl+B)"),
+            "bold command with shortcut named: {summary}"
+        );
+        assert_eq!(
+            v.search_commands_summary("  ").unwrap(),
+            "Search: select a command name in the document, then Alt+Q"
+        );
+        assert_eq!(
+            v.search_commands_summary("zzqqxx").unwrap(),
+            "Search: no commands match \"zzqqxx\""
+        );
+        assert_eq!(v.content_revision(), revision, "search bumps no revision");
+        assert!(!v.dirty(), "search dirties nothing");
         assert_eq!(v.body_text(), "alpha beta");
     }
 

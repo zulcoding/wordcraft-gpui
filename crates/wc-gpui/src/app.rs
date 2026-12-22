@@ -829,6 +829,23 @@ fn is_paste_special_chord(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Search (batch 458): Alt+Q, exactly
+/// the chord the engine declares for
+/// tools.search off macOS (Option+Q
+/// types a character there, so the
+/// chord is non-macOS only, like
+/// Alt+X). Ctrl+Alt+Q stays inert.
+fn is_search_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    cfg!(not(target_os = "macos"))
+        && ks.key == "q"
+        && !ks.modifiers.shift
+        && ks.modifiers.alt
+        && !ks.modifiers.control
+        && !ks.modifiers.platform
+        && !ks.modifiers.function
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -10817,6 +10834,12 @@ impl Shell {
         if self.paste_special_chord(ev, cx) {
             return;
         }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11030,6 +11053,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.paste_special_chord(ev, cx) {
+            return;
+        }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11682,6 +11711,12 @@ impl Shell {
         if self.paste_special_chord(ev, cx) {
             return;
         }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -12101,6 +12136,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.paste_special_chord(ev, cx) {
+            return;
+        }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -18407,6 +18448,35 @@ impl Shell {
         true
     }
 
+    /// Search (batch 458): Alt+Q
+    /// searches the command registry for
+    /// the selected text and reports the
+    /// matches in the status line — the
+    /// shell has no Search box, so the
+    /// summary stands in for it. With
+    /// nothing selected it names how to
+    /// search. Read-only like Paste
+    /// Special: acts behind an open panel
+    /// and from the panel/find handlers
+    /// alike, draft intact, selection and
+    /// document exact. Deliberate press
+    /// only. Returns true when the chord
+    /// was consumed.
+    fn search_chord(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !is_search_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            let query = self.doc.borrow().selected_text();
+            self.status = match self.doc.borrow_mut().search_commands_summary(&query) {
+                Ok(summary) => summary,
+                Err(error) => error,
+            };
+            cx.notify();
+        }
+        true
+    }
+
     fn paste_special_summary(&self, cx: &mut Context<Self>) -> String {
         let Some(item) = cx.read_from_clipboard() else {
             return "Paste Special: clipboard is empty \u{2014} nothing to paste".into();
@@ -18523,6 +18593,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.paste_special_chord(ev, cx) {
+            return;
+        }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -19948,6 +20024,12 @@ impl Shell {
         if self.paste_special_chord(ev, cx) {
             return;
         }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -20262,6 +20344,12 @@ impl Shell {
         // here too: a status summary edits
         // nothing.
         if self.paste_special_chord(ev, cx) {
+            return;
+        }
+        // Search (batch 458) acts here
+        // too: a status summary edits
+        // nothing.
+        if self.search_chord(ev, cx) {
             return;
         }
         let ks = &ev.keystroke;
@@ -79892,6 +79980,128 @@ mod tests {
                 shell.doc.borrow().content_revision(),
                 revision,
                 "summary behind panel bumps no revision"
+            );
+        });
+    }
+
+    /// Batch 458: Alt+Q Search (Word;
+    /// engine tools.search, non-macOS).
+    /// The shell has no Search box, so
+    /// the chord searches the registry
+    /// for the selected text and reports
+    /// matches in the status line:
+    /// deliberate press only, held/inexact
+    /// inert, selection and document
+    /// exact, and behind an open comments
+    /// panel it acts with the panel
+    /// intact. With nothing selected it
+    /// names how to search. Non-macOS
+    /// only, like the engine's declared
+    /// chord (Dot PR #477 P2).
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn alt_q_search_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("bold beta"),
+                "batch458".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 4);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // The selected word is the query.
+        cx.simulate_keystrokes("alt-q");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Search \"bold\": "),
+                "query named: {}",
+                shell.status
+            );
+            assert!(
+                shell.status.contains("Bold (Ctrl+B)"),
+                "bold command named: {}",
+                shell.status
+            );
+            assert_eq!(shell.doc.borrow().selected_text(), "bold", "selection exact");
+            assert_eq!(shell.doc.borrow().body_text(), "bold beta");
+            assert!(!shell.doc.borrow().dirty(), "search dirties nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "search bumps no revision"
+            );
+        });
+
+        // Held repeat and the inexact
+        // Ctrl+Alt+Q report nothing.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("alt-q").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-q");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "held/inexact report nothing");
+        });
+
+        // Nothing selected names how to
+        // search.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+        });
+        cx.simulate_keystrokes("alt-q");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Search: select a command name in the document, then Alt+Q"
+            );
+        });
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // acts and the panel stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-q");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Search: "),
+                "search acts behind the panel: {}",
+                shell.status
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "search behind panel bumps no revision"
             );
         });
     }
