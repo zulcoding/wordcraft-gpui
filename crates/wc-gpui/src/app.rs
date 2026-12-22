@@ -543,6 +543,15 @@ const ALT_X_TOGGLE_UNICODE: bool = cfg!(not(target_os = "macos"));
 /// Option+Shift+Arrow selects by word.
 const PARA_ARROW_CTRL: bool = cfg!(target_os = "macos");
 
+/// Whether the tab-character chord
+/// (batch 437) takes Alt instead of Ctrl
+/// (macOS): the engine declares Ctrl+Tab
+/// on Windows/Linux and Alt+Tab on
+/// macOS for a literal tab inside a
+/// table cell, where plain Tab moves to
+/// the next cell.
+const INSERT_TAB_ALT: bool = cfg!(target_os = "macos");
+
 /// Fetch the copied picture's bytes only when they
 /// will actually be exported (batch 392, Dot PR
 /// #410 P3): `copied_picture` clones the full
@@ -19818,6 +19827,18 @@ impl Shell {
             } else {
                 ks.modifiers.alt && !cmd_mod
             };
+        // Tab character (batch 437): exact
+        // Ctrl+Tab (Alt+Tab on macOS,
+        // INSERT_TAB_ALT) — computed once
+        // here so the panel guard and the
+        // dispatch below agree on the chord.
+        let insert_tab = ks.key == "tab"
+            && !extend
+            && if INSERT_TAB_ALT {
+                ks.modifiers.alt && !cmd_mod
+            } else {
+                ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform
+            };
         let noncmd_panel_chord = (!cmd_mod || para_arrow)
             && match ks.key.as_str() {
                 "f7" => !ks.modifiers.alt,
@@ -19881,6 +19902,16 @@ impl Shell {
                 // routing into the panel's field
                 // handler as word selection.
                 "up" | "down" | "left" | "right" => para_arrow,
+                // Alt+Tab tab character on
+                // macOS (batch 437) edits behind
+                // an open panel, so it waits for
+                // Esc instead of routing into
+                // the panel's field handler as
+                // plain Tab cycling. The
+                // Ctrl+Tab variant meets the
+                // command-chord panel guard
+                // below.
+                "tab" => insert_tab && ks.modifiers.alt,
                 _ => false,
             };
         if noncmd_panel_chord {
@@ -20233,6 +20264,33 @@ impl Shell {
                 "left" => self.doc.borrow_mut().promote_paragraph(),
                 _ => self.doc.borrow_mut().demote_paragraph(),
             };
+            self.apply_format_changed(result);
+            self.caret_on.set(true);
+            cx.notify();
+            return;
+        }
+        // Tab character (Word: Ctrl+Tab,
+        // Alt+Tab on macOS, batch 437): a
+        // literal tab even in a table cell,
+        // where plain Tab moves to the next
+        // cell, and in a list item, where
+        // plain Tab demotes. The engine
+        // declares text.insertTab on the
+        // chord, but the shell never wired
+        // it, so it did nothing in the
+        // document. Repeat-by-design like
+        // plain Tab typing; the panel guard
+        // above (macOS Alt variant) and the
+        // command-chord guard below (Ctrl
+        // variant) make it wait for Esc
+        // behind an open panel, and a
+        // refusal names itself in the status
+        // and keeps the reading position.
+        // The Ctrl variant dispatches inside
+        // the command match below so that
+        // guard runs first.
+        if insert_tab && ks.modifiers.alt {
+            let result = self.doc.borrow_mut().insert_tab_char();
             self.apply_format_changed(result);
             self.caret_on.set(true);
             cx.notify();
@@ -20608,6 +20666,20 @@ impl Shell {
                 "0" if !extend && !ks.modifiers.alt => {
                     self.zoom_fit();
                     self.status = "Zoom fit page width".into();
+                    cx.notify();
+                    return;
+                }
+                // Tab character (batch 437):
+                // Ctrl+Tab inserts a literal tab
+                // even in a table cell — see the
+                // macOS Alt+Tab dispatch above.
+                // Exact chord only: Ctrl+Shift+
+                // Tab and Ctrl+Alt+Tab stay
+                // inert.
+                "tab" if insert_tab => {
+                    let result = self.doc.borrow_mut().insert_tab_char();
+                    self.apply_format_changed(result);
+                    self.caret_on.set(true);
                     cx.notify();
                     return;
                 }
@@ -58739,14 +58811,16 @@ mod tests {
         // left this list in batch 418: they
         // delete by word in the document now
         // (Cmd is Mod, so cmd-backspace too).
+        // Ctrl+Tab / Alt+Tab left in batch 437:
+        // the tab-character chord edits now
+        // (Ctrl on Windows/Linux, Alt on
+        // macOS), covered by its own fixture.
         for key in [
             "shift-backspace",
             "ctrl-shift-delete",
             "ctrl-alt-backspace",
             "ctrl-alt-delete",
             "alt-enter",
-            "ctrl-tab",
-            "alt-tab",
             "cmd-tab",
         ] {
             cx.simulate_keystrokes(key);
@@ -76931,6 +77005,92 @@ mod tests {
             assert!(shell.comments_panel.is_some(), "panel stands");
         });
         assert_eq!(body(cx), "two\none\nthree", "guarded chord moves nothing");
+    }
+
+    /// Batch 437: Ctrl+Tab tab character
+    /// (Alt+Tab on macOS) — inserts a
+    /// literal tab at the caret, held
+    /// repeat inserts again, inexact
+    /// Ctrl+Shift+Tab / Ctrl+Alt+Tab stay
+    /// inert, and behind an open comments
+    /// panel with the document focused the
+    /// chord waits for Esc.
+    #[gpui::test]
+    fn ctrl_tab_inserts_tab_char(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch437".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(5, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let chord = if INSERT_TAB_ALT {
+            "alt-tab"
+        } else {
+            "ctrl-tab"
+        };
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+
+        cx.simulate_keystrokes(chord);
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha\t beta", "tab lands at caret");
+
+        // Held repeat inserts again, like
+        // plain Tab typing.
+        let keystroke = gpui::Keystroke::parse(chord).unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha\t\t beta", "held repeat inserts again");
+
+        // Inexact variants are not the chord.
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-tab");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha\t\t beta", "inexact variants inert");
+
+        // Behind an open comments panel with
+        // the document focused, the chord
+        // waits for Esc like the other edits.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes(chord);
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "tab chord waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+        assert_eq!(body(cx), "alpha\t\t beta", "guarded chord inserts nothing");
     }
 
     /// Batch 434: Ctrl+Shift+Alt+V paste text
