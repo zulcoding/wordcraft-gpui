@@ -39112,22 +39112,26 @@ mod tests {
         let shortened = "漢".repeat(254);
         assert!(v.set_phonetic(Some(&long)).unwrap());
         let object = (0, wordcraft_engine::doc::para::OBJ.len_utf8());
+        let check = |v: &DocumentView, ruby: &str| {
+            let state = v.phonetic_state();
+            assert_eq!(
+                (state.base.as_str(), state.ruby.as_str(), state.existing),
+                ("ab", ruby, true)
+            );
+            assert_eq!(v.paragraph_selection_bytes(), object);
+        };
         assert!(v.set_phonetic(Some(&format!(" {long}"))).unwrap());
-        assert_eq!(v.phonetic_state().ruby, shortened);
-        assert_eq!(v.paragraph_selection_bytes(), object);
+        check(&v, &shortened);
         v.undo().unwrap();
-        assert_eq!(v.phonetic_state().ruby, long);
-        assert_eq!(v.paragraph_selection_bytes(), object);
+        check(&v, &long);
         assert!(v.can_redo());
         let revision = v.content_revision();
         assert!(!v.set_phonetic(Some(&format!("{long}x"))).unwrap());
         assert_eq!(v.content_revision(), revision);
-        assert_eq!(v.phonetic_state().ruby, long);
-        assert_eq!(v.paragraph_selection_bytes(), object);
+        check(&v, &long);
         assert!(v.can_redo());
         v.redo().unwrap();
-        assert_eq!(v.phonetic_state().ruby, shortened);
-        assert_eq!(v.paragraph_selection_bytes(), object);
+        check(&v, &shortened);
         assert!(!v.can_redo());
     }
 
@@ -39166,7 +39170,10 @@ mod tests {
         check_first(&v);
         assert_eq!(v.paragraph_selection_bytes(), (w, w + 2));
         let state = v.phonetic_state();
-        assert_eq!((state.base.as_str(), state.existing), ("cd", false));
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("cd", "", false)
+        );
         v.undo().unwrap();
         check_first(&v);
         assert_eq!(v.paragraph_selection_bytes(), (2 * w, 2 * w));
@@ -39179,7 +39186,10 @@ mod tests {
         check_first(&v);
         assert_eq!(v.paragraph_selection_bytes(), (w, w + 2));
         let state = v.phonetic_state();
-        assert_eq!((state.base.as_str(), state.existing), ("cd", false));
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("cd", "", false)
+        );
         v.set_paragraph_selection_bytes(0, w);
         assert_eq!(v.phonetic_state().ruby, "first-edited");
         assert_eq!(v.phonetic_state().base, "ab");
@@ -39187,6 +39197,51 @@ mod tests {
         assert!(v.set_phonetic(None).unwrap());
         assert_eq!(v.body_text(), "abcd");
         assert!(!v.phonetic_state().existing);
+    }
+
+    #[test]
+    fn phonetic_removing_first_adjacent_object_preserves_second() {
+        use wordcraft_engine::doc::{Document, InlineObject};
+
+        let mut v = DocumentView::from_document(Document::from_text("abcd"), "ruby".into());
+        let w = wordcraft_engine::doc::para::OBJ.len_utf8();
+        v.set_paragraph_selection_bytes(0, 2);
+        assert!(v.set_phonetic(Some("first")).unwrap());
+        v.set_paragraph_selection_bytes(w, w + 2);
+        assert!(v.set_phonetic(Some("second")).unwrap());
+        v.set_paragraph_selection_bytes(0, w);
+        assert!(v.set_phonetic(None).unwrap());
+
+        let check_second = |v: &DocumentView, offset, selection| {
+            let para = v.session.doc.para_at(&Pos::body(0, 0)).unwrap();
+            assert!(matches!(
+                para.object_at(offset),
+                Some(InlineObject::Ruby { base, ruby, .. })
+                    if base == "cd" && ruby == "second"
+            ));
+            assert_eq!(v.body_text(), "abcd");
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+        };
+        check_second(&v, 2, (0, 2));
+        let state = v.phonetic_state();
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("ab", "", false)
+        );
+        v.undo().unwrap();
+        check_second(&v, w, (0, w));
+        let state = v.phonetic_state();
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("ab", "first", true)
+        );
+        v.redo().unwrap();
+        check_second(&v, 2, (0, 2));
+        let state = v.phonetic_state();
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("ab", "", false)
+        );
     }
 
     #[test]
