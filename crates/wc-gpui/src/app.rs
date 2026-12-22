@@ -591,7 +591,9 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// The engine-declared Word alias chords
 /// (batch 413): Shift+F12 and Alt+Shift+F2
 /// save, Ctrl+Alt+F2 opens, Ctrl+F2 and
-/// Ctrl+Alt+I print, Ctrl+Alt+Z goes back —
+/// Ctrl+Alt+I print, Ctrl+Alt+Z goes back,
+/// Ctrl+Shift+Alt+V pastes text only
+/// (batch 434, engine edit.pasteText) —
 /// the pinned engine declares each beside its
 /// primary chord (`file.save`, `file.open`,
 /// `file.print`, `edit.goBack`), but the shell
@@ -601,7 +603,8 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// Ctrl+P / Shift+F5 twin before any routing,
 /// like the classic clipboard chords above, so
 /// the discard guard, picker pins, panel
-/// guards, and held-repeat behavior are the
+/// guards, plain-paste shaping, and
+/// held-repeat behavior are the
 /// twin's by construction, never a parallel
 /// path that can drift. Inexact variants
 /// (another modifier added, plain F2, Alt+F12)
@@ -639,6 +642,14 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
         ("z", true, true, false) => (
             "f5",
             gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ),
+        ("v", true, true, true) => (
+            "v",
+            gpui::Modifiers {
+                control: true,
                 shift: true,
                 ..Default::default()
             },
@@ -76740,6 +76751,59 @@ mod tests {
             );
         });
         assert_eq!(selected(cx).1, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 434: Ctrl+Shift+Alt+V paste text
+    /// only (Word; engine edit.pasteText) —
+    /// normalized to Ctrl+Shift+V at every
+    /// handler entrance, so document plain
+    /// paste and field paste are the twin's.
+    /// Ctrl+Alt+V (Paste Special, unwired)
+    /// stays inert.
+    #[gpui::test]
+    fn ctrl_shift_alt_v_pastes_text_only(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha"),
+                "batch434".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let body = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().body_text())
+        };
+
+        cx.write_to_clipboard(ClipboardItem::new_string(" TEXT".into()));
+        cx.simulate_keystrokes("ctrl-alt-v");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha", "ctrl-alt-v pastes nothing");
+        cx.simulate_keystrokes("ctrl-shift-alt-v");
+        cx.run_until_parked();
+        assert_eq!(body(cx), "alpha TEXT", "ctrl-shift-alt-v pastes text");
+
+        // The find field takes it as Ctrl+Shift+V.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("query".into()));
+        cx.simulate_keystrokes("ctrl-shift-alt-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.query.text, "query", "field paste stands");
+        });
+        assert_eq!(body(cx), "alpha TEXT", "field paste edits no document");
     }
 
     /// Batch 433: Ctrl+Shift+F / Ctrl+Shift+P
