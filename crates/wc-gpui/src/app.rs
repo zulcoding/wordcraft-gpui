@@ -361,7 +361,14 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Statistics" => (
             "Word count and statistics panel",
             "Count pages, words, characters, paragraphs, and lines; include text boxes, footnotes, and endnotes",
-            Some("Ctrl+Shift+G"),
+            // Batch 468: the chord is
+            // non-macOS only (Cmd+Shift+G
+            // finds previous there).
+            if cfg!(target_os = "macos") {
+                None
+            } else {
+                Some("Ctrl+Shift+G")
+            },
         ),
         "Compare" => (
             "Compare and versions panel",
@@ -701,7 +708,12 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// macOS), and Cmd+Left/Right go to the
 /// line's ends on macOS (batch 467, engine
 /// caret.home/caret.end declare Mod+Left/
-/// Right there, word movement elsewhere) —
+/// Right there, word movement elsewhere), and
+/// Cmd+Shift+G finds the previous match on
+/// macOS (batch 468, engine edit.findPrevious
+/// declares Mod+Shift+G there, while
+/// review.wordCount declares it non-macOS
+/// only) —
 /// the pinned engine declares each beside its
 /// primary chord (`file.save`, `file.open`,
 /// `file.print`, `edit.goBack`, `file.saveAs`),
@@ -710,7 +722,8 @@ fn classic_clipboard_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
 /// nothing anywhere. Each handler normalizes
 /// the exact alias to its Ctrl+S / Ctrl+O /
 /// Ctrl+P / Shift+F5 / Ctrl+Alt+D /
-/// Ctrl+Alt+M / Ctrl+Shift+S twin
+/// Ctrl+Alt+M / Ctrl+Shift+S / Ctrl+PageUp
+/// twin
 /// before any routing,
 /// like the classic clipboard chords above, so
 /// the discard guard, picker pins, panel
@@ -788,6 +801,45 @@ fn word_alias_key(ev: &KeyDownEvent) -> Option<KeyDownEvent> {
                     ..Default::default()
                 },
                 key: if ks.key == "left" { "home" } else { "end" }.into(),
+                key_char: None,
+            },
+            is_held: ev.is_held,
+            prefer_character_input: false,
+        });
+    }
+    // Cmd+Shift+G (batch 468) finds the
+    // previous match on macOS alone
+    // (engine edit.findPrevious declares
+    // Mod+Shift+G there; off macOS the
+    // same Mod chord is review.wordCount,
+    // and on macOS Ctrl+Shift+G is no
+    // chord at all — the statistics arms
+    // below are exact about that). Exact
+    // platform and Shift, no control or
+    // Alt; normalized to the Ctrl+PageUp
+    // twin before routing, so the find
+    // bar step, the closed-bar step, the
+    // held-repeat navigation, and the
+    // panel guards are the twin's by
+    // construction. Cmd+Alt+Shift+G and
+    // Cmd+Ctrl+Shift+G stay inert, and
+    // off macOS platform+Shift+G stays
+    // inert while Ctrl+Shift+G keeps
+    // Word Count.
+    if cfg!(target_os = "macos")
+        && m.platform
+        && !m.control
+        && !m.alt
+        && m.shift
+        && ks.key == "g"
+    {
+        return Some(KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers: gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                key: "pageup".into(),
                 key_char: None,
             },
             is_held: ev.is_held,
@@ -19224,7 +19276,20 @@ impl Shell {
                 // Word Count (Word: Ctrl+Shift+G,
                 // batch 35) switches to the
                 // statistics mode likewise.
-                "g" if extend && !ks.modifiers.alt && !ev.is_held => {
+                // Exact non-macOS Control form
+                // (batch 468): the engine declares
+                // review.wordCount non-macOS only,
+                // Cmd+Shift+G finds previous on
+                // macOS (word_alias_key), and
+                // Ctrl+Shift+G / platform+Shift+G
+                // are no chord there / elsewhere.
+                "g" if extend
+                    && !ks.modifiers.alt
+                    && !ev.is_held
+                    && ks.modifiers.control
+                    && !ks.modifiers.platform
+                    && cfg!(not(target_os = "macos")) =>
+                {
                     self.open_links_panel(LinksMode::Statistics, window, cx);
                     return;
                 }
@@ -20465,8 +20530,10 @@ impl Shell {
                 // Shift+F3 step below — navigation,
                 // so a held repeat steps again.
                 // Ctrl+Shift+G stays word count in
-                // the document and acts on nothing
-                // here.
+                // the document off macOS and acts
+                // on nothing here; Cmd+Shift+G on
+                // macOS arrives as its Ctrl+PageUp
+                // twin below (batch 468).
                 "g" if !extend && !ks.modifiers.alt => {
                     self.find_step(true);
                     cx.notify();
@@ -22698,7 +22765,20 @@ impl Shell {
                 // Word Count (Word: Ctrl+Shift+G,
                 // batch 35) switches to the
                 // statistics mode likewise.
-                "g" if extend && !ks.modifiers.alt && !ev.is_held => {
+                // Exact non-macOS Control form
+                // (batch 468): the engine declares
+                // review.wordCount non-macOS only,
+                // Cmd+Shift+G finds previous on
+                // macOS (word_alias_key), and
+                // Ctrl+Shift+G / platform+Shift+G
+                // are no chord there / elsewhere.
+                "g" if extend
+                    && !ks.modifiers.alt
+                    && !ev.is_held
+                    && ks.modifiers.control
+                    && !ks.modifiers.platform
+                    && cfg!(not(target_os = "macos")) =>
+                {
                     self.open_links_panel(LinksMode::Statistics, window, cx);
                     return;
                 }
@@ -82659,6 +82739,193 @@ mod tests {
                 shell.doc.borrow().content_revision(),
                 revision,
                 "navigation bumps no revision"
+            );
+        });
+    }
+
+    /// Batch 468: Cmd+Shift+G finds the
+    /// previous match on macOS (Word for
+    /// Mac; the engine declares
+    /// edit.findPrevious on Mod+Shift+G
+    /// there, review.wordCount on it
+    /// non-macOS only). Normalized to the
+    /// Ctrl+PageUp twin before routing, so
+    /// the find-bar step, the closed-bar
+    /// step, held-repeat navigation, and
+    /// the panel guard are the twin's;
+    /// Ctrl+Shift+G is no chord on macOS,
+    /// platform+Shift+G is none off it,
+    /// and Ctrl+Shift+G keeps Word Count
+    /// off macOS.
+    #[gpui::test]
+    fn cmd_shift_g_find_previous_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta alpha gamma alpha"),
+                "batch468".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let sel = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.doc.borrow().paragraph_selection_bytes()
+            })
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Inexact variants act on nothing on
+        // any platform: no step, no panel.
+        for chord in ["cmd-alt-shift-g", "cmd-ctrl-shift-g"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (0, 0), "{chord} steps nowhere");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{chord} acts on nothing");
+                assert!(shell.links_panel.is_none(), "{chord} opens no panel");
+            });
+        }
+
+        if cfg!(target_os = "macos") {
+            // In the bar: Cmd+Shift+G steps
+            // previous like Ctrl+PageUp, held
+            // repeat included (navigation).
+            cx.simulate_keystrokes("ctrl-f");
+            cx.simulate_keystrokes("a l p h a");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (0, 5), "query lands on first match");
+            cx.simulate_keystrokes("ctrl-g");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (11, 16), "Ctrl+G second match");
+            cx.simulate_keystrokes("cmd-shift-g");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (0, 5), "Cmd+Shift+G back to first");
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("cmd-shift-g").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (23, 28), "held Cmd+Shift+G wraps to last");
+            // Bar closed: the last search
+            // steps previous, bar stays
+            // closed, no statistics panel.
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-shift-g");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (11, 16), "closed-bar Cmd+Shift+G second match");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "Find: 2 of 3");
+                assert!(shell.find_bar.is_none(), "stepping reopens nothing");
+                assert!(shell.links_panel.is_none(), "no statistics panel");
+            });
+            // Ctrl+Shift+G is no chord on
+            // macOS: it steps nowhere and
+            // opens nothing.
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes("ctrl-shift-g");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (11, 16), "ctrl-shift-g steps nowhere on macOS");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "ctrl-shift-g acts on nothing");
+                assert!(shell.links_panel.is_none(), "ctrl-shift-g opens no panel");
+            });
+            // Behind an open comments panel
+            // it waits for Esc like its
+            // Ctrl+PageUp twin.
+            cx.simulate_keystrokes("ctrl-alt-m");
+            cx.run_until_parked();
+            let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+            cx.update(|window, cx| window.focus(&doc_focus, cx));
+            cx.run_until_parked();
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes("cmd-shift-g");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (11, 16), "guarded cmd-shift-g steps nowhere");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "cmd-shift-g waits for Esc on macOS"
+                );
+                assert!(shell.comments_panel.is_some(), "panel stands");
+            });
+        } else {
+            // Off macOS platform+Shift+G is
+            // no chord and Ctrl+Shift+G
+            // keeps Word Count.
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes("cmd-shift-g");
+            cx.run_until_parked();
+            assert_eq!(sel(cx), (0, 0), "cmd-shift-g steps nowhere off macOS");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "cmd-shift-g acts on nothing");
+                assert!(shell.links_panel.is_none(), "cmd-shift-g opens no panel");
+            });
+            cx.simulate_keystrokes("ctrl-shift-g");
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Statistics),
+                    "ctrl-shift-g opens statistics off macOS"
+                );
+            });
+            // In the links panel the chord
+            // switches mode likewise (the
+            // panel arm's exact form): move
+            // to another mode, then back.
+            cx.simulate_keystrokes("ctrl-alt-g");
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Navigate),
+                    "ctrl-alt-g switches to navigate in the panel"
+                );
+            });
+            cx.simulate_keystrokes("ctrl-shift-g");
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Statistics),
+                    "ctrl-shift-g switches back to statistics in the panel"
+                );
+            });
+        }
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "find previous / word count bump no revision"
+            );
+            assert_eq!(
+                shell.doc.borrow().body_text(),
+                "alpha beta alpha gamma alpha"
             );
         });
     }
