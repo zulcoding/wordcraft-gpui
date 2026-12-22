@@ -20070,6 +20070,28 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Batch 428 (Dot PR #446 P3): a zero-width
+    /// column block — extended down a line with
+    /// no horizontal move — has differing stream
+    /// corners, so the engine allows Copy/Cut,
+    /// yet every row slice is empty and nothing
+    /// is painted; the engine would join the
+    /// empty slices into a newline and overwrite
+    /// the standing copy with it. Such a block
+    /// holds nothing to copy or cut. Empty rows
+    /// inside a block that holds text somewhere
+    /// are real rows and stand.
+    fn empty_column_block(&self) -> bool {
+        let Some(segments) = self.session.column_segments() else {
+            return false;
+        };
+        !segments.is_empty()
+            && segments.iter().all(|(a, b)| {
+                let (a, b) = (self.session.doc.clamp(a), self.session.doc.clamp(b));
+                a.path == b.path && a.story == b.story && a.off == b.off
+            })
+    }
+
     /// Copy: returns the plain text for the system
     /// clipboard. The engine also retains the rich
     /// fragment (formatting, pictures, tables) in the
@@ -20078,6 +20100,9 @@ impl DocumentView {
     /// still holds this copy before using that fragment
     /// (batch 387).
     pub fn copy_plain(&mut self) -> Result<String, String> {
+        if self.empty_column_block() {
+            return Err("Nothing to copy — the column block is empty".into());
+        }
         self.run("edit.copy", serde_json::json!({}))?;
         Ok(self.session.clipboard_text.clone())
     }
@@ -20085,6 +20110,13 @@ impl DocumentView {
     /// Cut, as [`Self::copy_plain`]: plain text for the
     /// system clipboard, rich fragment retained.
     pub fn cut_plain(&mut self) -> Result<String, String> {
+        // Batch 428 (Dot PR #446 P3): as copy —
+        // a zero-width column block cuts nothing
+        // and must not overwrite the standing
+        // copy with joined empty slices.
+        if self.empty_column_block() {
+            return Err("Nothing to cut — the column block is empty".into());
+        }
         // Batch 423: refusal-first, as typing
         // (batch 422) — a refused cut must not
         // clear the AutoCorrect continuation or

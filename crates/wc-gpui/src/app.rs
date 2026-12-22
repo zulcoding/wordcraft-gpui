@@ -76460,6 +76460,81 @@ mod tests {
         assert_eq!(state(cx).3, revision, "guarded chord bumps no revision");
     }
 
+    /// Batch 428 (Dot PR #446 P3): a zero-width
+    /// column block (Down once, no horizontal
+    /// move) paints nothing, yet Copy/Cut would
+    /// join its empty slices into a newline and
+    /// overwrite the standing clipboard copy.
+    /// Both chords refuse; the seeded clipboard,
+    /// body, and revision stand.
+    #[gpui::test]
+    fn zero_width_column_block_copy_cut_keep_clipboard(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("aaaa bbbb\ncccc dddd"),
+                "batch428".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string("SEED".into()));
+        cx.simulate_keystrokes("ctrl-shift-f8");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().column_selection_rows(),
+                vec![String::new(), String::new()],
+                "zero-width block"
+            );
+        });
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        for chord in ["ctrl-c", "ctrl-insert", "ctrl-x", "shift-delete"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("SEED"),
+                "{chord} keeps the seeded clipboard"
+            );
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.doc.borrow().body_text(),
+                    "aaaa bbbb\ncccc dddd",
+                    "{chord} edits nothing"
+                );
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "{chord} bumps no revision"
+                );
+            });
+        }
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("column block is empty"),
+                "cut refusal names itself: {}",
+                shell.status
+            );
+        });
+    }
+
     /// Batch 415: Ctrl+Shift+8 / Ctrl+8 toggle
     /// Show/Hide ¶ (Word; the engine declares
     /// view.marks on both). One flip per
