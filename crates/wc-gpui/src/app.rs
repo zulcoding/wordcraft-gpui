@@ -79875,10 +79875,14 @@ mod tests {
     /// acts (Ctrl+Shift+Arrow on macOS) —
     /// Up/Down move paragraphs, Left/Right
     /// promote/demote. Held repeat steps
-    /// again, inexact Alt+Down acts on
-    /// nothing, and behind an open comments
-    /// panel with the document focused the
-    /// chord waits for Esc.
+    /// again, Alt+Down is paragraph
+    /// navigation since batch 469 (body
+    /// stands, caret moves — reset to the
+    /// intended paragraph before the
+    /// promote/demote legs, batch 470), and
+    /// behind an open comments panel with
+    /// the document focused the chord waits
+    /// for Esc.
     #[gpui::test]
     fn alt_shift_arrow_paragraph_acts(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
@@ -79948,25 +79952,88 @@ mod tests {
 
         // Alt+Down (no Shift) is paragraph
         // movement since batch 469, not this
-        // chord: the body stands.
+        // chord: the body stands, but the
+        // caret leaves "one" for "three" —
+        // pin that drift instead of letting
+        // the promote/demote legs below act
+        // on whichever paragraph it reached.
         cx.simulate_keystrokes("alt-down");
         cx.run_until_parked();
         assert_eq!(body(cx), "two\none\nthree", "alt-down moves no paragraph");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                "three",
+                "alt-down navigates the caret to the next paragraph"
+            );
+        });
 
-        // Left promotes the caret paragraph
-        // ("one", body text) to heading 1,
-        // Right demotes it to heading 2.
+        // Reset the caret to the intended
+        // paragraph ("one") and pin its
+        // identity + standing style, so the
+        // style assertions below cannot pass
+        // on a drifted target.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.doc.borrow_mut().nav("caret.paraDown", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "one");
+            assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Normal);
+        });
+
+        // Left promotes "one" to heading 1,
+        // Right demotes it to heading 2; the
+        // caret stays in "one" throughout.
         cx.simulate_keystrokes(&chord("left"));
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "one");
             assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Heading1);
         });
         cx.simulate_keystrokes(&chord("right"));
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "one");
             assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Heading2);
         });
         assert_eq!(body(cx), "two\none\nthree", "text exact");
+
+        // The neighbors kept their standing
+        // style: only "one" was promoted and
+        // demoted. End back in "one" for the
+        // guarded leg below.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "two");
+            assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Normal);
+        });
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.paraDown", false).unwrap();
+            shell.doc.borrow_mut().nav("caret.paraDown", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "three");
+            assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Normal);
+        });
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.doc.borrow_mut().nav("caret.paraDown", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "one");
+            assert_eq!(shell.doc.borrow().para_style(), ParaStyle::Heading2);
+        });
 
         // Behind an open comments panel with
         // the document focused, the chord
