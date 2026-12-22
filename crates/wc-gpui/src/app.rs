@@ -776,6 +776,29 @@ fn is_save_as_f12(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Full Screen (batch 453): plain F11 on
+/// every platform, plus Ctrl+Cmd+F on
+/// macOS — exactly the chords the engine
+/// declares for view.fullScreen. Shift+F11
+/// stays previous field, Ctrl+F11 /
+/// Ctrl+Shift+F11 stay field lock/unlock,
+/// and Alt variants stay inert.
+fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    (ks.key == "f11"
+        && !ks.modifiers.shift
+        && !ks.modifiers.control
+        && !ks.modifiers.platform
+        && !ks.modifiers.alt
+        && !ks.modifiers.function)
+        || (cfg!(target_os = "macos")
+            && ks.key == "f"
+            && ks.modifiers.control
+            && ks.modifiers.platform
+            && !ks.modifiers.shift
+            && !ks.modifiers.alt)
+}
+
 /// The clipboard entries a document copy/cut writes
 /// (batch 391): the tagged plain text always, plus —
 /// only when `export_picture` — the copied picture's
@@ -10725,6 +10748,11 @@ impl Shell {
         if let Some(ev) = word_alias_key(ev) {
             return self.page_setup_panel_key(&ev, window, cx);
         }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -10916,6 +10944,11 @@ impl Shell {
         // exactly as their twins here.
         if let Some(ev) = word_alias_key(ev) {
             return self.picture_panel_key(&ev, window, cx);
+        }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
         }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
@@ -11544,6 +11577,11 @@ impl Shell {
         if let Some(ev) = word_alias_key(ev) {
             return self.comments_panel_key(&ev, window, cx);
         }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11941,6 +11979,11 @@ impl Shell {
         // exactly as their twins here.
         if let Some(ev) = word_alias_key(ev) {
             return self.changes_panel_key(&ev, window, cx);
+        }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
         }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
@@ -18137,6 +18180,40 @@ impl Shell {
     /// the global Save/undo chords behave as in the
     /// comments panel (an undo makes the pin stale,
     /// which the heading then says).
+    /// Full Screen (Word: F11, Ctrl+Cmd+F on
+    /// macOS, batch 453): the engine declares
+    /// view.fullScreen on these chords and
+    /// leaves applying it to the front end,
+    /// but the shell never wired either, so
+    /// plain F11 did nothing. A window toggle
+    /// like zoom: it edits nothing, so it
+    /// acts behind an open panel and from
+    /// the panel/find handlers alike, draft
+    /// intact. Deliberate press only — a
+    /// held repeat would flip the window at
+    /// repeat rate. Returns true when the
+    /// chord was consumed.
+    fn fullscreen_chord(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !is_fullscreen_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            window.toggle_fullscreen();
+            self.status = if window.is_fullscreen() {
+                "Full screen — F11 exits".into()
+            } else {
+                "Full screen off".into()
+            };
+            cx.notify();
+        }
+        true
+    }
+
     fn links_panel_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Batch 393: classic clipboard chords act
         // exactly as their Ctrl+C/X/V twins here.
@@ -18147,6 +18224,11 @@ impl Shell {
         // exactly as their twins here.
         if let Some(ev) = word_alias_key(ev) {
             return self.links_panel_key(&ev, window, cx);
+        }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
         }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
@@ -18327,7 +18409,8 @@ impl Shell {
         // Shift+F11 walks to the previous field.
         // Locking is deliberate (a held repeat would
         // stack undo steps); the walk repeats like
-        // Alt+F1. Plain F11 stays unbound.
+        // Alt+F1. Plain F11 is full screen since
+        // batch 453 and never reaches here.
         if ks.key == "f11" && !ks.modifiers.alt {
             if cmd_mod && !ev.is_held {
                 self.field_lock_set_click(!extend);
@@ -19547,6 +19630,11 @@ impl Shell {
         if let Some(ev) = word_alias_key(ev) {
             return self.find_bar_key(&ev, window, cx);
         }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -19839,6 +19927,11 @@ impl Shell {
         // exactly as their twins here.
         if let Some(ev) = word_alias_key(ev) {
             return self.on_key_down(&ev, window, cx);
+        }
+        // Full Screen (batch 453) acts here
+        // too: a window toggle edits nothing.
+        if self.fullscreen_chord(ev, window, cx) {
+            return;
         }
         let ks = &ev.keystroke;
         // Batch 15 keyboard focus model: F6 moves focus from
@@ -20995,7 +21088,8 @@ impl Shell {
         // Previous field (Word: Shift+F11, batch
         // 411): Alt+Shift+F1's twin, pure
         // navigation with the same reveal gate.
-        // Plain F11 stays unbound.
+        // Plain F11 is full screen since batch
+        // 453 and never reaches here.
         if ks.key == "f11" && extend && !cmd_mod && !ks.modifiers.alt {
             self.field_go_click(false);
             cx.notify();
@@ -75109,10 +75203,12 @@ mod tests {
         assert_eq!(fields(cx).1, 0, "re-unlock keeps the unlock");
         assert_eq!(fields(cx).4, revision, "re-unlock bumps no revision");
 
-        // Plain and Alt F11 are not the chords:
-        // selection, lock state, and revision stand.
+        // Alt F11 variants are not the chords
+        // (plain F11 is full screen since batch
+        // 453): selection, lock state, and
+        // revision stand.
         let before = fields(cx);
-        for chord in ["f11", "alt-f11", "ctrl-alt-f11", "alt-shift-f11"] {
+        for chord in ["alt-f11", "ctrl-alt-f11", "alt-shift-f11"] {
             cx.simulate_keystrokes(chord);
             cx.run_until_parked();
         }
@@ -79016,6 +79112,102 @@ mod tests {
                 "guard bumps no revision"
             );
         });
+    }
+
+    /// Batch 453: F11 Full Screen (Word; the
+    /// engine declares view.fullScreen on
+    /// plain F11, Ctrl+Cmd+F on macOS, and
+    /// leaves applying it to the front end).
+    /// A window toggle: deliberate press
+    /// only, held inert, Shift/Ctrl/Alt F11
+    /// keep their field acts, and behind an
+    /// open comments panel it acts with the
+    /// panel and draft intact.
+    #[gpui::test]
+    fn f11_fullscreen_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch453".into(),
+            )));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let fullscreen = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.is_fullscreen())
+        };
+
+        assert!(!fullscreen(cx), "window starts windowed");
+        cx.simulate_keystrokes("f11");
+        cx.run_until_parked();
+        assert!(fullscreen(cx), "f11 enters full screen");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Full screen — F11 exits");
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert!(!shell.doc.borrow().dirty(), "full screen dirties nothing");
+        });
+        cx.simulate_keystrokes("f11");
+        cx.run_until_parked();
+        assert!(!fullscreen(cx), "second f11 exits");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Full screen off");
+        });
+
+        // Held repeat flips nothing; inexact
+        // variants are not the chord.
+        let keystroke = gpui::Keystroke::parse("f11").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(!fullscreen(cx), "held f11 flips nothing");
+        for chord in ["alt-f11", "ctrl-alt-f11", "alt-shift-f11"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert!(!fullscreen(cx), "{chord} is not full screen");
+        }
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Behind an open comments panel with
+        // the document focused, F11 acts —
+        // a window toggle edits nothing —
+        // and the panel stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f11");
+        cx.run_until_parked();
+        assert!(fullscreen(cx), "f11 acts behind the panel");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "full screen bumps no revision"
+            );
+        });
+        cx.simulate_keystrokes("f11");
+        cx.run_until_parked();
+        assert!(!fullscreen(cx), "f11 exits behind the panel");
     }
 
     /// Batch 432: F5 / Ctrl+Alt+G Go To (Word;
