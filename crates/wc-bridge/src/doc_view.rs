@@ -46,6 +46,10 @@ pub struct FormatState {
     /// way), carried for its Ctrl+Alt+H
     /// chord.
     pub highlight: Option<u32>,
+    /// Batch 471: superscript, reported by
+    /// the same `format.state` run, carried
+    /// for its Ctrl+Shift+= chord.
+    pub superscript: bool,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -20498,6 +20502,7 @@ impl DocumentView {
                 .get("highlight")
                 .and_then(|x| x.as_str())
                 .and_then(|hex| u32::from_str_radix(hex, 16).ok()),
+            superscript: get("superscript"),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20689,6 +20694,17 @@ impl DocumentView {
     /// of the word the caret stands in.
     pub fn toggle_highlight(&mut self) -> Result<(), String> {
         self.run_formatting("format.highlight", serde_json::json!({}))
+    }
+
+    /// Superscript (batch 471): Word's
+    /// Ctrl+Shift+=, engine
+    /// `format.superscript`, through the
+    /// same refusal-first route. The
+    /// unshifted twin stays zoom in the
+    /// shell, so subscript (Ctrl+= in
+    /// Word) remains unwired there.
+    pub fn toggle_superscript(&mut self) -> Result<(), String> {
+        self.run_formatting("format.superscript", serde_json::json!({}))
     }
 
     /// Underline variants (batch 402): Word's
@@ -38310,6 +38326,39 @@ mod tests {
         assert!(!v.toggle_outline_first_line_only().unwrap());
         assert_eq!(v.content_revision(), revision, "view bumps no revision");
         assert_eq!(v.body_text(), body, "view edits no text");
+    }
+
+    /// Batch 471: Ctrl+Shift+= superscript
+    /// through the bridge — the engine
+    /// toggles vert_align on the selection,
+    /// a second toggle returns it to the
+    /// baseline, and one undo restores it.
+    #[test]
+    fn toggle_superscript_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch471".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(!v.format_state().superscript);
+        v.toggle_superscript().unwrap();
+        assert!(v.format_state().superscript, "first toggle raises");
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        // The suffix stands at the baseline:
+        // superscript reports uniform-only, so
+        // the whole-word range alone could not
+        // prove it untouched.
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().superscript, "suffix never raised");
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_superscript().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState::default(),
+            "second toggle returns to baseline"
+        );
+        v.undo().unwrap();
+        assert!(v.format_state().superscript, "one undo restores");
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
