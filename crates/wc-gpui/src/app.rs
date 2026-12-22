@@ -19989,6 +19989,11 @@ impl Shell {
                     if (ks.modifiers.control || ks.modifiers.platform)
                         && ks.modifiers.shift
                         && !ks.modifiers.alt => {}
+                // Ctrl+D Font dialog (batch 452)
+                // opens the font menu likewise.
+                "d" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
                 // Field keys (Word, batch 31): Ctrl+F9
                 // opens the fields panel; F9 / Alt+F9 /
                 // Shift+F9 / Alt+F1 act on fields, like
@@ -21389,6 +21394,27 @@ impl Shell {
                 }
                 "p" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.toggle_font_menu(FontMenu::Size, window, cx);
+                    return;
+                }
+                // Font dialog (Word: Ctrl+D, batch
+                // 452): the engine declares
+                // format.fontDialog on this chord,
+                // but the shell never wired it, so
+                // it did nothing in the document.
+                // The shell's font dialog is the
+                // toolbar family menu (batch 433),
+                // so the same toggle act runs; a
+                // second press closes it.
+                // Deliberate like Ctrl+Shift+F: a
+                // held repeat would flip it at
+                // repeat rate. Ctrl+Shift+D stays
+                // double underline, Alt+Shift+D
+                // stays the date field, and the
+                // panel guard makes it wait for
+                // Esc behind an open panel (the
+                // toggle clears panels).
+                "d" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.toggle_font_menu(FontMenu::Family, window, cx);
                     return;
                 }
                 "h" if !extend && !ks.modifiers.alt && !ev.is_held => {
@@ -78888,6 +78914,108 @@ mod tests {
                 assert_eq!(shell.font_menu, None, "{chord} opens no menu");
             });
         }
+    }
+
+    /// Batch 452: Ctrl+D Font dialog (Word; the
+    /// engine declares format.fontDialog on this
+    /// chord). It toggles the toolbar family
+    /// menu like Ctrl+Shift+F (batch 433); a
+    /// held repeat flips nothing, Ctrl+Shift+D
+    /// stays double underline, and behind an
+    /// open comments panel it waits for Esc.
+    #[gpui::test]
+    fn ctrl_d_font_dialog_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch452".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let menu =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.font_menu);
+
+        assert_eq!(menu(cx), None, "no menu stands");
+        cx.simulate_keystrokes("ctrl-d");
+        cx.run_until_parked();
+        assert_eq!(menu(cx), Some(FontMenu::Family), "ctrl-d opens family");
+        cx.simulate_keystrokes("ctrl-d");
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None, "second ctrl-d closes");
+
+        // Held repeat flips nothing.
+        let keystroke = gpui::Keystroke::parse("ctrl-d").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None, "held ctrl-d opens nothing");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+            assert!(
+                !shell.doc.borrow().dirty(),
+                "menu toggles dirty nothing"
+            );
+        });
+
+        // Ctrl+Shift+D stays double underline on
+        // the standing selection, no menu.
+        cx.simulate_keystrokes("ctrl-shift-d");
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None, "ctrl-shift-d opens no menu");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().selection_underline_style(),
+                Some("double"),
+                "ctrl-shift-d double-underlines"
+            );
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        });
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Behind an open comments panel with the
+        // document focused, Ctrl+D waits for Esc
+        // — the toggle would clear the panel.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("ctrl-d");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "ctrl-d waits for Esc"
+            );
+            assert!(shell.comments_panel.is_some(), "ctrl-d keeps the panel");
+            assert_eq!(shell.font_menu, None, "ctrl-d opens no menu");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "guard bumps no revision"
+            );
+        });
     }
 
     /// Batch 432: F5 / Ctrl+Alt+G Go To (Word;
