@@ -863,6 +863,21 @@ fn is_read_aloud_chord(ev: &KeyDownEvent) -> bool {
         && !ks.modifiers.function
 }
 
+/// Split (batch 460): Ctrl+Alt+S
+/// (Cmd+Alt+S on macOS), exactly the
+/// chord the engine declares for
+/// view.split. Ctrl+S stays save,
+/// Ctrl+Shift+S stays Save As,
+/// Ctrl+Alt+Shift+S stays Styles Pane.
+fn is_split_chord(ev: &KeyDownEvent) -> bool {
+    let ks = &ev.keystroke;
+    ks.key == "s"
+        && !ks.modifiers.shift
+        && ks.modifiers.alt
+        && (ks.modifiers.control || ks.modifiers.platform)
+        && !ks.modifiers.function
+}
+
 fn is_fullscreen_chord(ev: &KeyDownEvent) -> bool {
     let ks = &ev.keystroke;
     (ks.key == "f11"
@@ -9184,6 +9199,18 @@ struct Shell {
     /// a time, spawned by the chord
     /// while the player is playing.
     read_aloud_polling: bool,
+    /// Split view (batch 460): a second
+    /// pane under the document canvas
+    /// showing the same document at its
+    /// own scroll offset. The lower pane
+    /// scrolls independently; clicking
+    /// it swaps the panes' scroll
+    /// offsets so editing continues in
+    /// the upper (active) pane at the
+    /// clicked place.
+    split_view: bool,
+    split_scroll_y: f32,
+    split_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     painted_once: bool,
     confirm_discard: DiscardConfirm,
     /// Mirror of `doc` for the close callback, updated on every
@@ -9741,6 +9768,9 @@ impl Shell {
                 "Alpha — editing shell".into()
             },
             read_aloud_polling: false,
+            split_view: false,
+            split_scroll_y: 0.0,
+            split_bounds: Rc::new(Cell::new(None)),
             painted_once: false,
             confirm_discard: Rc::new(RefCell::new(None)),
         }
@@ -10868,6 +10898,11 @@ impl Shell {
         if self.read_aloud_chord(ev, cx) {
             return;
         }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -11092,6 +11127,11 @@ impl Shell {
         // Read Aloud (batch 459) acts here
         // too: reading edits nothing.
         if self.read_aloud_chord(ev, cx) {
+            return;
+        }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -11755,6 +11795,11 @@ impl Shell {
         if self.read_aloud_chord(ev, cx) {
             return;
         }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -12185,6 +12230,11 @@ impl Shell {
         // Read Aloud (batch 459) acts here
         // too: reading edits nothing.
         if self.read_aloud_chord(ev, cx) {
+            return;
+        }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -18597,6 +18647,44 @@ impl Shell {
         true
     }
 
+    /// Split (batch 460): Ctrl+Alt+S
+    /// toggles a second pane under the
+    /// document canvas showing the same
+    /// document at its own scroll
+    /// offset, starting where the upper
+    /// pane stands. The lower pane
+    /// scrolls independently with the
+    /// wheel; clicking it swaps the two
+    /// panes' scroll offsets and places
+    /// the caret at the click, so
+    /// editing continues in the upper
+    /// pane at that place. A view toggle
+    /// like Full Screen: edits nothing,
+    /// acts behind an open panel and
+    /// from the panel/find handlers
+    /// alike, draft intact. Deliberate
+    /// press only. Returns true when
+    /// the chord was consumed.
+    fn split_chord(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !is_split_chord(ev) {
+            return false;
+        }
+        if !ev.is_held {
+            self.split_view = !self.split_view;
+            if self.split_view {
+                self.split_scroll_y = self.scroll_y;
+                self.split_bounds.set(None);
+                self.status =
+                    "Split view on \u{2014} lower pane scrolls independently; click it to edit there"
+                        .into();
+            } else {
+                self.status = "Split view off".into();
+            }
+            cx.notify();
+        }
+        true
+    }
+
     fn paste_special_summary(&self, cx: &mut Context<Self>) -> String {
         let Some(item) = cx.read_from_clipboard() else {
             return "Paste Special: clipboard is empty \u{2014} nothing to paste".into();
@@ -18724,6 +18812,11 @@ impl Shell {
         // Read Aloud (batch 459) acts here
         // too: reading edits nothing.
         if self.read_aloud_chord(ev, cx) {
+            return;
+        }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
             return;
         }
         // Batch 398: F12 is Save As here exactly as
@@ -20160,6 +20253,11 @@ impl Shell {
         if self.read_aloud_chord(ev, cx) {
             return;
         }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
+            return;
+        }
         // Batch 398: F12 is Save As here exactly as
         // Ctrl+Shift+S below; deliberate, held inert.
         if is_save_as_f12(ev) {
@@ -20485,6 +20583,11 @@ impl Shell {
         // Read Aloud (batch 459) acts here
         // too: reading edits nothing.
         if self.read_aloud_chord(ev, cx) {
+            return;
+        }
+        // Split (batch 460) acts here too:
+        // a view toggle edits nothing.
+        if self.split_chord(ev, cx) {
             return;
         }
         let ks = &ev.keystroke;
@@ -24164,6 +24267,23 @@ impl Render for Shell {
             .fold(0.0f32, f32::max);
         let max_scroll_x = (widest + 32.0 - self.viewport.get().0).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
+        // Split pane (batch 460) clamps like
+        // the primary, against its own
+        // measured height: viewport_h is
+        // already the primary pane's actual
+        // height once split settles, so
+        // halving it again would shrink the
+        // lower pane on paper (Dot PR #479
+        // P2). Before the lower pane first
+        // paints, half the still-unsplit
+        // viewport is its height.
+        let split_pane_h = self
+            .split_bounds
+            .get()
+            .map(|bounds| f32::from(bounds.size.height))
+            .unwrap_or(viewport_h / 2.0);
+        let split_max_scroll = (total_h - split_pane_h).max(0.0);
+        self.split_scroll_y = self.split_scroll_y.clamp(0.0, split_max_scroll);
         let pages = visible_pages(&offsets, &heights, self.scroll_y, viewport_h);
         let first_visible = pages.first().copied().unwrap_or(0);
         let zoom_label = if self.fit {
@@ -24251,6 +24371,19 @@ impl Render for Shell {
             let d = self.doc.borrow();
             (0..d.page_count()).map(|p| d.page_size(p)).collect()
         };
+        // Split pane scenes (batch 460): the
+        // pages at the lower pane's own
+        // scroll offset, extracted only
+        // while split stands.
+        let split_scenes: Vec<(usize, f32, std::sync::Arc<wc_bridge::page_scene::PageScene>)> =
+            if self.split_view {
+                visible_pages(&offsets, &heights, self.split_scroll_y, split_pane_h)
+                    .iter()
+                    .filter_map(|&p| self.doc.borrow_mut().scene(p).map(|s| (p, offsets[p], s)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
         // Find bar truthfulness on every repaint: an edit
         // outside the bar (typing in the page, undo) fences
         // the matches stale — refresh them; the count label
@@ -24288,6 +24421,14 @@ impl Render for Shell {
         let scroll_y = self.scroll_y;
         let scroll_x = self.scroll_x;
         let doc = self.doc.clone();
+        let split_view = self.split_view;
+        let split_scroll_y = self.split_scroll_y;
+        let split_bounds = self.split_bounds.clone();
+        let split_painter = self.painter.clone();
+        let split_doc = self.doc.clone();
+        let split_page_sizes = page_sizes.clone();
+        let split_selection_rects = selection_rects.clone();
+        let split_caret_rect = caret_rect;
 
         // Every control is a real accessible button (batch
         // 15): role + name + tooltip + shortcut for assistive
@@ -37394,6 +37535,12 @@ LinksMode::AutoCorrect => {
             }))
             .child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(
+                div()
                     .id("document-canvas")
                     .role(Role::Document)
                     .aria_label(format!(
@@ -37647,6 +37794,174 @@ LinksMode::AutoCorrect => {
                         )
                         .size_full(),
                     ),
+                    )
+                    .children(split_view.then(|| {
+                        div()
+                            .id("split-canvas")
+                            .role(Role::Document)
+                            .aria_label("Split pane, same document".to_string())
+                            .flex_1()
+                            .overflow_hidden()
+                            .border_t_2()
+                            .border_color(rgb(palette::FOCUS_RING))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, ev: &MouseDownEvent, window, cx| {
+                                    // Clicking the lower pane
+                                    // activates it: swap the
+                                    // panes' scroll offsets
+                                    // and place the caret at
+                                    // the click, translated
+                                    // into upper-pane
+                                    // coordinates, so editing
+                                    // continues up top at
+                                    // that place (batch 460).
+                                    let mut ev = ev.clone();
+                                    if let (Some(split), Some(primary)) =
+                                        (s.split_bounds.get(), s.canvas_bounds.get())
+                                    {
+                                        ev.position.y -= split.origin.y - primary.origin.y;
+                                    }
+                                    std::mem::swap(&mut s.scroll_y, &mut s.split_scroll_y);
+                                    s.on_mouse_down(&ev, window, cx)
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                |s, ev: &MouseMoveEvent, window, cx| {
+                                    let mut ev = ev.clone();
+                                    if let (Some(split), Some(primary)) =
+                                        (s.split_bounds.get(), s.canvas_bounds.get())
+                                    {
+                                        ev.position.y -= split.origin.y - primary.origin.y;
+                                    }
+                                    s.on_mouse_move(&ev, window, cx)
+                                },
+                            ))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|s, _: &MouseUpEvent, _, _| s.on_mouse_up()),
+                            )
+                            .on_scroll(cx.listener(
+                                move |s, ev: &ScrollEvent, _, cx| {
+                                    if ev.modifiers.control
+                                        || ev.modifiers.alt
+                                        || ev.modifiers.platform
+                                    {
+                                        return;
+                                    }
+                                    let delta = ev.delta.pixel_delta(px(20.0));
+                                    if ev.modifiers.shift {
+                                        s.scroll_x -=
+                                            f32::from(delta.y) + f32::from(delta.x);
+                                    } else {
+                                        s.split_scroll_y -= f32::from(delta.y);
+                                        s.scroll_x -= f32::from(delta.x);
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                            .child(
+                                gpui::canvas(
+                                    move |_, _, _| {},
+                                    move |bounds, _, window, cx| {
+                                        split_bounds.set(Some(bounds));
+                                        let mut painter = split_painter.borrow_mut();
+                                        painter.flush_drops(cx);
+                                        for (page, off, scene) in &split_scenes {
+                                            let (pw, ph) = split_page_sizes[*page];
+                                            let x = bounds.origin.x
+                                                + px(((f32::from(bounds.size.width)
+                                                    - pw * zoom)
+                                                    / 2.0)
+                                                    .max(16.0)
+                                                    - scroll_x);
+                                            let y =
+                                                bounds.origin.y + px(off - split_scroll_y);
+                                            window.paint_quad(fill(
+                                                Bounds {
+                                                    origin: point(x + px(3.0), y + px(3.0)),
+                                                    size: size(px(pw * zoom), px(ph * zoom)),
+                                                },
+                                                rgb(0x111111),
+                                            ));
+                                            window.paint_quad(fill(
+                                                Bounds {
+                                                    origin: point(x, y),
+                                                    size: size(px(pw * zoom), px(ph * zoom)),
+                                                },
+                                                rgb(paper_rgb),
+                                            ));
+                                            for (sel_page, r) in &split_selection_rects {
+                                                if sel_page == page {
+                                                    window.paint_quad(fill(
+                                                        Bounds {
+                                                            origin: point(
+                                                                x + px(r.x * zoom),
+                                                                y + px(r.y * zoom),
+                                                            ),
+                                                            size: size(
+                                                                px(r.w * zoom),
+                                                                px(r.h * zoom),
+                                                            ),
+                                                        },
+                                                        rgba(0x2f6fed55),
+                                                    ));
+                                                }
+                                            }
+                                            let page_no = *page;
+                                            let doc = split_doc.clone();
+                                            let mut slot_source =
+                                                move |slot: &wc_bridge::page_scene::RasterSlot,
+                                                      scale: f32|
+                                                      -> Option<SlotRaster> {
+                                                    doc.borrow()
+                                                        .slot_raster(page_no, slot, scale)
+                                                        .map(|(width, height, bgra)| {
+                                                            SlotRaster {
+                                                                width,
+                                                                height,
+                                                                bgra,
+                                                            }
+                                                        })
+                                                };
+                                            painter.paint_scene(
+                                                window,
+                                                cx,
+                                                scene,
+                                                PaintTarget {
+                                                    doc_id,
+                                                    paint_generation,
+                                                    page: *page,
+                                                    origin: point(x, y),
+                                                    scale: zoom,
+                                                },
+                                                &mut slot_source,
+                                            );
+                                            if caret_visible
+                                                && let Some((caret_page, r)) =
+                                                    &split_caret_rect
+                                                && caret_page == page
+                                            {
+                                                window.paint_quad(fill(
+                                                    Bounds {
+                                                        origin: point(
+                                                            x + px(r.x * zoom),
+                                                            y + px(r.y * zoom),
+                                                        ),
+                                                        size: size(
+                                                            px((r.w * zoom).max(2.0)),
+                                                            px(r.h * zoom),
+                                                        ),
+                                                    },
+                                                    rgb(0x1a73e8),
+                                                ));
+                                            }
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            )
+                    })),
             )
             .child(
                 div()
@@ -50703,7 +51018,6 @@ mod tests {
             // and save nothing behind the panel.
             "ctrl-alt-x",
             "ctrl-alt-z",
-            "ctrl-alt-s",
         ] {
             // Sentinel: the guard itself must
             // set the refusal status each time —
@@ -50878,7 +51192,6 @@ mod tests {
             "ctrl-alt-shift-m",
             "ctrl-m",
             "ctrl-shift-m",
-            "ctrl-alt-s",
             "ctrl-alt-z",
             "ctrl-alt-y",
             "ctrl-alt-c",
@@ -51071,7 +51384,6 @@ mod tests {
             "ctrl-alt-m",
             "ctrl-alt-x",
             "ctrl-alt-z",
-            "ctrl-alt-s",
             "ctrl-alt-k",
             "ctrl-b",
         ] {
@@ -51674,7 +51986,6 @@ mod tests {
             "ctrl-alt-c",
             "ctrl-alt-a",
             "ctrl-alt-z",
-            "ctrl-alt-s",
             "alt-backspace",
             "alt-enter",
             "shift-enter",
@@ -51925,7 +52236,7 @@ mod tests {
         );
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         cx.run_until_parked();
-        for key in ["ctrl-alt-z", "ctrl-alt-s", "ctrl-alt-shift-e", "alt-escape"] {
+        for key in ["ctrl-alt-z", "ctrl-alt-shift-e", "alt-escape"] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -60537,7 +60848,6 @@ mod tests {
             "ctrl-alt-a",
             "ctrl-alt-b",
             "ctrl-alt-u",
-            "ctrl-alt-s",
             "ctrl-alt-l",
             "ctrl-alt-e",
             "ctrl-alt-j",
@@ -79925,7 +80235,8 @@ mod tests {
         });
 
         // Held repeat and the inexact
-        // Ctrl+Alt+S report nothing.
+        // Alt+S report nothing (Ctrl+Alt+S
+        // is Split since batch 460).
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         let keystroke = gpui::Keystroke::parse("ctrl-alt-shift-s").unwrap();
         cx.update(|window, cx| {
@@ -79939,7 +80250,7 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-alt-s");
+        cx.simulate_keystrokes("alt-s");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.status, "sentinel", "held/inexact report nothing");
@@ -80396,6 +80707,220 @@ mod tests {
                 .borrow_mut()
                 .run("readAloud.stop", serde_json::json!({}))
                 .unwrap();
+        });
+    }
+
+
+    /// Batch 460: Ctrl+Alt+S Split
+    /// (Word; engine view.split). The
+    /// chord toggles a second pane under
+    /// the canvas at its own scroll
+    /// offset: deliberate press only,
+    /// held/inexact inert, document
+    /// exact, behind an open comments
+    /// panel it acts with the panel
+    /// intact, and clicking the lower
+    /// pane swaps the panes' scroll
+    /// offsets so editing continues in
+    /// the upper pane at the click.
+    #[gpui::test]
+    fn ctrl_alt_s_split_chord(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        let long = (0..200)
+            .map(|i| format!("Line {i} of the split fixture document."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text(&long),
+                "batch460".into(),
+            )));
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // First press splits, starting at
+        // the upper pane's offset; the
+        // lower pane then stands at its
+        // own offset without moving the
+        // upper.
+        cx.simulate_keystrokes("ctrl-alt-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.split_view, "split on");
+            assert_eq!(
+                shell.status,
+                "Split view on \u{2014} lower pane scrolls independently; click it to edit there"
+            );
+            assert_eq!(shell.split_scroll_y, shell.scroll_y, "starts together");
+            assert!(!shell.doc.borrow().dirty(), "split dirties nothing");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "split bumps no revision"
+            );
+        });
+        view.update(cx, |shell, cx| {
+            shell.split_scroll_y = 600.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_y, 0.0, "upper pane unmoved");
+            assert_eq!(shell.split_scroll_y, 600.0, "lower pane at its offset");
+            assert!(shell.split_bounds.get().is_some(), "lower pane painted");
+        });
+
+        // A real wheel event over the
+        // lower pane moves only it.
+        let wheel_at = view.read_with(cx, |shell, _| {
+            let bounds = shell.split_bounds.get().expect("split bounds");
+            point(
+                bounds.origin.x + bounds.size.width / 2.0,
+                bounds.origin.y + bounds.size.height / 2.0,
+            )
+        });
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: wheel_at,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_y, 0.0, "wheel leaves upper pane");
+            assert_eq!(shell.split_scroll_y, 720.0, "wheel scrolls lower pane");
+        });
+
+        // The lower clamp stands against
+        // the pane's measured height, not
+        // half of it (Dot PR #479 P2): at
+        // the document end the offset is
+        // total height minus the full
+        // lower pane.
+        view.update(cx, |shell, cx| {
+            shell.split_scroll_y = 1.0e9;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let (_, _, total_h) = shell.page_offsets(shell.effective_zoom());
+            let pane_h = f32::from(
+                shell
+                    .split_bounds
+                    .get()
+                    .expect("split bounds")
+                    .size
+                    .height,
+            );
+            assert!(
+                (shell.split_scroll_y - (total_h - pane_h).max(0.0)).abs() < 1.0,
+                "lower clamp {} vs total {total_h} pane {pane_h}",
+                shell.split_scroll_y
+            );
+        });
+        view.update(cx, |shell, cx| {
+            shell.split_scroll_y = 600.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Clicking the lower pane swaps
+        // the offsets: the clicked place
+        // becomes the upper pane's, the
+        // former upper offset goes below.
+        let click = view.read_with(cx, |shell, _| {
+            let bounds = shell.split_bounds.get().expect("split bounds");
+            point(
+                bounds.origin.x + bounds.size.width / 2.0,
+                bounds.origin.y + px(60.0),
+            )
+        });
+        cx.simulate_mouse_down(click, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(click, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.split_scroll_y, 0.0, "former upper offset below");
+            assert!(shell.scroll_y > 0.0, "clicked place now up top");
+            assert!(
+                shell.doc.borrow().paragraph_text().starts_with("Line ")
+                    && !shell
+                        .doc
+                        .borrow()
+                        .paragraph_text()
+                        .starts_with("Line 0 "),
+                "caret landed at the click: {}",
+                shell.doc.borrow().paragraph_text()
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "click bumps no revision"
+            );
+        });
+
+        // Second press unsplits; held
+        // repeat and inexact Alt+S toggle
+        // nothing.
+        cx.simulate_keystrokes("ctrl-alt-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.split_view, "split off");
+            assert_eq!(shell.status, "Split view off");
+        });
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let keystroke = gpui::Keystroke::parse("ctrl-alt-s").unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "sentinel", "held/inexact toggle nothing");
+            assert!(!shell.split_view, "held/inexact keep split off");
+        });
+
+        // Behind an open comments panel
+        // with the document focused, the
+        // chord acts and the panel stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-s");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.split_view, "split acts behind the panel");
+            assert!(shell.comments_panel.is_some(), "panel stands");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "split behind panel bumps no revision"
+            );
         });
     }
 
