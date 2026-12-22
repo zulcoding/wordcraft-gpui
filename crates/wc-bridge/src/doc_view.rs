@@ -39502,6 +39502,8 @@ mod tests {
         assert_eq!(v.format_state().character_position, Some(-3.0));
         v.set_paragraph_selection_bytes(6, 10);
         assert_eq!(v.format_state().character_position, Some(0.0));
+        v.set_paragraph_selection_bytes(5, 6);
+        let separator_position = v.format_state().character_position;
         v.set_paragraph_selection_bytes(0, 10);
         assert_eq!(v.format_state().character_position, None);
         assert_eq!(v.paragraph_selection_bytes(), (0, 10));
@@ -39510,6 +39512,9 @@ mod tests {
         assert_eq!(v.format_state().character_position, Some(1.0));
         assert_eq!(v.paragraph_selection_bytes(), (0, 10));
         assert_eq!(v.body_text(), "alpha beta");
+        v.set_paragraph_selection_bytes(5, 6);
+        assert_eq!(v.format_state().character_position, Some(1.0));
+        v.set_paragraph_selection_bytes(0, 10);
         v.undo().unwrap();
         assert_eq!(v.paragraph_selection_bytes(), (0, 10));
         assert_eq!(v.body_text(), "alpha beta");
@@ -39518,11 +39523,15 @@ mod tests {
         assert_eq!(v.format_state().character_position, Some(-3.0));
         v.set_paragraph_selection_bytes(6, 10);
         assert_eq!(v.format_state().character_position, Some(0.0));
+        v.set_paragraph_selection_bytes(5, 6);
+        assert_eq!(v.format_state().character_position, separator_position);
         v.set_paragraph_selection_bytes(0, 10);
         assert_eq!(v.format_state().character_position, None);
         v.redo().unwrap();
         assert_eq!(v.paragraph_selection_bytes(), (0, 10));
         assert_eq!(v.body_text(), "alpha beta");
+        assert_eq!(v.format_state().character_position, Some(1.0));
+        v.set_paragraph_selection_bytes(5, 6);
         assert_eq!(v.format_state().character_position, Some(1.0));
         v.set_paragraph_selection_bytes(8, 8);
         assert!(v.set_character_position(6.0).unwrap());
@@ -39543,6 +39552,42 @@ mod tests {
         assert!(v.set_character_position(0.0).is_err());
         assert!(v.set_character_position(1.0).is_err());
         assert_eq!(v.content_revision(), revision);
+    }
+
+    #[test]
+    fn character_position_history_traversal() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "position".into());
+        v.set_paragraph_selection_bytes(0, 10);
+        let assert_state = |v: &mut DocumentView, expected| {
+            assert_eq!(v.format_state().character_position, Some(expected));
+            assert_eq!(v.paragraph_selection_bytes(), (0, 10));
+            assert_eq!(v.body_text(), "alpha beta");
+        };
+
+        assert_state(&mut v, 0.0);
+        assert!(v.set_character_position(3.0).unwrap());
+        assert_state(&mut v, 3.0);
+        assert!(v.set_character_position(-1.0).unwrap());
+        assert_state(&mut v, -1.0);
+        v.undo().unwrap();
+        assert_state(&mut v, 3.0);
+        v.undo().unwrap();
+        assert_state(&mut v, 0.0);
+        v.redo().unwrap();
+        assert_state(&mut v, 3.0);
+        v.redo().unwrap();
+        assert_state(&mut v, -1.0);
+
+        v.undo().unwrap();
+        assert_state(&mut v, 3.0);
+        assert!(v.can_redo());
+        assert!(v.set_character_position(6.0).unwrap());
+        assert_state(&mut v, 6.0);
+        assert!(!v.can_redo());
+        v.redo().unwrap();
+        assert_state(&mut v, 6.0);
     }
 
     #[test]
