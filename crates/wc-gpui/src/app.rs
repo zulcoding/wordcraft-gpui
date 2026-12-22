@@ -76804,11 +76804,22 @@ mod tests {
             assert_eq!(s.doc.borrow().body_text(), "ab");
             assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 2));
         });
+        let snapshot = |s: &Shell| {
+            let doc = s.doc.borrow();
+            let state = doc.phonetic_state();
+            (
+                doc.content_revision(),
+                (state.base, state.ruby, state.existing),
+                doc.body_text(),
+                doc.paragraph_selection_bytes(),
+                s.phonetic_field.clone(),
+                s.font_menu,
+                s.status.clone(),
+            )
+        };
+        let before = view.read_with(cx, |s, _| snapshot(s));
         click(cx, "phonetic-apply", modified);
-        assert_eq!(
-            view.read_with(cx, |s, _| s.font_menu),
-            Some(FontMenu::Phonetic)
-        );
+        assert_eq!(view.read_with(cx, |s, _| snapshot(s)), before);
         click(cx, "phonetic-apply", normal);
         assert_eq!(
             view.read_with(cx, |s, _| s.doc.borrow().phonetic_state().ruby),
@@ -76836,6 +76847,9 @@ mod tests {
             "cd"
         );
         click(cx, "toolbar-Ph", normal);
+        let before = view.read_with(cx, |s, _| snapshot(s));
+        click(cx, "phonetic-remove", modified);
+        assert_eq!(view.read_with(cx, |s, _| snapshot(s)), before);
         click(cx, "phonetic-remove", normal);
         assert!(!view.read_with(cx, |s, _| s.doc.borrow().phonetic_state().existing));
         view.update(cx, |s, cx| {

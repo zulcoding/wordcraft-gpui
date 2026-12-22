@@ -21116,7 +21116,16 @@ impl DocumentView {
                 return Err(refusal);
             }
         }
-        let ruby = ruby.map(str::trim).filter(|s| !s.is_empty());
+        // Match the engine: filter first, limit Unicode characters, then trim.
+        let ruby = ruby.map(|text| {
+            text.chars()
+                .filter(|c| !c.is_control() && *c != wordcraft_engine::doc::para::OBJ)
+                .take(255)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        });
+        let ruby = ruby.as_deref().filter(|s| !s.is_empty());
         if (!state.existing && ruby.is_none())
             || (state.existing && ruby == Some(state.ruby.as_str()))
         {
@@ -39031,15 +39040,98 @@ mod tests {
         assert_eq!(v.content_revision(), revision);
         assert_eq!(v.body_text(), "ab");
 
+        // why_disabled uses document-wide protection facts for this command, not the
+        // queried range. A selection-specific refusal_at boundary cannot be isolated;
+        // this covers the reachable global refusal, including a canonical no-op.
         let mut v = DocumentView::from_document(Document::from_text("ab"), "protected-ruby".into());
         v.set_paragraph_selection_bytes(0, 2);
         assert!(v.set_phonetic(Some("x")).unwrap());
         v.session.doc.settings.protection = Some("readOnly".into());
+        let end = wordcraft_engine::doc::para::OBJ.len_utf8();
+        v.set_paragraph_selection_bytes(end, end);
         let revision = v.content_revision();
-        assert!(v.set_phonetic(Some("x")).is_err());
+        assert!(v.set_phonetic(Some("x\u{1}")).is_err());
         assert!(v.set_phonetic(None).is_err());
         assert_eq!(v.content_revision(), revision);
         assert_eq!(v.phonetic_state().ruby, "x");
+    }
+
+    #[test]
+    fn phonetic_canonical_noops_and_history() {
+        use wordcraft_engine::doc::Document;
+
+        let mut v = DocumentView::from_document(Document::from_text("ab"), "ruby".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let long = "漢".repeat(255);
+        assert!(v.set_phonetic(Some(&long)).unwrap());
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        assert!(!v.set_phonetic(Some(&format!("{long}x"))).unwrap());
+        assert!(
+            !v.set_phonetic(Some(&format!("\u{1}\u{fffc}{long}")))
+                .unwrap()
+        );
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        assert!(v.set_phonetic(Some("changed\u{1}\u{fffc} ")).unwrap());
+        assert_eq!(v.phonetic_state().ruby, "changed");
+        assert!(v.set_phonetic(Some("\u{1}\u{fffc} ")).unwrap());
+
+        let check = |v: &DocumentView, existing, ruby: &str, selection| {
+            let state = v.phonetic_state();
+            assert_eq!(
+                (state.base.as_str(), state.ruby.as_str(), state.existing),
+                ("ab", ruby, existing)
+            );
+            assert_eq!(v.body_text(), "ab");
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+        };
+        let object = (0, wordcraft_engine::doc::para::OBJ.len_utf8());
+        check(&v, false, "", (0, 2));
+        v.undo().unwrap();
+        check(&v, true, "changed", object);
+        v.undo().unwrap();
+        check(&v, true, &long, object);
+        v.undo().unwrap();
+        check(&v, false, "", (0, 2));
+        v.redo().unwrap();
+        check(&v, true, &long, object);
+        v.redo().unwrap();
+        check(&v, true, "changed", object);
+        v.redo().unwrap();
+        check(&v, false, "", (0, 2));
+    }
+
+    #[test]
+    fn phonetic_adjacent_objects_prefer_object_after_boundary() {
+        use wordcraft_engine::doc::Document;
+
+        let mut v = DocumentView::from_document(Document::from_text("abcd"), "ruby".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        assert!(v.set_phonetic(Some("first")).unwrap());
+        let w = wordcraft_engine::doc::para::OBJ.len_utf8();
+        v.set_paragraph_selection_bytes(w, w + 2);
+        assert!(v.set_phonetic(Some("second")).unwrap());
+        v.set_paragraph_selection_bytes(w, w);
+        assert_eq!(v.phonetic_state().base, "cd");
+        assert!(v.set_phonetic(Some("edited")).unwrap());
+        v.set_paragraph_selection_bytes(0, 0);
+        assert_eq!(v.phonetic_state().ruby, "first");
+        assert_eq!(v.phonetic_state().base, "ab");
+        assert!(v.set_phonetic(Some("first-edited")).unwrap());
+        v.set_paragraph_selection_bytes(w, 2 * w);
+        assert_eq!(v.phonetic_state().base, "cd");
+        assert_eq!(v.phonetic_state().ruby, "edited");
+        v.set_paragraph_selection_bytes(2 * w, 2 * w);
+        assert_eq!(v.phonetic_state().ruby, "edited");
+        assert!(v.set_phonetic(None).unwrap());
+        v.set_paragraph_selection_bytes(0, w);
+        assert_eq!(v.phonetic_state().ruby, "first-edited");
+        assert_eq!(v.phonetic_state().base, "ab");
+        assert_eq!(v.body_text(), "abcd");
+        assert!(v.set_phonetic(None).unwrap());
+        assert_eq!(v.body_text(), "abcd");
+        assert!(!v.phonetic_state().existing);
     }
 
     #[test]
