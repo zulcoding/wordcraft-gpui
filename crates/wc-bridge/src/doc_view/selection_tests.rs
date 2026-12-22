@@ -1354,6 +1354,47 @@ fn column_selection_mode_block_rows_and_rects() {
 }
 
 #[test]
+fn extend_selection_grows_word_sentence_paragraph_document() {
+    // Batch 429: F8's bridge act. Each press
+    // grows the selection one unit — word,
+    // sentence, paragraph, document — and a
+    // further press at the whole document
+    // stands. Pure navigation: revision and
+    // dirty stand exact throughout.
+    let mut v = view("Alpha beta. Gamma delta.\nEpsilon zeta.");
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..7 {
+        nav(&mut v, "caret.right", false);
+    }
+    let revision = v.content_revision();
+    let mut grown = Vec::new();
+    for _ in 0..4 {
+        v.extend_selection().unwrap();
+        grown.push(v.selected_text());
+    }
+    assert!(grown[0].contains("beta"), "word first: {grown:?}");
+    assert!(
+        grown[1].contains("Alpha") && grown[1].contains("beta"),
+        "then the sentence: {grown:?}"
+    );
+    assert!(
+        grown[2].contains("Gamma") && !grown[2].contains("Epsilon"),
+        "then the paragraph: {grown:?}"
+    );
+    assert!(
+        grown[3].contains("Alpha") && grown[3].contains("Epsilon"),
+        "then the document: {grown:?}"
+    );
+    for pair in grown.windows(2) {
+        assert!(pair[1].len() > pair[0].len(), "each press grows: {grown:?}");
+    }
+    v.extend_selection().unwrap();
+    assert_eq!(v.selected_text(), grown[3], "whole document stands");
+    assert_eq!(v.content_revision(), revision, "pure navigation");
+    assert!(!v.dirty(), "pure navigation");
+}
+
+#[test]
 fn zero_width_column_block_copy_cut_keep_standing_copy() {
     // Batch 428 (Dot PR #446 P3): column mode at
     // the left edge, Down once, no horizontal
