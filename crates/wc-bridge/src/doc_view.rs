@@ -30396,6 +30396,50 @@ impl DocumentView {
         self.run_formatting_changed("para.reset", serde_json::json!({}))
     }
 
+    /// Paragraph arrow acts (batch 436,
+    /// Word Alt+Shift+Arrow, Ctrl+Shift+
+    /// Arrow on macOS): move the selected
+    /// paragraphs up/down past their
+    /// neighbour, promote/demote them one
+    /// outline level (list level, heading
+    /// level, or body text to the heading
+    /// level above it). The engine declares
+    /// all four commands on those chords,
+    /// but the shell never wired them —
+    /// Alt+Shift+Left/Right even fell into
+    /// word-left/right selection. The
+    /// refusal is asked first (the batch-85
+    /// rule), so a protected target refuses
+    /// before the run can clear the
+    /// AutoCorrect continuation or the redo
+    /// stack. Moving past the top or
+    /// bottom, promoting heading 1, and
+    /// demoting body text refuse by name
+    /// from the engine and edit nothing. Repeat-by-design like
+    /// Ctrl+M indent; one undo step each.
+    fn paragraph_arrow(&mut self, command: &str) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run_landed(command)
+    }
+
+    pub fn move_paragraph_up(&mut self) -> Result<bool, String> {
+        self.paragraph_arrow("para.moveUp")
+    }
+
+    pub fn move_paragraph_down(&mut self) -> Result<bool, String> {
+        self.paragraph_arrow("para.moveDown")
+    }
+
+    pub fn promote_paragraph(&mut self) -> Result<bool, String> {
+        self.paragraph_arrow("para.promote")
+    }
+
+    pub fn demote_paragraph(&mut self) -> Result<bool, String> {
+        self.paragraph_arrow("para.demote")
+    }
+
     /// Paragraph style of the caret paragraph (toolbar active
     /// state), style-resolved: an unstyled paragraph is
     /// `Normal`, a list item is `Other` (List Paragraph), and
@@ -36891,6 +36935,69 @@ mod tests {
             Ok(false),
             "reset of standing geometry is a no-op"
         );
+    }
+
+    #[test]
+    fn paragraph_arrow_move_promote_demote() {
+        // Batch 436: Alt+Shift+Arrow paragraph
+        // acts. Move swaps whole paragraphs and
+        // the selection follows; the ends refuse
+        // by name and edit nothing. Promote body
+        // text takes the heading level above it,
+        // demote steps it back down, and the
+        // end steps refuse without bumping
+        // the revision.
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("one\ntwo\nthree"), "batch436".into());
+        v.nav("caret.docStart", false).unwrap();
+        let revision = v.content_revision();
+        let err = v.move_paragraph_up().unwrap_err();
+        assert!(err.contains("top"), "refusal names itself: {err}");
+        assert_eq!(v.body_text(), "one\ntwo\nthree");
+        assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+
+        assert_eq!(v.move_paragraph_down(), Ok(true), "one moves down");
+        assert_eq!(v.body_text(), "two\none\nthree");
+        assert_eq!(v.move_paragraph_down(), Ok(true), "selection follows");
+        assert_eq!(v.body_text(), "two\nthree\none");
+        let err = v.move_paragraph_down().unwrap_err();
+        assert!(err.contains("bottom"), "refusal names itself: {err}");
+        assert_eq!(v.body_text(), "two\nthree\none");
+        assert_eq!(v.move_paragraph_up(), Ok(true));
+        assert_eq!(v.body_text(), "two\none\nthree");
+        v.undo().expect("one undo step per move");
+        assert_eq!(v.body_text(), "two\nthree\none");
+
+        // Promote/demote: caret in "three"
+        // (body text, no heading above, so
+        // promote takes heading 1), demote
+        // steps to heading 2, promote back.
+        // The ends refuse by name.
+        v.nav("caret.docStart", false).unwrap();
+        v.nav("caret.paraDown", false).unwrap();
+        assert_eq!(v.para_style(), ParaStyle::Normal, "body text first");
+        let revision = v.content_revision();
+        let err = v.demote_paragraph().unwrap_err();
+        assert!(
+            err.contains("nothing to demote"),
+            "refusal names itself: {err}"
+        );
+        assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+        assert_eq!(v.promote_paragraph(), Ok(true), "promote to heading 1");
+        assert_eq!(v.para_style(), ParaStyle::Heading1);
+        assert_eq!(v.demote_paragraph(), Ok(true), "demote to heading 2");
+        assert_eq!(v.para_style(), ParaStyle::Heading2);
+        assert_eq!(v.promote_paragraph(), Ok(true), "promote back");
+        assert_eq!(v.para_style(), ParaStyle::Heading1);
+        let revision = v.content_revision();
+        let err = v.promote_paragraph().unwrap_err();
+        assert!(
+            err.contains("nothing to promote"),
+            "refusal names itself: {err}"
+        );
+        assert_eq!(v.content_revision(), revision, "refusal bumps nothing");
+        assert_eq!(v.body_text(), "two\nthree\none", "text exact throughout");
     }
 
     #[test]
