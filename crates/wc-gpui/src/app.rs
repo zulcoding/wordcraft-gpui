@@ -8948,6 +8948,10 @@ struct Shell {
     /// held Ctrl+Shift+S must request none).
     save_as_prompts: usize,
     open_prompts: usize,
+    /// Window closes actually requested (batch 431
+    /// test seam: a dirty first Ctrl+W arms the
+    /// discard confirmation and requests none).
+    close_requests: usize,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     /// Focus before each press (batch 143/144):
@@ -9481,6 +9485,7 @@ impl Shell {
             markdown_confirmed: None,
             save_as_prompts: 0,
             open_prompts: 0,
+            close_requests: 0,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             press_focus_restore: Vec::new(),
@@ -20910,6 +20915,19 @@ impl Shell {
                     self.new_document(cx);
                     return;
                 }
+                // Close (Word: Ctrl+W and Ctrl+F4,
+                // batch 431): the window close
+                // guard's own act. Deliberate — a
+                // held repeat would arm and then
+                // confirm the discard by itself.
+                // Ctrl+Shift+W above stays underline
+                // words, plain F4 stays repeat, and
+                // the panel guard makes both wait
+                // for Esc behind an open panel.
+                "w" | "f4" if !extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.close_document(window, cx);
+                    return;
+                }
                 // Open (Word: Ctrl+O and Ctrl+F12,
                 // batch 398): the toolbar Open act,
                 // discard guard and picker pin
@@ -22019,6 +22037,32 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Close the window (Word: Ctrl+W / Ctrl+F4,
+    /// batch 431): the engine declares file.close
+    /// on both chords, but the shell never wired
+    /// them, so they did nothing in the document —
+    /// the platform close button was the only
+    /// route. The discard guard is the window
+    /// close guard's own (DiscardAction::Close):
+    /// a dirty document arms the confirmation and
+    /// stays, a second deliberate press discards,
+    /// and an edit after arming re-arms. Consent
+    /// armed for Open/New/Recover never closes.
+    fn close_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let doc = self.doc.borrow();
+            if !discard_allowed(&doc, &self.confirm_discard, DiscardAction::Close) {
+                self.status =
+                    "Unsaved changes — Ctrl+S to save, or press Ctrl+W again to discard".into();
+                cx.notify();
+                return;
+            }
+        }
+        *self.confirm_discard.borrow_mut() = None;
+        self.close_requests += 1;
+        window.remove_window();
     }
 
     /// Ctrl+N (batch 400): a blank untitled
@@ -76615,6 +76659,135 @@ mod tests {
             );
         });
         assert_eq!(selected(cx).1, revision, "guarded chord bumps no revision");
+    }
+
+    /// Batch 431: Ctrl+W / Ctrl+F4 close (Word;
+    /// the engine declares file.close on both).
+    /// A dirty document arms the window close
+    /// guard's own confirmation instead of
+    /// closing, a held repeat never confirms it,
+    /// an edit after arming re-arms, behind an
+    /// open panel both chords wait for Esc, and
+    /// only a second deliberate press closes.
+    #[gpui::test]
+    fn ctrl_w_ctrl_f4_close_with_discard_guard(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch431".into(),
+            )));
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                (
+                    shell.close_requests,
+                    shell.status.clone(),
+                    shell.doc.borrow().body_text(),
+                    shell.doc.borrow().dirty(),
+                )
+            })
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Dirty: the first press arms, closes
+        // nothing, and names the way out.
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        assert!(state(cx).3, "typed edit dirties the document");
+        cx.simulate_keystrokes("ctrl-w");
+        cx.run_until_parked();
+        let (closes, status, body, dirty) = state(cx);
+        assert_eq!(closes, 0, "dirty ctrl-w closes nothing");
+        assert!(
+            status.contains("press Ctrl+W again to discard"),
+            "status names the confirm: {status}"
+        );
+        assert_eq!(body, "alpha betaz", "armed close edits nothing");
+        assert!(dirty, "document stands dirty");
+
+        // A held repeat never confirms its own
+        // arm; Alt variants are not the chord.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        held(cx, "ctrl-w");
+        held(cx, "ctrl-f4");
+        for chord in ["ctrl-alt-w", "ctrl-alt-f4"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+        }
+        let (closes, status, _, _) = state(cx);
+        assert_eq!(closes, 0, "held/inexact close nothing");
+        assert_eq!(status, "sentinel", "held/inexact act on nothing");
+
+        // An edit after arming re-arms: Ctrl+F4
+        // arms again instead of discarding the
+        // newer edit under the older consent.
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f4");
+        cx.run_until_parked();
+        let (closes, status, body, _) = state(cx);
+        assert_eq!(closes, 0, "edit after arming re-arms");
+        assert!(
+            status.contains("press Ctrl+W again to discard"),
+            "re-arm names itself: {status}"
+        );
+        assert_eq!(body, "alpha betazy", "newer edit stands");
+
+        // Behind an open comments panel with the
+        // document focused, the chord waits for
+        // Esc like the other command chords —
+        // the armed consent does not leak past
+        // the draft.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-w");
+        cx.run_until_parked();
+        let (closes, status, _, _) = state(cx);
+        assert_eq!(closes, 0, "guarded chord closes nothing");
+        assert_eq!(
+            status, "Comments panel open — Esc closes it, then edit",
+            "ctrl-w waits for Esc"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "panel stands");
+        });
+
+        // Esc closes the panel; the deliberate
+        // second press now discards and closes.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-w");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, 1, "second deliberate press closes");
     }
 
     /// Batch 428 (Dot PR #446 P3): a zero-width
