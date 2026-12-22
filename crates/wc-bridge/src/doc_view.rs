@@ -33127,6 +33127,97 @@ impl DocumentView {
         ))
     }
 
+    /// Read Aloud (batch 459, Word
+    /// Ctrl+Alt+Space; engine
+    /// `review.readAloud`): start reading
+    /// from the caret (or the selection),
+    /// or pause/resume a reading of this
+    /// document already under way, and
+    /// report the player as one status
+    /// line plus whether it is playing.
+    /// The engine speaks through the
+    /// system's speech program on its
+    /// own worker; the shell has no
+    /// player window, so the summary
+    /// stands in for it and the shell
+    /// polls `read_aloud_status_summary`
+    /// while playing, so a worker that
+    /// stops — no speech program, or the
+    /// last sentence done — replaces
+    /// the playing line instead of
+    /// leaving it stale. Replacing the
+    /// document drops the session, which
+    /// stops the reading. No undo step,
+    /// no dirty flag, no content
+    /// revision; nothing to read is the
+    /// engine's error, named as-is.
+    pub fn read_aloud_summary(&mut self) -> Result<(String, bool), String> {
+        let result = self.run("review.readAloud", serde_json::json!({}))?;
+        Ok(Self::format_read_aloud(&result))
+    }
+
+    /// The standing Read Aloud player
+    /// as one status line plus whether
+    /// it is playing (batch 459, Dot PR
+    /// #478 P2): read-only engine
+    /// `readAloud.status`, so the shell
+    /// poll surfaces a terminal stop or
+    /// error without another start.
+    pub fn read_aloud_status_summary(&mut self) -> Result<(String, bool), String> {
+        let result = self.run("readAloud.status", serde_json::json!({}))?;
+        Ok(Self::format_read_aloud(&result))
+    }
+
+    fn format_read_aloud(result: &serde_json::Value) -> (String, bool) {
+        let state = result
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("stopped");
+        let index = result
+            .get("index")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let count = result
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let current = result
+            .get("current")
+            .and_then(|c| c.get("text"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let shown: String = if current.chars().count() > 80 {
+            format!("{}...", current.chars().take(77).collect::<String>())
+        } else {
+            current.to_string()
+        };
+        let error = result
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .map(|e| format!(" ({e})"))
+            .unwrap_or_default();
+        match state {
+            "playing" => (
+                format!(
+                    "Read Aloud: sentence {} of {count} \u{2014} \"{shown}\" (press again to pause)",
+                    index + 1
+                ),
+                true,
+            ),
+            "paused" => (
+                format!(
+                    "Read Aloud: paused at sentence {} of {count} \u{2014} \"{shown}\" (press again to resume){error}",
+                    index + 1
+                ),
+                false,
+            ),
+            _ if error.is_empty() && count > 0 && index >= count => {
+                (format!("Read Aloud: finished ({count} sentences)"), false)
+            }
+            _ => (format!("Read Aloud: stopped{error}"), false),
+        }
+    }
+
     /// The standing document view when it is one of
     /// the chord-bound three (batch 450); Web/Read
     /// read as `None`.
@@ -37489,6 +37580,56 @@ mod tests {
         assert_eq!(v.content_revision(), revision, "search bumps no revision");
         assert!(!v.dirty(), "search dirties nothing");
         assert_eq!(v.body_text(), "alpha beta");
+    }
+
+    #[test]
+    fn read_aloud_summary_starts_and_empty_refuses() {
+        // Batch 459: Ctrl+Alt+Space starts
+        // the engine player from the caret
+        // and reports sentence 1 of the
+        // queue; the start edits nothing,
+        // and a document with nothing to
+        // read names the engine's refusal.
+        // Only the synchronous first-press
+        // result is pinned: whether a
+        // second press pauses or restarts
+        // depends on the system's speech
+        // program, which CI may not have.
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(
+            Document::from_text("Cats purr. Dogs bark."),
+            "batch459".into(),
+        );
+        v.set_paragraph_selection_bytes(0, 0);
+        let revision = v.content_revision();
+        assert_eq!(
+            v.read_aloud_summary().unwrap(),
+            (
+                "Read Aloud: sentence 1 of 2 \u{2014} \"Cats purr.\" (press again to pause)"
+                    .to_string(),
+                true
+            )
+        );
+        assert_eq!(v.content_revision(), revision, "reading bumps no revision");
+        assert!(!v.dirty(), "reading dirties nothing");
+        assert_eq!(v.body_text(), "Cats purr. Dogs bark.");
+        // Stop the player so no speech
+        // worker outlives the fixture; the
+        // read-only status then reports the
+        // terminal state, not the stale
+        // playing line (Dot PR #478 P2).
+        v.run("readAloud.stop", serde_json::json!({})).unwrap();
+        assert_eq!(
+            v.read_aloud_status_summary().unwrap(),
+            ("Read Aloud: stopped".to_string(), false)
+        );
+
+        let mut empty = DocumentView::from_document(Document::from_text(""), "batch459".into());
+        let error = empty.read_aloud_summary().unwrap_err();
+        assert!(
+            error.contains("nothing to read"),
+            "empty document refusal named: {error}"
+        );
     }
 
     #[test]
