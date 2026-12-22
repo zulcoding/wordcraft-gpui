@@ -33037,6 +33037,123 @@ impl DocumentView {
         Ok(true)
     }
 
+    /// The outline Show Level standing (batch
+    /// 451): 1-9, or 0 for all levels.
+    pub fn outline_shown_level(&self) -> u8 {
+        self.session.view.outline.show_level
+    }
+
+    /// Whether Outline view shows only the first
+    /// line of body text (batch 451).
+    pub fn outline_first_line_only(&self) -> bool {
+        self.session.view.outline.first_line_only
+    }
+
+    /// How many headings stand collapsed in
+    /// Outline view (batch 451).
+    pub fn outline_collapsed_count(&self) -> usize {
+        self.session.view.outline.collapsed.len()
+    }
+
+    fn require_outline_view(&self) -> Result<(), String> {
+        if self.view_mode() == Some(ViewModeKind::Outline) {
+            Ok(())
+        } else {
+            Err("only in Outline view (Ctrl+Alt+O)".into())
+        }
+    }
+
+    /// Show Level in Outline view (batch 451,
+    /// engine `outline.showLevel1..9` /
+    /// `outline.showAll`, Word's Alt+Shift+1..9
+    /// and Alt+Shift+A): the engine declares
+    /// every chord, but the shell never wired
+    /// them, so they did nothing even in
+    /// Outline view. View state only — no undo
+    /// step, no dirty flag, no content revision
+    /// — but paragraphs hide and show, so the
+    /// layout refreshes and the paint generation
+    /// bumps; re-applying the standing level is
+    /// a no-op. Outside Outline view it refuses
+    /// by name. Returns whether it changed.
+    pub fn set_outline_show_level(&mut self, level: u8) -> Result<bool, String> {
+        self.require_outline_view()?;
+        if level > 9 {
+            return Err("outline level must be 1-9 or all".into());
+        }
+        // The engine's show_level also clears
+        // the collapsed set, so the standing
+        // level alone is not a no-op while a
+        // heading stands collapsed (Dot PR
+        // #470 R1 P2: collapse at show-all, then
+        // Alt+Shift+A must reopen it).
+        if self.session.view.outline.show_level == level
+            && self.session.view.outline.collapsed.is_empty()
+        {
+            return Ok(false);
+        }
+        let id = if level == 0 {
+            "outline.showAll".to_string()
+        } else {
+            format!("outline.showLevel{level}")
+        };
+        self.run(&id, serde_json::json!({}))?;
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(true)
+    }
+
+    /// Expand or collapse the heading at the
+    /// caret in Outline view (batch 451, engine
+    /// `outline.expand` / `outline.collapse`,
+    /// Word's Alt+Shift+= / Alt+Shift+-): view
+    /// state only, like Show Level above.
+    /// Returns whether the collapsed set moved.
+    pub fn outline_expand_collapse(&mut self, expand: bool) -> Result<bool, String> {
+        self.require_outline_view()?;
+        // Expand/collapse settle a standing
+        // Show Level into the collapsed set and
+        // reset it to all, so the level is part
+        // of the change oracle too.
+        let before = (
+            self.session.view.outline.show_level,
+            self.session.view.outline.collapsed.clone(),
+        );
+        let id = if expand {
+            "outline.expand"
+        } else {
+            "outline.collapse"
+        };
+        self.run(id, serde_json::json!({}))?;
+        let changed = (
+            self.session.view.outline.show_level,
+            self.session.view.outline.collapsed.clone(),
+        ) != before;
+        if changed {
+            self.layout = self.session.layout();
+            self.paint_generation += 1;
+        }
+        Ok(changed)
+    }
+
+    /// Toggle Show First Line Only in Outline
+    /// view (batch 451, engine
+    /// `outline.firstLineOnly`, Word's
+    /// Alt+Shift+L off macOS): view state only,
+    /// like Show Level above. Returns the state
+    /// as it now stands.
+    pub fn toggle_outline_first_line_only(&mut self) -> Result<bool, String> {
+        self.require_outline_view()?;
+        let out = self.run("outline.firstLineOnly", serde_json::json!({}))?;
+        let value = out
+            .get("value")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.session.view.outline.first_line_only);
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(value)
+    }
+
     // --- Forms (batch 32): the engine's `developer.*`
     // content controls — insert each kind, properties,
     // the control at the caret, tick a check box,
@@ -37691,6 +37808,72 @@ mod tests {
         assert_eq!(v.content_revision(), revision, "switch bumps no revision");
         assert_eq!(v.body_text(), "alpha beta", "switch edits no text");
         assert!(!v.dirty(), "switch dirties nothing");
+    }
+
+    /// Batch 451: outline chords through the
+    /// bridge — Show Level, expand/collapse,
+    /// and first-line-only act only in Outline
+    /// view, refuse by name outside it, and
+    /// never touch content, revision, or dirty.
+    #[test]
+    fn outline_show_level_expand_collapse_first_line() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(
+            Document::from_text("Title\nbody line"),
+            "batch451".into(),
+        );
+        v.set_paragraph_selection_bytes(0, 0);
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        let revision = v.content_revision();
+        let body = v.body_text();
+        // Outside Outline view every act refuses
+        // by name and changes nothing.
+        for result in [
+            v.set_outline_show_level(1).map(|_| ()),
+            v.outline_expand_collapse(false).map(|_| ()),
+            v.toggle_outline_first_line_only().map(|_| ()),
+        ] {
+            assert!(
+                result.unwrap_err().contains("only in Outline view"),
+                "refusal names the view"
+            );
+        }
+        assert_eq!(v.outline_shown_level(), 0);
+        v.set_view_mode(ViewModeKind::Outline).unwrap();
+        assert!(v.set_outline_show_level(1).unwrap());
+        assert_eq!(v.outline_shown_level(), 1);
+        assert!(
+            !v.set_outline_show_level(1).unwrap(),
+            "re-apply no-ops"
+        );
+        assert!(v.set_outline_show_level(0).unwrap(), "show all");
+        assert_eq!(v.outline_shown_level(), 0);
+        // Caret in the heading: collapse hides
+        // what is under it, expand restores.
+        v.set_paragraph_selection_bytes(0, 0);
+        assert!(v.outline_expand_collapse(false).unwrap());
+        assert_eq!(v.outline_collapsed_count(), 1);
+        assert!(v.outline_expand_collapse(true).unwrap());
+        assert_eq!(v.outline_collapsed_count(), 0);
+        // Collapse at show-all, then Show All
+        // again: the level already stands at 0,
+        // but the collapsed heading must reopen
+        // (Dot PR #470 R1 P2).
+        v.set_paragraph_selection_bytes(0, 0);
+        assert!(v.outline_expand_collapse(false).unwrap());
+        assert_eq!(v.outline_collapsed_count(), 1);
+        assert_eq!(v.outline_shown_level(), 0);
+        assert!(v.set_outline_show_level(0).unwrap(), "show all reopens");
+        assert_eq!(v.outline_collapsed_count(), 0);
+        assert!(
+            !v.set_outline_show_level(0).unwrap(),
+            "show all no-ops once open"
+        );
+        assert!(v.toggle_outline_first_line_only().unwrap());
+        assert!(v.outline_first_line_only());
+        assert!(!v.toggle_outline_first_line_only().unwrap());
+        assert_eq!(v.content_revision(), revision, "view bumps no revision");
+        assert_eq!(v.body_text(), body, "view edits no text");
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
