@@ -20908,6 +20908,168 @@ impl DocumentView {
         self.run_formatting("format.shadow", serde_json::json!({}))
     }
 
+    // Batch 486: inspect the actual formatting target, not format.state's
+    // capped sample. Include paragraph marks and waiting props that apply()
+    // also changes, even when the toolbar reports only the word or the caret.
+    fn emphasis_target_matches(&self, mark: EmphasisMark) -> bool {
+        use wordcraft_engine::doc::props::EmphasisMark as EngineMark;
+        use wordcraft_engine::doc::{InlineObject, PartKind};
+        let expected = match mark {
+            EmphasisMark::None => EngineMark::None,
+            EmphasisMark::Dot => EngineMark::Dot,
+            EmphasisMark::Comma => EngineMark::Comma,
+            EmphasisMark::Circle => EngineMark::Circle,
+            EmphasisMark::UnderDot => EngineMark::UnderDot,
+        };
+        let s = &self.session;
+        let matches_range = |a: &Pos, b: &Pos| {
+            for path in s.doc.paths_between(a, b) {
+                let Some(p) = s.doc.para(a.story, &path) else {
+                    return false;
+                };
+                let from = if path == a.path { a.off } else { 0 };
+                let to = if path == b.path { b.off } else { p.len() };
+                let style = p.props.style.as_deref();
+                for (r, props) in p.run_ranges() {
+                    if r.end > from
+                        && r.start < to
+                        && s.doc.styles.resolve_char(style, props).emphasis != expected
+                    {
+                        return false;
+                    }
+                }
+                if to == p.len()
+                    && (from == 0 || path != a.path)
+                    && s.doc.styles.resolve_char(style, &p.mark).emphasis != expected
+                {
+                    return false;
+                }
+            }
+            true
+        };
+        if let Some(segments) = s.column_segments() {
+            let cells = s.cell_range().is_some();
+            let mut any = false;
+            for (a, b) in segments {
+                let (a, b) = (s.doc.clamp(a), s.doc.clamp(b));
+                if (a == b && !cells) || a.path != b.path || a.story != b.story {
+                    continue;
+                }
+                any = true;
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                if !matches_range(&a, &b) {
+                    return false;
+                }
+            }
+            if any {
+                return true;
+            }
+        }
+        let box_range = wordcraft_engine::cmd::objects::object_selection(s).and_then(|(_, obj)| {
+            let InlineObject::Shape {
+                story: Some(id), ..
+            } = obj
+            else {
+                return None;
+            };
+            s.doc
+                .parts
+                .get(id)
+                .filter(|p| p.kind == PartKind::TextBox)
+                .map(|_| {
+                    let story = StoryRef::Part(*id);
+                    (s.doc.start_of(story), s.doc.end_of(story))
+                })
+        });
+        let (a, b) = s.sel.ordered();
+        let target = if a != b {
+            Some((a, b))
+        } else {
+            s.doc.para_at(&a).and_then(|p| {
+                let is_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '_');
+                if !p
+                    .text
+                    .get(..a.off)?
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_word)
+                    || !p.text.get(a.off..)?.chars().next().is_some_and(is_word)
+                {
+                    return None;
+                }
+                let (x, y) = p.word_at(a.off);
+                let end = p
+                    .text
+                    .get(x..y)
+                    .map(|w| x + w.trim_end().len())
+                    .unwrap_or(y);
+                Some((
+                    Pos {
+                        off: x,
+                        ..a.clone()
+                    },
+                    Pos { off: end, ..a },
+                ))
+            })
+        };
+        let range = box_range.or(target);
+        let pending_matches = || {
+            let style = s
+                .doc
+                .para_at(&s.sel.focus)
+                .and_then(|p| p.props.style.as_deref());
+            s.doc.styles.resolve_char(style, &s.typing_props()).emphasis == expected
+        };
+        if let Some((a, b)) = range {
+            if !matches_range(&a, &b) {
+                return false;
+            }
+            // apply() also updates existing pending props at a collapsed caret,
+            // including stale carried props which typing_props() would ignore.
+            return !s.sel.is_collapsed()
+                || s.pending.as_ref().is_none_or(|pending| {
+                    let style = s
+                        .doc
+                        .para_at(&s.sel.focus)
+                        .and_then(|p| p.props.style.as_deref());
+                    s.doc.styles.resolve_char(style, pending).emphasis == expected
+                });
+        }
+        if !pending_matches() {
+            return false;
+        }
+        // A caret in an empty paragraph formats its mark as well as pending.
+        s.doc.para_at(&s.sel.focus).is_none_or(|p| {
+            !p.is_empty()
+                || s.doc
+                    .styles
+                    .resolve_char(p.props.style.as_deref(), &p.mark)
+                    .emphasis
+                    == expected
+        })
+    }
+
+    /// Batch 486: set a preset, refusing protected targets even for a no-op.
+    pub fn set_emphasis_mark(&mut self, mark: EmphasisMark) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("format.emphasisMark", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if self.emphasis_target_matches(mark) {
+            return Ok(false);
+        }
+        let value = match mark {
+            EmphasisMark::None => "none",
+            EmphasisMark::Dot => "dot",
+            EmphasisMark::Comma => "comma",
+            EmphasisMark::Circle => "circle",
+            EmphasisMark::UnderDot => "underDot",
+        };
+        // The exact target check includes pending emphasis, which the generic
+        // formatting snapshot does not report. A successful mismatch changes it.
+        self.run_formatting("format.emphasisMark", serde_json::json!({"mark": value}))?;
+        Ok(true)
+    }
+
     /// Batch 485: apply dot, or clear a uniform dot; other marks are replaced by dot.
     pub fn toggle_emphasis_mark(&mut self) -> Result<(), String> {
         let mark = if self.format_state().emphasis_mark == Some(EmphasisMark::Dot) {
@@ -37931,10 +38093,7 @@ mod tests {
         assert_eq!(numbering_after, numbering, "numbering count unmoved");
         assert_eq!(v.styles_pane_summary().unwrap(), expected(&v, "Normal"));
         v.set_para_style(ParaStyle::Heading1).unwrap();
-        assert_eq!(
-            v.styles_pane_summary().unwrap(),
-            expected(&v, "Heading 1")
-        );
+        assert_eq!(v.styles_pane_summary().unwrap(), expected(&v, "Heading 1"));
         assert_eq!(v.body_text(), "alpha beta");
     }
 
@@ -38683,12 +38842,224 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_mark_picker_presets_and_noop() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "picker".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        for mark in [
+            EmphasisMark::Dot,
+            EmphasisMark::Comma,
+            EmphasisMark::Circle,
+            EmphasisMark::UnderDot,
+            EmphasisMark::None,
+        ] {
+            assert!(v.set_emphasis_mark(mark).unwrap());
+            assert_eq!(v.format_state().emphasis_mark, Some(mark));
+            let revision = v.content_revision();
+            assert!(!v.set_emphasis_mark(mark).unwrap());
+            assert_eq!(v.content_revision(), revision);
+        }
+        v.set_emphasis_mark(EmphasisMark::Dot).unwrap();
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().emphasis_mark, None);
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Circle));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().emphasis_mark, None);
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+        v.set_paragraph_selection_bytes(6, 6);
+        assert!(v.set_emphasis_mark(EmphasisMark::UnderDot).unwrap());
+        let revision = v.content_revision();
+        assert!(!v.set_emphasis_mark(EmphasisMark::UnderDot).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(6, 7);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::UnderDot));
+        assert_eq!(v.body_text(), "alpha Xbeta");
+    }
+
+    #[test]
+    fn emphasis_mark_picker_checks_past_engine_sample() {
+        use wordcraft_engine::doc::{Document, props::EmphasisMark as EngineMark};
+        let text = format!("{}x", "x\n".repeat(10_001));
+        let mut doc = Document::from_text(&text);
+        let start = doc.start_of(StoryRef::Body);
+        let end = doc.end_of(StoryRef::Body);
+        let paths = doc.paths_between(&start, &end);
+        assert!(paths.len() > 10_001);
+        let tail = doc.para_mut(StoryRef::Body, paths.last().unwrap()).unwrap();
+        tail.runs[0].props.emphasis = Some(EngineMark::Circle);
+        let mut v = DocumentView::from_document(doc, "long-picker".into());
+        v.session.sel = Selection {
+            anchor: start,
+            focus: end,
+        };
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+        assert!(v.set_emphasis_mark(EmphasisMark::None).unwrap());
+        let tail = v
+            .session
+            .doc
+            .para(StoryRef::Body, paths.last().unwrap())
+            .unwrap();
+        assert_eq!(
+            v.session
+                .doc
+                .styles
+                .resolve_char(tail.props.style.as_deref(), &tail.runs[0].props)
+                .emphasis,
+            EngineMark::None
+        );
+    }
+
+    #[test]
+    fn emphasis_mark_picker_column_and_empty_cell_targets() {
+        use wordcraft_engine::doc::{Document, Path};
+        use wordcraft_engine::{CellRange, ColumnBlock};
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\nbeta"), "column".into());
+        let a = Pos::body(0, 0);
+        let b = Pos::body(1, 2);
+        v.session.sel = Selection {
+            anchor: a.clone(),
+            focus: b.clone(),
+        };
+        v.session.column = Some(ColumnBlock {
+            sel: v.session.sel.clone(),
+            anchor_x: 0.0,
+            focus_x: 1.0,
+            segments: vec![(a, Pos::body(0, 2)), (Pos::body(1, 0), b)],
+            cells: None,
+        });
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        assert!(!v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        v.session.column = None;
+        v.set_paragraph_selection_bytes(2, 5);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+
+        let mut v = DocumentView::from_document(Document::from_text(""), "empty-cell".into());
+        let a = Pos::body(0, 0);
+        v.session.sel = Selection::caret(a.clone());
+        v.session.column = Some(ColumnBlock {
+            sel: v.session.sel.clone(),
+            anchor_x: 0.0,
+            focus_x: 0.0,
+            segments: vec![(a.clone(), a)],
+            cells: Some(CellRange {
+                story: StoryRef::Body,
+                table: Path::top(0),
+                rows: (0, 0),
+                cols: (0, 0),
+                stream: false,
+            }),
+        });
+        assert!(v.set_emphasis_mark(EmphasisMark::UnderDot).unwrap());
+        assert!(!v.set_emphasis_mark(EmphasisMark::UnderDot).unwrap());
+    }
+
+    #[test]
+    fn emphasis_mark_picker_secondary_column_mismatch() {
+        use wordcraft_engine::ColumnBlock;
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\nbeta"), "column".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        let a = Pos::body(0, 0);
+        let b = Pos::body(1, 2);
+        v.session.sel = Selection {
+            anchor: a.clone(),
+            focus: b.clone(),
+        };
+        v.session.column = Some(ColumnBlock {
+            sel: v.session.sel.clone(),
+            anchor_x: 0.0,
+            focus_x: 1.0,
+            segments: vec![(a, Pos::body(0, 2)), (Pos::body(1, 0), b)],
+            cells: None,
+        });
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        let revision = v.content_revision();
+        assert!(!v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        v.session.column = None;
+        for (start, end, expected) in [
+            (Pos::body(0, 0), Pos::body(0, 2), EmphasisMark::Circle),
+            (Pos::body(1, 0), Pos::body(1, 2), EmphasisMark::Circle),
+            (Pos::body(0, 2), Pos::body(0, 5), EmphasisMark::None),
+            (Pos::body(1, 2), Pos::body(1, 4), EmphasisMark::None),
+        ] {
+            v.session.sel = Selection {
+                anchor: start,
+                focus: end,
+            };
+            assert_eq!(v.format_state().emphasis_mark, Some(expected));
+        }
+        assert_eq!(v.body_text(), "alpha\nbeta");
+    }
+
+    #[test]
+    fn emphasis_mark_picker_waiting_mismatch_on_marked_word() {
+        use wordcraft_engine::doc::Document;
+        use wordcraft_engine::doc::props::{CharProps, EmphasisMark as EngineMark};
+        let mut v = DocumentView::from_document(Document::from_text("alpha"), "waiting".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        let para = v.session.doc.para_at(&Pos::body(0, 0)).unwrap();
+        assert_eq!(para.mark.emphasis, Some(EngineMark::Circle));
+        v.set_paragraph_selection_bytes(2, 2);
+        v.session.pending = Some(CharProps {
+            emphasis: Some(EngineMark::Dot),
+            ..Default::default()
+        });
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        let revision = v.content_revision();
+        assert!(!v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        v.insert_text("X").unwrap();
+        v.set_paragraph_selection_bytes(2, 3);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Circle));
+        assert_eq!(v.body_text(), "alXpha");
+    }
+
+    #[test]
+    fn emphasis_mark_picker_refuses_protection_and_honors_waiting_word() {
+        use wordcraft_engine::doc::Document;
+        let mut doc = Document::from_text("alpha");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        let revision = v.content_revision();
+        for mark in [EmphasisMark::None, EmphasisMark::Circle] {
+            assert!(v.set_emphasis_mark(mark).is_err());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.body_text(), "alpha");
+        }
+        v.session.doc.settings.protection = None;
+        v.set_paragraph_selection_bytes(2, 2);
+        v.session.pending = Some(wordcraft_engine::doc::props::CharProps {
+            emphasis: Some(wordcraft_engine::doc::props::EmphasisMark::Circle),
+            ..Default::default()
+        });
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Circle));
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Circle));
+    }
+
+    #[test]
     fn emphasis_mark_replaces_other_mark() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha"), "mark".into());
         v.set_paragraph_selection_bytes(0, 5);
-        for (name, mark) in [("comma", EmphasisMark::Comma), ("circle", EmphasisMark::Circle), ("underDot", EmphasisMark::UnderDot)] {
-            v.run("format.emphasisMark", serde_json::json!({"mark": name})).unwrap();
+        for (name, mark) in [
+            ("comma", EmphasisMark::Comma),
+            ("circle", EmphasisMark::Circle),
+            ("underDot", EmphasisMark::UnderDot),
+        ] {
+            v.run("format.emphasisMark", serde_json::json!({"mark": name}))
+                .unwrap();
             assert_eq!(v.format_state().emphasis_mark, Some(mark));
             v.toggle_emphasis_mark().unwrap();
             assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot));
@@ -38700,7 +39071,8 @@ mod tests {
     #[test]
     fn engrave_selection_word_pending_and_history() {
         use wordcraft_engine::doc::Document;
-        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "engrave".into());
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "engrave".into());
         v.set_paragraph_selection_bytes(0, 5);
         v.toggle_engrave().unwrap();
         assert!(v.format_state().engrave);
@@ -38958,7 +39330,9 @@ mod tests {
             let mut v =
                 DocumentView::from_document(Document::from_text("Before "), "emboss-box".into());
             v.set_paragraph_selection_bytes(7, 7);
-            let result = v.run("insert.textBox", serde_json::json!({"text": text})).unwrap();
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
             let id = result["story"].as_u64().unwrap() as u32;
             let anchor = v.session.doc.text_box_anchor(id).unwrap();
             v.session.sel = Selection {
@@ -38981,21 +39355,36 @@ mod tests {
     fn emphasis_mark_selected_text_box_and_empty_box() {
         use wordcraft_engine::doc::Document;
         for text in ["box words", ""] {
-            let mut v = DocumentView::from_document(Document::from_text("Before "), "mark-box".into());
+            let mut v =
+                DocumentView::from_document(Document::from_text("Before "), "mark-box".into());
             v.set_paragraph_selection_bytes(7, 7);
-            let result = v.run("insert.textBox", serde_json::json!({"text": text})).unwrap();
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
             let id = result["story"].as_u64().unwrap() as u32;
             let anchor = v.session.doc.text_box_anchor(id).unwrap();
             v.session.sel = Selection {
-                anchor: Pos { off: anchor.off - '\u{fffc}'.len_utf8(), ..anchor.clone() },
+                anchor: Pos {
+                    off: anchor.off - '\u{fffc}'.len_utf8(),
+                    ..anchor.clone()
+                },
                 focus: anchor,
             };
             assert!(wordcraft_engine::cmd::objects::object_selection(&v.session).is_some());
             assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
             v.toggle_emphasis_mark().unwrap();
-            assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Dot), "selected box {text:?}");
+            assert_eq!(
+                v.format_state().emphasis_mark,
+                Some(EmphasisMark::Dot),
+                "selected box {text:?}"
+            );
             v.toggle_emphasis_mark().unwrap();
             assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::None));
+            assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+            assert_eq!(v.format_state().emphasis_mark, Some(EmphasisMark::Circle));
+            let revision = v.content_revision();
+            assert!(!v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+            assert_eq!(v.content_revision(), revision);
         }
     }
 
@@ -39006,7 +39395,9 @@ mod tests {
             let mut v =
                 DocumentView::from_document(Document::from_text("Before "), "engrave-box".into());
             v.set_paragraph_selection_bytes(7, 7);
-            let result = v.run("insert.textBox", serde_json::json!({"text": text})).unwrap();
+            let result = v
+                .run("insert.textBox", serde_json::json!({"text": text}))
+                .unwrap();
             let id = result["story"].as_u64().unwrap() as u32;
             let anchor = v.session.doc.text_box_anchor(id).unwrap();
             v.session.sel = Selection {
@@ -39180,10 +39571,8 @@ mod tests {
     #[test]
     fn outline_show_level_expand_collapse_first_line() {
         use wordcraft_engine::doc::Document;
-        let mut v = DocumentView::from_document(
-            Document::from_text("Title\nbody line"),
-            "batch451".into(),
-        );
+        let mut v =
+            DocumentView::from_document(Document::from_text("Title\nbody line"), "batch451".into());
         v.set_paragraph_selection_bytes(0, 0);
         v.set_para_style(ParaStyle::Heading1).unwrap();
         let revision = v.content_revision();
@@ -39204,10 +39593,7 @@ mod tests {
         v.set_view_mode(ViewModeKind::Outline).unwrap();
         assert!(v.set_outline_show_level(1).unwrap());
         assert_eq!(v.outline_shown_level(), 1);
-        assert!(
-            !v.set_outline_show_level(1).unwrap(),
-            "re-apply no-ops"
-        );
+        assert!(!v.set_outline_show_level(1).unwrap(), "re-apply no-ops");
         assert!(v.set_outline_show_level(0).unwrap(), "show all");
         assert_eq!(v.outline_shown_level(), 0);
         // Caret in the heading: collapse hides
@@ -39379,11 +39765,8 @@ mod tests {
             Some(0xFFF2CC),
             "one undo restores"
         );
-        v.run(
-            "format.shading",
-            serde_json::json!({ "color": "FF0000" }),
-        )
-        .unwrap();
+        v.run("format.shading", serde_json::json!({ "color": "FF0000" }))
+            .unwrap();
         assert_eq!(v.format_state().shading, Some(0xFF0000));
         v.toggle_character_shading().unwrap();
         assert_eq!(

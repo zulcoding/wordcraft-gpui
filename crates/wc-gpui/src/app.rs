@@ -198,7 +198,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Eg" => ("Engrave", "Engrave", None),
         "Mk" => (
             "Emphasis Mark",
-            "Emphasis Mark dot — click to apply, click again to clear",
+            "Emphasis Mark — choose none, dot, comma, circle, or under dot",
             None,
         ),
         "x₂" => ("Subscript", "Subscript", None),
@@ -567,6 +567,7 @@ enum FontMenu {
     Size,
     Color,
     UnderlineColor,
+    EmphasisMark,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25209,6 +25210,62 @@ impl Render for Shell {
                     }
                     row
                 }
+                // Batch 486: preset picker; mixed formatting selects no item.
+                FontMenu::EmphasisMark => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, mark) in [
+                        ("none", "None", EmphasisMark::None),
+                        ("dot", "Dot", EmphasisMark::Dot),
+                        ("comma", "Comma", EmphasisMark::Comma),
+                        ("circle", "Circle", EmphasisMark::Circle),
+                        ("under-dot", "Under dot", EmphasisMark::UnderDot),
+                    ] {
+                        let active = fmt.emphasis_mark == Some(mark);
+                        let selector = format!("emphasis-mark-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Emphasis mark {}", label.to_lowercase()))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_emphasis_mark(mark);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 // Batch479: palette only; no custom picker or native visual qualification.
                 FontMenu::Color | FontMenu::UnderlineColor => {
                     let underline = menu == FontMenu::UnderlineColor;
@@ -37458,8 +37515,34 @@ LinksMode::AutoCorrect => {
                     .child(toggle("Sd", fmt.shadow, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_shadow(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("Em", fmt.emboss, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_emboss(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("Eg", fmt.engrave, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_engrave(); s.apply_format(result, true); cx.notify(); })))
-                    // Batch 485: dot is the only pressed mark; other marks are replaced.
-                    .child(toggle("Mk", fmt.emphasis_mark == Some(EmphasisMark::Dot), true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_emphasis_mark(); s.apply_format(result, true); cx.notify(); })))
+                    // Batch 486: compact emphasis mark preset picker.
+                    .child(
+                        div()
+                            .id("Mk")
+                            .debug_selector(|| "toolbar-Mk".to_string())
+                            .aria_label("Emphasis Mark")
+                            .aria_expanded(self.font_menu == Some(FontMenu::EmphasisMark))
+                            .tooltip(tooltip(control_spec("Mk").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::EmphasisMark) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Mk")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) { return; }
+                                s.toggle_font_menu(FontMenu::EmphasisMark, window, cx);
+                            })),
+                    )
                     .child(toggle("x₂", fmt.subscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("[A]", fmt.border, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
@@ -45516,8 +45599,18 @@ mod tests {
         );
         assert_eq!(control_spec("Sd"), ("Shadow".into(), "Shadow".into(), None));
         assert_eq!(control_spec("Em"), ("Emboss".into(), "Emboss".into(), None));
-        assert_eq!(control_spec("Eg"), ("Engrave".into(), "Engrave".into(), None));
-        assert_eq!(control_spec("Mk"), ("Emphasis Mark".into(), "Emphasis Mark dot — click to apply, click again to clear".into(), None));
+        assert_eq!(
+            control_spec("Eg"),
+            ("Engrave".into(), "Engrave".into(), None)
+        );
+        assert_eq!(
+            control_spec("Mk"),
+            (
+                "Emphasis Mark".into(),
+                "Emphasis Mark — choose none, dot, comma, circle, or under dot".into(),
+                None
+            )
+        );
         assert_eq!(
             control_spec("S2"),
             (
@@ -76160,14 +76253,15 @@ mod tests {
         assert!(!pressed(cx));
     }
 
-    /// Batch 485: only a uniform dot renders pressed; other marks are replaced.
+    /// Batch 486: the preset picker uses the font-menu lifecycle.
     #[gpui::test]
-    fn toolbar_emphasis_mark_toggle(cx: &mut gpui::TestAppContext) {
+    fn toolbar_emphasis_mark_picker(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         view.update(cx, |shell, cx| {
             shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
-                Document::from_text("alpha beta"), "batch485".into(),
+                Document::from_text("alpha beta"),
+                "batch486".into(),
             )));
             shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
             cx.notify();
@@ -76175,51 +76269,180 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
-        let pressed = |cx: &mut gpui::VisualTestContext| {
+        let click = |cx: &mut gpui::VisualTestContext,
+                     selector: &'static str,
+                     modifiers: gpui::Modifiers| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), modifiers);
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut gpui::VisualTestContext, expected: Option<&str>| {
             let json = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
             let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
-            let node = tree["nodes"].as_object().unwrap().values()
-                .find(|n| n["aria"]["label"] == "Emphasis Mark").unwrap();
-            match node["aria"]["toggled"].as_str() {
-                Some("True") => true,
-                Some("False") => false,
-                other => panic!("unexpected toggled {other:?}"),
+            for name in ["none", "dot", "comma", "circle", "under dot"] {
+                let label = format!("Emphasis mark {name}");
+                let node = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|n| n["aria"]["label"] == label)
+                    .expect("option in a11y tree");
+                assert_eq!(
+                    node["aria"]["selected"].as_bool(),
+                    Some(expected == Some(name)),
+                    "{name}"
+                );
             }
         };
-        let toggle = cx.debug_bounds("toolbar-Mk").expect("toggle painted");
-        let underline = cx.debug_bounds("toolbar-U").expect("underline painted");
-        for selector in ["toolbar-Eg", "toolbar-Em", "toolbar-x₂", "toolbar-UnderlineColor", "toolbar-Left"] {
-            let bounds = cx.debug_bounds(selector).expect("control painted");
-            assert_eq!(toggle.center().y, bounds.center().y, "{selector} stays on one row");
+        let button = cx.debug_bounds("toolbar-Mk").unwrap();
+        let underline = cx.debug_bounds("toolbar-U").unwrap();
+        for selector in [
+            "toolbar-Eg",
+            "toolbar-Em",
+            "toolbar-x₂",
+            "toolbar-UnderlineColor",
+            "toolbar-Left",
+        ] {
+            assert_eq!(
+                button.center().y,
+                cx.debug_bounds(selector).unwrap().center().y,
+                "{selector}"
+            );
         }
         for selector in ["toolbar-FontFamily", "toolbar-EastAsianFontFamily", "toolbar-FontSize"] {
-            let bounds = cx.debug_bounds(selector).expect("font control painted");
-            assert_eq!(bounds.size.height, underline.size.height, "{selector} stays single-line");
-            assert_eq!(bounds.center().y, toggle.center().y, "{selector} stays on one row");
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert_eq!(bounds.size.height, underline.size.height, "{selector}");
+            assert_eq!(bounds.center().y, button.center().y, "{selector}");
         }
-        assert!(!pressed(cx));
-        cx.simulate_click(toggle.center(), gpui::Modifiers { shift: true, ..Default::default() });
+        let normal = gpui::Modifiers::default();
+        let modified = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        click(cx, "toolbar-Mk", modified);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Mk", normal);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let node = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["label"] == "Emphasis Mark")
+            .unwrap();
+        assert_eq!(node["aria"]["expanded"].as_bool(), Some(true));
+        selected(cx, Some("none"));
+        click(cx, "emphasis-mark-dot", modified);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.font_menu),
+            Some(FontMenu::EmphasisMark)
+        );
+        selected(cx, Some("none"));
+        click(cx, "toolbar-Mk", normal);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Mk", normal);
+        cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(!pressed(cx));
-        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert!(pressed(cx));
-        view.update(cx, |shell, cx| {
-            shell.doc.borrow_mut().run("format.emphasisMark", serde_json::json!({"mark": "circle"})).unwrap();
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        for (selector, mark, name) in [
+            ("emphasis-mark-dot", EmphasisMark::Dot, "dot"),
+            ("emphasis-mark-comma", EmphasisMark::Comma, "comma"),
+            ("emphasis-mark-circle", EmphasisMark::Circle, "circle"),
+            (
+                "emphasis-mark-under-dot",
+                EmphasisMark::UnderDot,
+                "under dot",
+            ),
+            ("emphasis-mark-none", EmphasisMark::None, "none"),
+        ] {
+            click(cx, "toolbar-Mk", normal);
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow_mut().format_state().emphasis_mark, Some(mark));
+                assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+                assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            });
+            click(cx, "toolbar-Mk", normal);
+            selected(cx, Some(name));
+            let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+            let scroll = view.read_with(cx, |s, _| s.scroll_y);
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow().content_revision(), revision);
+                assert_eq!(s.scroll_y, scroll);
+            });
+        }
+        view.update(cx, |s, cx| {
+            s.doc
+                .borrow_mut()
+                .set_emphasis_mark(EmphasisMark::Dot)
+                .unwrap();
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!pressed(cx), "circle is not dot");
-        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        click(cx, "toolbar-Mk", normal);
+        selected(cx, None);
+        click(cx, "emphasis-mark-comma", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(
+                s.doc.borrow_mut().format_state().emphasis_mark,
+                Some(EmphasisMark::Comma)
+            );
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 10));
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+        });
+
+        view.update(cx, |s, cx| {
+            let mut doc = Document::from_text("protected");
+            doc.settings.protection = Some("readOnly".into());
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                doc,
+                "protected".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 9);
+            cx.notify();
+        });
         cx.run_until_parked();
-        assert!(pressed(cx), "circle replaced by dot");
-        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        click(cx, "toolbar-Mk", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "emphasis-mark-circle", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, Some(FontMenu::EmphasisMark));
+            assert!(!s.status.is_empty());
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "protected");
+        });
+
+        view.update(cx, |s, cx| {
+            let text = (0..200)
+                .map(|i| format!("Paragraph {i} with enough text to fill a page."))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut doc = DocumentView::from_document(Document::from_text(&text), "scroll".into());
+            doc.set_paragraph_selection_bytes(0, 9);
+            assert!(doc.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+            s.doc = Rc::new(RefCell::new(doc));
+            s.font_menu = None;
+            s.fit = false;
+            s.zoom = 1.0;
+            s.scroll_y = 1000.0;
+            cx.notify();
+        });
         cx.run_until_parked();
-        assert!(!pressed(cx));
-        view.read_with(cx, |shell, _| {
-            assert_eq!(shell.doc.borrow_mut().format_state().emphasis_mark, Some(EmphasisMark::None));
-            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
-            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
+        let standing = view.read_with(cx, |s, _| s.scroll_y);
+        assert_eq!(standing, 1000.0, "scroll must survive render clamping");
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "toolbar-Mk", normal);
+        click(cx, "emphasis-mark-circle", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, None);
+            assert_eq!(s.scroll_y, standing);
+            assert_eq!(s.doc.borrow().content_revision(), revision);
         });
     }
 
