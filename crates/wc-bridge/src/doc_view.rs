@@ -20740,6 +20740,33 @@ impl DocumentView {
         self.run_formatting("format.border", serde_json::json!({}))
     }
 
+    /// Copy Formatting (batch 474, Word
+    /// Ctrl+Shift+C): engine
+    /// `edit.copyFormat` captures the
+    /// formatting at the selection into
+    /// its one format buffer. Pure — no
+    /// revision, no dirty — so it runs
+    /// direct, not through the
+    /// refusal-first formatting route.
+    pub fn copy_formatting(&mut self) -> Result<(), String> {
+        self.run("edit.copyFormat", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Paste Formatting (batch 474):
+    /// engine `edit.pasteFormat` applies
+    /// the copied formatting to the
+    /// selection (the word at a caret),
+    /// through the refusal-first route.
+    /// Word's Ctrl+Shift+V stays plain
+    /// text paste in the shell, so the
+    /// toolbar button is its surface
+    /// here; with nothing copied the
+    /// engine refuses by name.
+    pub fn paste_formatting(&mut self) -> Result<(), String> {
+        self.run_formatting("edit.pasteFormat", serde_json::json!({}))
+    }
+
     /// Underline variants (batch 402): Word's
     /// Ctrl+Shift+D double underline and
     /// Ctrl+Shift+W underline-words-only.
@@ -38461,6 +38488,39 @@ mod tests {
         );
         v.undo().unwrap();
         assert!(v.format_state().border, "one undo restores");
+    }
+
+    /// Batch 474: Copy/Paste Formatting
+    /// through the bridge — paste with
+    /// nothing copied refuses by name,
+    /// copy captures the bold selection
+    /// without a revision, paste bolds
+    /// the plain suffix, and one undo
+    /// restores it.
+    #[test]
+    fn copy_paste_formatting_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch474".into());
+        v.set_paragraph_selection_bytes(6, 10);
+        let refused = v.paste_formatting().unwrap_err();
+        assert!(
+            refused.contains("no formatting copied"),
+            "paste refuses by name: {refused}"
+        );
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_bold().unwrap();
+        let revision = v.revision();
+        v.copy_formatting().unwrap();
+        assert_eq!(v.revision(), revision, "copy is pure");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().bold, "suffix stands plain");
+        v.paste_formatting().unwrap();
+        assert!(v.format_state().bold, "paste bolds the suffix");
+        assert_eq!(v.paragraph_selection_bytes(), (6, 10));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.undo().unwrap();
+        assert!(!v.format_state().bold, "one undo restores");
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight
