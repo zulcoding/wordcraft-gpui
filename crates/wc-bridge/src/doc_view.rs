@@ -40,6 +40,14 @@ pub enum EncloseShape {
     Diamond,
 }
 
+/// Read-only phonetic guide state for the current selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneticState {
+    pub base: String,
+    pub ruby: String,
+    pub existing: bool,
+}
+
 /// Toolbar format state from engine `format.state`
 /// (selection, the word at a caret inside one, or the
 /// pending format at a caret between words).
@@ -21059,6 +21067,65 @@ impl DocumentView {
         })
     }
 
+    /// Read the engine's phonetic state without dispatching a UI request.
+    pub fn phonetic_state(&self) -> PhoneticState {
+        let state = wordcraft_engine::cmd::phonetic::state(&self.session);
+        PhoneticState {
+            base: state["base"].as_str().unwrap_or_default().to_string(),
+            ruby: state["ruby"].as_str().unwrap_or_default().to_string(),
+            existing: state["existing"].as_bool().unwrap_or(false),
+        }
+    }
+
+    /// Set or remove the ruby text, guarding the resolved object even at a caret.
+    pub fn set_phonetic(&mut self, ruby: Option<&str>) -> Result<bool, String> {
+        const COMMAND: &str = "format.phonetic";
+        if let Some(refusal) = self.refusal_at(COMMAND, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let state = self.phonetic_state();
+        if state.existing {
+            let (a, b) = self.session.sel.ordered();
+            let width = wordcraft_engine::doc::para::OBJ.len_utf8();
+            let at = if a == b {
+                let para = self.session.doc.para_at(&a);
+                if para.is_some_and(|p| {
+                    matches!(
+                        p.object_at(a.off),
+                        Some(wordcraft_engine::doc::InlineObject::Ruby { .. })
+                    )
+                }) {
+                    a.clone()
+                } else {
+                    Pos {
+                        off: a.off.saturating_sub(width),
+                        ..a.clone()
+                    }
+                }
+            } else {
+                a.clone()
+            };
+            let selection = Selection {
+                anchor: at.clone(),
+                focus: Pos {
+                    off: at.off + width,
+                    ..at
+                },
+            };
+            if let Some(refusal) = self.refusal_at(COMMAND, selection) {
+                return Err(refusal);
+            }
+        }
+        let ruby = ruby.map(str::trim).filter(|s| !s.is_empty());
+        if (!state.existing && ruby.is_none())
+            || (state.existing && ruby == Some(state.ruby.as_str()))
+        {
+            return Ok(false);
+        }
+        self.run_formatting(COMMAND, serde_json::json!({"ruby": ruby}))?;
+        Ok(true)
+    }
+
     /// The standing enclosure at a valid target, or `None` for an invalid target.
     /// A valid plain selection reports `Some(EncloseShape::None)`.
     pub fn enclose_shape(&self) -> Option<EncloseShape> {
@@ -38894,6 +38961,88 @@ mod tests {
     }
 
     #[test]
+    fn phonetic_guide_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+
+        let mut v = DocumentView::from_document(Document::from_text("ab cd"), "ruby".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(!v.set_phonetic(None).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert!(v.set_phonetic(Some("first")).unwrap());
+        let state = v.phonetic_state();
+        assert_eq!(
+            (state.base.as_str(), state.ruby.as_str(), state.existing),
+            ("ab", "first", true)
+        );
+        assert_eq!(v.body_text(), "ab cd");
+        let revision = v.content_revision();
+        assert!(!v.set_phonetic(Some(" first ")).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        let end = v.session.sel.ordered().1.off;
+        v.set_paragraph_selection_bytes(end, end);
+        assert_eq!(v.phonetic_state().ruby, "first");
+        assert!(v.set_phonetic(Some("second")).unwrap());
+        assert_eq!(v.phonetic_state().ruby, "second");
+        assert!(v.set_phonetic(Some("  ")).unwrap());
+        assert_eq!(v.body_text(), "ab cd");
+        assert_eq!(v.paragraph_selection_bytes(), (0, 2));
+        assert!(!v.phonetic_state().existing);
+        v.undo().unwrap();
+        assert_eq!(v.phonetic_state().ruby, "second");
+        assert!(v.set_phonetic(None).unwrap());
+        assert_eq!(v.body_text(), "ab cd");
+
+        let mut v = DocumentView::from_document(Document::from_text("ab"), "caret".into());
+        v.set_paragraph_selection_bytes(0, 0);
+        let revision = v.content_revision();
+        assert!(v.set_phonetic(Some("x")).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "ab");
+        let mut v = DocumentView::from_document(Document::from_text("a\tb"), "tab".into());
+        v.set_paragraph_selection_bytes(0, 3);
+        let revision = v.content_revision();
+        assert!(v.set_phonetic(Some("x")).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "a\tb");
+        let mut v = DocumentView::from_document(Document::from_text("a\nb"), "multi".into());
+        v.session.sel = Selection {
+            anchor: Pos::body(0, 0),
+            focus: Pos::body(1, 1),
+        };
+        let revision = v.content_revision();
+        assert!(v.set_phonetic(Some("x")).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "a\nb");
+        let text = "a".repeat(256);
+        let mut v = DocumentView::from_document(Document::from_text(&text), "long".into());
+        v.set_paragraph_selection_bytes(0, text.len());
+        let revision = v.content_revision();
+        assert!(v.set_phonetic(Some("x")).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), text);
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_phonetic(None).is_err());
+        assert!(v.set_phonetic(Some("x")).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.body_text(), "ab");
+
+        let mut v = DocumentView::from_document(Document::from_text("ab"), "protected-ruby".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        assert!(v.set_phonetic(Some("x")).unwrap());
+        v.session.doc.settings.protection = Some("readOnly".into());
+        let revision = v.content_revision();
+        assert!(v.set_phonetic(Some("x")).is_err());
+        assert!(v.set_phonetic(None).is_err());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.phonetic_state().ruby, "x");
+    }
+
+    #[test]
     fn enclose_picker_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         use wordcraft_engine::doc::eq::EncloseStyle;
@@ -38933,6 +39082,14 @@ mod tests {
         assert_eq!(v.paragraph_selection_bytes(), (0, 2));
         v.undo().unwrap();
         assert_eq!(v.enclose_shape(), Some(EncloseShape::Circle));
+        let target = wordcraft_engine::cmd::format::enclose_target(&v.session).unwrap();
+        let restored = target.current.unwrap();
+        assert_eq!(restored.style, EncloseStyle::Enlarge);
+        assert_eq!(restored.text, "ab");
+        v.redo().unwrap();
+        assert_eq!(v.enclose_shape(), Some(EncloseShape::None));
+        assert_eq!(v.body_text(), "ab");
+        assert_eq!(v.paragraph_selection_bytes(), (0, 2));
 
         let mut v = DocumentView::from_document(Document::from_text("long"), "invalid".into());
         v.set_paragraph_selection_bytes(0, 4);

@@ -207,6 +207,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Enclose Characters — choose none, circle, square, triangle, or diamond",
             None,
         ),
+        "Ph" => (
+            "Phonetic Guide",
+            "Phonetic Guide — set ruby text over the selection",
+            None,
+        ),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -575,6 +580,7 @@ enum FontMenu {
     UnderlineColor,
     EmphasisMark,
     Enclose,
+    Phonetic,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -9401,6 +9407,8 @@ struct Shell {
     /// on every family-menu open, never cached across edits).
     font_menu: Option<FontMenu>,
     font_families: FontFamilies,
+    phonetic_field: TextField,
+    phonetic_focus: FocusHandle,
     /// Table panel (batch 13): insert picker + row/column
     /// controls, open under the toolbar like a font menu
     /// (one panel at a time). `table_hover` is the picker
@@ -10048,6 +10056,8 @@ impl Shell {
             last_find: (String::new(), String::new(), false),
             font_menu,
             font_families,
+            phonetic_field: TextField::new(String::new()),
+            phonetic_focus: cx.focus_handle(),
             table_menu,
             table_hover,
             proofing_menu,
@@ -10266,9 +10276,104 @@ impl Shell {
             if matches!(menu, FontMenu::Family | FontMenu::EastAsianFamily) {
                 self.font_families = self.doc.borrow_mut().font_families();
             }
+            if menu == FontMenu::Phonetic {
+                self.phonetic_field = TextField::new(self.doc.borrow().phonetic_state().ruby);
+                self.phonetic_field.select_all();
+            }
             self.font_menu = Some(menu);
         }
-        window.focus(&self.focus, cx);
+        if self.font_menu == Some(FontMenu::Phonetic) {
+            // The toolbar's mouse-up focus restoration can run after this
+            // click handler. Focus the newly rendered field after the event.
+            cx.defer_in(window, |s, window, cx| {
+                if s.font_menu == Some(FontMenu::Phonetic) {
+                    window.focus(&s.phonetic_focus, cx);
+                }
+            });
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn phonetic_apply(&mut self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ruby = (!remove).then_some(self.phonetic_field.text.as_str());
+        let result = self.doc.borrow_mut().set_phonetic(ruby);
+        let success = result.is_ok();
+        self.apply_font_changed(result, true);
+        if success {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn phonetic_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        if alt_modified_panel_key(ks) {
+            return;
+        }
+        let extend = ks.modifiers.shift;
+        if ks.modifiers.control || ks.modifiers.platform {
+            match ks.key.as_str() {
+                "a" if !extend => self.phonetic_field.select_all(),
+                "c" | "x" if !extend => {
+                    let text = if ks.key == "x" {
+                        self.phonetic_field.cut_selected()
+                    } else {
+                        self.phonetic_field.copy_selected()
+                    };
+                    if let Some(text) = text {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.phonetic_field.insert(first_line_paste_text(&text));
+                    }
+                }
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control && !ks.modifiers.platform =>
+                {
+                    field_word_key(&mut self.phonetic_field, &ks.key, extend);
+                }
+                _ => {}
+            }
+        } else {
+            match ks.key.as_str() {
+                "escape" if !extend => {
+                    self.font_menu = None;
+                    window.focus(&self.focus, cx);
+                }
+                "enter" if !extend && !ev.is_held => {
+                    self.phonetic_apply(false, window, cx);
+                }
+                "backspace" if !extend => {
+                    self.phonetic_field.backspace();
+                }
+                "delete" if !extend => {
+                    self.phonetic_field.delete();
+                }
+                "left" => self.phonetic_field.move_left(extend),
+                "right" => self.phonetic_field.move_right(extend),
+                "home" => self.phonetic_field.move_cursor(0, extend),
+                "end" => {
+                    let len = self.phonetic_field.text.len();
+                    self.phonetic_field.move_cursor(len, extend);
+                }
+                _ => {
+                    if let Some(text) = ordinary_key_text(
+                        &ks.key,
+                        ks.key_char.as_deref(),
+                        ks.modifiers.control,
+                        ks.modifiers.platform,
+                        ks.modifiers.alt,
+                        ev.prefer_character_input,
+                    ) {
+                        self.phonetic_field.insert(&text);
+                    }
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -25273,6 +25378,84 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::Phonetic => {
+                    let field = &self.phonetic_field;
+                    let shown = if let Some(range) = field.selected_range() {
+                        format!(
+                            "{}[{}]{}",
+                            &field.text[..range.start],
+                            &field.text[range.clone()],
+                            &field.text[range.end..]
+                        )
+                    } else {
+                        format!(
+                            "{}│{}",
+                            &field.text[..field.cursor],
+                            &field.text[field.cursor..]
+                        )
+                    };
+                    let mut row = panel
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .track_focus(&self.phonetic_focus)
+                        .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            s.phonetic_key(ev, window, cx);
+                        }))
+                        .child("Ruby text")
+                        .child(
+                            div()
+                                .id("phonetic-field")
+                                .debug_selector(|| "phonetic-field".to_string())
+                                .role(Role::TextInput)
+                                .aria_label("Ruby text")
+                                .aria_value(field.text.clone())
+                                .w(px(224.0))
+                                .px_2()
+                                .py_1()
+                                .bg(rgb(palette::FIELD_BG))
+                                .text_color(rgb(palette::FIELD_TEXT))
+                                .overflow_hidden()
+                                .cursor_text()
+                                .child(shown)
+                                .on_click(cx.listener(|s, ev, window, cx| {
+                                    if !modified_control_click(ev) {
+                                        window.focus(&s.phonetic_focus, cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        );
+                    for (name, remove) in [("Apply", false), ("Remove", true)] {
+                        let selector = if remove {
+                            "phonetic-remove"
+                        } else {
+                            "phonetic-apply"
+                        };
+                        row = row.child(
+                            div()
+                                .id(selector)
+                                .debug_selector(move || selector.to_string())
+                                .role(Role::Button)
+                                .aria_label(name)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(palette::CONTROL_BG))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(name)
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if !modified_control_click(ev) {
+                                        s.phonetic_apply(remove, window, cx);
+                                    }
+                                })),
+                        );
+                    }
+                    row
+                }
                 FontMenu::Enclose => {
                     let standing = self.doc.borrow().enclose_shape();
                     let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
@@ -37637,6 +37820,34 @@ LinksMode::AutoCorrect => {
                                     return;
                                 }
                                 s.toggle_font_menu(FontMenu::Enclose, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("Ph")
+                            .debug_selector(|| "toolbar-Ph".to_string())
+                            .aria_label("Phonetic Guide")
+                            .aria_expanded(self.font_menu == Some(FontMenu::Phonetic))
+                            .tooltip(tooltip(control_spec("Ph").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::Phonetic) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Ph")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if !modified_control_click(ev) {
+                                    s.toggle_font_menu(FontMenu::Phonetic, window, cx);
+                                }
                             })),
                     )
                     .child(toggle("x₂", fmt.subscript, true).px_1().on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
@@ -76545,6 +76756,113 @@ mod tests {
     }
 
     #[gpui::test]
+    fn toolbar_phonetic_guide(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        view.update(cx, |s, cx| {
+            s.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("ab"),
+                "ruby".into(),
+            )));
+            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext,
+                     selector: &'static str,
+                     modifiers: gpui::Modifiers| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), modifiers);
+            cx.run_until_parked();
+        };
+        assert_eq!(
+            control_spec("Ph"),
+            (
+                "Phonetic Guide".into(),
+                "Phonetic Guide — set ruby text over the selection".into(),
+                None
+            )
+        );
+        let y = cx.debug_bounds("toolbar-Ph").unwrap().center().y;
+        for selector in ["toolbar-Ec", "toolbar-Mk", "toolbar-U", "toolbar-FontSize"] {
+            assert_eq!(cx.debug_bounds(selector).unwrap().center().y, y);
+        }
+        let normal = gpui::Modifiers::default();
+        let modified = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        click(cx, "toolbar-Ph", modified);
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+        click(cx, "toolbar-Ph", normal);
+        let focus = view.read_with(cx, |s, _| s.phonetic_focus.clone());
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        cx.simulate_keystrokes("a b");
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.phonetic_field.text, "ab");
+            assert_eq!(s.doc.borrow().body_text(), "ab");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 2));
+        });
+        click(cx, "phonetic-apply", modified);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.font_menu),
+            Some(FontMenu::Phonetic)
+        );
+        click(cx, "phonetic-apply", normal);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.doc.borrow().phonetic_state().ruby),
+            "ab"
+        );
+        click(cx, "toolbar-Ph", normal);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.phonetic_field.text.clone()),
+            "ab"
+        );
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        let scroll = view.read_with(cx, |s, _| s.scroll_y);
+        click(cx, "phonetic-apply", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, None);
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.scroll_y, scroll);
+        });
+        click(cx, "toolbar-Ph", normal);
+        cx.simulate_keystrokes("c d");
+        cx.run_until_parked();
+        click(cx, "phonetic-apply", normal);
+        assert_eq!(
+            view.read_with(cx, |s, _| s.doc.borrow().phonetic_state().ruby),
+            "cd"
+        );
+        click(cx, "toolbar-Ph", normal);
+        click(cx, "phonetic-remove", normal);
+        assert!(!view.read_with(cx, |s, _| s.doc.borrow().phonetic_state().existing));
+        view.update(cx, |s, cx| {
+            let mut doc = Document::from_text("ab");
+            doc.settings.protection = Some("readOnly".into());
+            let mut doc = DocumentView::from_document(doc, "protected".into());
+            doc.set_paragraph_selection_bytes(0, 2);
+            s.doc = Rc::new(RefCell::new(doc));
+            s.status = "unrelated".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Ph", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "phonetic-remove", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, Some(FontMenu::Phonetic));
+            assert!(s.status.contains("protected"));
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "ab");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |s, _| s.font_menu), None);
+    }
+
+    #[gpui::test]
     fn toolbar_enclose_picker(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -76674,7 +76992,8 @@ mod tests {
         });
         for protected in [false, true] {
             view.update(cx, |s, cx| {
-                let mut doc = Document::from_text("long");
+                let text = if protected { "ab" } else { "long" };
+                let mut doc = Document::from_text(text);
                 if protected {
                     doc.settings.protection = Some("readOnly".into());
                 }
@@ -76682,15 +77001,25 @@ mod tests {
                     doc,
                     "refusal".into(),
                 )));
-                s.doc.borrow_mut().set_paragraph_selection_bytes(0, 4);
+                s.doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(0, text.len());
                 s.status = "unrelated earlier status".into();
                 cx.notify();
             });
             cx.run_until_parked();
             click(cx, "toolbar-Ec", normal);
-            selected(cx, None);
+            selected(cx, if protected { Some("none") } else { None });
             let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
-            click(cx, "enclose-circle", normal);
+            click(
+                cx,
+                if protected {
+                    "enclose-none"
+                } else {
+                    "enclose-circle"
+                },
+                normal,
+            );
             view.read_with(cx, |s, _| {
                 assert_eq!(s.font_menu, Some(FontMenu::Enclose));
                 assert!(
@@ -76698,7 +77027,10 @@ mod tests {
                         .contains(if protected { "protected" } else { "select one" })
                 );
                 assert_eq!(s.doc.borrow().content_revision(), revision);
-                assert_eq!(s.doc.borrow().body_text(), "long");
+                assert_eq!(
+                    s.doc.borrow().body_text(),
+                    if protected { "ab" } else { "long" }
+                );
             });
             click(cx, "toolbar-Ec", normal);
         }
