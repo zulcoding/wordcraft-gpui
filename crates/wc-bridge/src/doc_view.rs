@@ -55,6 +55,11 @@ pub struct FormatState {
     /// for its toolbar toggle (Ctrl+= stays
     /// zoom in the shell).
     pub subscript: bool,
+    /// Batch 473: character border,
+    /// reported by the same `format.state`
+    /// run, carried for its toolbar toggle
+    /// (the engine declares no chord).
+    pub border: bool,
 }
 
 /// Font color on the toolbar (batch 12): `Auto` is the
@@ -20509,6 +20514,7 @@ impl DocumentView {
                 .and_then(|hex| u32::from_str_radix(hex, 16).ok()),
             superscript: get("superscript"),
             subscript: get("subscript"),
+            border: get("border"),
         };
         let font = FontState {
             family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
@@ -20718,6 +20724,20 @@ impl DocumentView {
     /// surface here.
     pub fn toggle_subscript(&mut self) -> Result<(), String> {
         self.run_formatting("format.subscript", serde_json::json!({}))
+    }
+
+    /// Character border (batch 473):
+    /// engine `format.border`, through
+    /// the same refusal-first route. The
+    /// engine declares no chord (Word's
+    /// Font-group button is its surface),
+    /// so the toolbar toggle is its
+    /// surface here. Off clears the
+    /// direct property only; a border
+    /// inherited from a character style
+    /// stays, as the engine documents.
+    pub fn toggle_character_border(&mut self) -> Result<(), String> {
+        self.run_formatting("format.border", serde_json::json!({}))
     }
 
     /// Underline variants (batch 402): Word's
@@ -38410,6 +38430,37 @@ mod tests {
         );
         v.undo().unwrap();
         assert!(v.format_state().subscript, "one undo restores");
+    }
+
+    /// Batch 473: character border
+    /// through the bridge — the engine
+    /// toggles a direct border on the
+    /// selection, the suffix stands
+    /// unbordered, a second toggle
+    /// removes it, and one undo restores
+    /// it.
+    #[test]
+    fn toggle_character_border_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "batch473".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(!v.format_state().border);
+        v.toggle_character_border().unwrap();
+        assert!(v.format_state().border, "first toggle borders");
+        assert_eq!(v.paragraph_selection_bytes(), (0, 5));
+        assert_eq!(v.body_text(), "alpha beta");
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(!v.format_state().border, "suffix never bordered");
+        v.set_paragraph_selection_bytes(0, 5);
+        v.toggle_character_border().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState::default(),
+            "second toggle removes the border"
+        );
+        v.undo().unwrap();
+        assert!(v.format_state().border, "one undo restores");
     }
 
     /// Batch 439: Ctrl+Alt+H text highlight

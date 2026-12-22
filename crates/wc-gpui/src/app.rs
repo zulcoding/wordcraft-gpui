@@ -180,6 +180,7 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "U" => ("Underline", "Underline", Some("Ctrl+U")),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
+        "[A]" => ("Character Border", "Character Border", None),
         "A−" => (
             "Decrease font size",
             "Decrease font size",
@@ -37357,6 +37358,7 @@ LinksMode::AutoCorrect => {
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_underline(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x₂", fmt.subscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_subscript(); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("x²", fmt.superscript, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_superscript(); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("[A]", fmt.border, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_character_border(); s.apply_format(result, true); cx.notify(); })))
                     .child(
                         div()
                             .id("FontFamily")
@@ -45278,6 +45280,8 @@ mod tests {
         assert_eq!(control_spec("x₂").2, None);
         assert_eq!(control_spec("x²").0, "Superscript");
         assert_eq!(control_spec("x²").2, Some("Ctrl+Shift+="));
+        assert_eq!(control_spec("[A]").0, "Character Border");
+        assert_eq!(control_spec("[A]").2, None);
         assert_eq!(control_spec("A−").0, "Decrease font size");
         assert_eq!(control_spec("−").0, "Zoom out");
         assert_eq!(control_spec("+").0, "Zoom in");
@@ -75560,6 +75564,48 @@ mod tests {
             assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
             assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
             assert_eq!(shell.zoom, zoom0, "toggles never zoom");
+        });
+    }
+
+    /// Batch 473: toolbar [A] character
+    /// border toggle — the engine
+    /// declares no chord for
+    /// `format.border` (Word's Font-group
+    /// button is its surface), so the
+    /// toggle beside x₂/x² is its surface
+    /// here. Clicks border and unborder
+    /// the selection, keeping text and
+    /// selection exact.
+    #[gpui::test]
+    fn toolbar_character_border_toggle(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch473".into(),
+            )));
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(0, 5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state())
+        };
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx.debug_bounds(selector).expect("toggle painted");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-[A]");
+        assert!(state(cx).border, "[A] borders the selection");
+        click(cx, "toolbar-[A]");
+        assert_eq!(state(cx), Default::default(), "second [A] click unborders");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(shell.doc.borrow().body_text(), "alpha beta");
         });
     }
 
