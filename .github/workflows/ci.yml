@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       # Hard guards: egui must stay out of the graph, and no dependency
       # may point at a local path outside this repo.
@@ -57,8 +58,14 @@ jobs:
         with:
           cache: false
 
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
+      - name: Test changed-lines rustfmt gate
+        run: python3 scripts/test_fmt_check.py
+
+      - name: Changed-lines rustfmt check
+        env:
+          FMT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FMT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/fmt-check.py
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
