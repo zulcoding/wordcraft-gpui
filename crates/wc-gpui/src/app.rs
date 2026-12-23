@@ -77437,7 +77437,7 @@ mod tests {
         selected(cx, Some("Raised 1 pt"));
         click(cx, "toolbar-Ps", normal);
 
-        // Undo restores the pre-edit selection; redo restores beta, selected at undo time.
+        // Undo restores the reversed selection and the original position across the range.
         select_range(cx, 6, 10);
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -77445,7 +77445,14 @@ mod tests {
         click(cx, "toolbar-Ps", normal);
         selected(cx, None);
         click(cx, "toolbar-Ps", normal);
+        select_range(cx, 0, 5);
+        assert_range_position(cx, (0, 5), Some(3.0));
+        select_range(cx, 5, 6);
+        assert_range_position(cx, (5, 6), Some(0.0));
+        select_range(cx, 6, 10);
+        assert_range_position(cx, (6, 10), Some(0.0));
 
+        // Redo lands on beta, selected at undo time, and raises the complete range again.
         select_range(cx, 2, 0);
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
@@ -77453,6 +77460,12 @@ mod tests {
         click(cx, "toolbar-Ps", normal);
         selected(cx, Some("Raised 1 pt"));
         click(cx, "toolbar-Ps", normal);
+        select_range(cx, 0, 5);
+        assert_range_position(cx, (0, 5), Some(1.0));
+        select_range(cx, 5, 6);
+        assert_range_position(cx, (5, 6), Some(1.0));
+        select_range(cx, 0, 10);
+        assert_range_position(cx, (0, 10), Some(1.0));
 
         // A valid value between presets must not select the nearest one.
         view.update(cx, |s, cx| {
