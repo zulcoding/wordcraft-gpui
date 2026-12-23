@@ -77504,20 +77504,68 @@ mod tests {
         );
         revision += 2;
 
-        // A third preset must change only the middle mark, not any outer runs or marks.
+        // Match the pan and horizontal reveal checks in gpui_dispatch_format_noop_keeps_position.
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            })
+        };
+        let assert_revealed = |cx: &mut gpui::VisualTestContext, what: &str| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                let w = shell.viewport.get().0;
+                assert!((40.0..=w - 80.0).contains(&x), "{what} reveal x={x} w={w}");
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom - shell.scroll_y;
+                let h = shell.viewport.get().1;
+                assert!((0.0..=h).contains(&y), "{what} reveal y={y} h={h}");
+            })
+        };
+        let reading_position = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |s, _| (s.fit, s.zoom, s.scroll_x, s.scroll_y))
+        };
+
+        // A third preset from the pan changes only the middle mark and reveals the caret.
+        pan_away(cx);
+        let panned = reading_position(cx);
         click(cx, "toolbar-Sc");
         selected(cx, "110%");
+        assert_eq!(reading_position(cx), panned, "opening keeps the pan");
         click(cx, "character-scale-120");
         revision += 1;
         undo_mark += 1;
         let applied = (revision, undo_mark, false);
         assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), applied);
+        assert_revealed(cx, "real scale pick");
 
         // aria_selected follows the toolbar's focus fallback (alpha's 110% run),
-        // not the 120% middle mark. Reapplying 120% is still a no-op.
+        // not the 120% middle mark. Reapplying 120% is still a no-op and keeps the pan.
+        pan_away(cx);
+        let panned = reading_position(cx);
         click(cx, "toolbar-Sc");
         selected(cx, "110%");
+        assert_eq!(reading_position(cx), panned, "reopening keeps the pan");
         click(cx, "character-scale-120");
+        assert_eq!(
+            reading_position(cx),
+            panned,
+            "re-picking 120% keeps the pan"
+        );
         assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), applied);
 
         // Undo must restore the pre-edit reversed breaks, not retain forward "gam".
