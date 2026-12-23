@@ -41230,6 +41230,13 @@ mod tests {
                 assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
                 assert_history(&v, revision + 4, initial_undo_mark, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 2);
+            } else if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+                // The second redo saved the reversed breaks restored by the first
+                // redo. Undo must restore that direction, not normalize it to forward.
+                v.undo().unwrap();
+                assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+                assert_history(&v, revision + 3, initial_undo_mark + 1, true);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 1);
             }
             return;
         }
