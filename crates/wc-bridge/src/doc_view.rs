@@ -41098,6 +41098,35 @@ mod tests {
         assert_history(&v, revision, initial_undo_mark, true);
 
         if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+            let mark_only_paint = v.paint_generation();
+            let assert_mark_only_refusal = |v: &mut DocumentView, protection| {
+                assert_state(v, &forward, "\n\n", 90.0, 100.0);
+                assert_history(v, revision, initial_undo_mark, true);
+                assert_eq!(v.paint_generation(), mark_only_paint);
+                assert_eq!(v.session.doc.settings.protection.as_deref(), protection);
+            };
+            for invalid in [f32::NAN, 601.0] {
+                assert_eq!(
+                    v.set_character_scale(invalid),
+                    Err("Character scale must be between 1 and 600 percent".into()),
+                    "invalid mark-only scale {invalid:?}"
+                );
+                assert_mark_only_refusal(&mut v, None);
+            }
+
+            // Inject the fixture flag without clearing redo. Protection must win
+            // over both the 100% mark no-op and applying the displayed 90%.
+            v.session.doc.settings.protection = Some("readOnly".into());
+            for percent in [100.0, 90.0] {
+                assert_eq!(
+                    v.set_character_scale(percent),
+                    Err("format.scale: the document is protected (read only)".into()),
+                    "protected mark-only scale {percent}"
+                );
+                assert_mark_only_refusal(&mut v, Some("readOnly"));
+            }
+            v.session.doc.settings.protection = None;
+
             // Reversed "pha" exposes normalization and differs from both redo snapshots.
             let refusal_time = Selection {
                 anchor: Pos::body(0, 5),
