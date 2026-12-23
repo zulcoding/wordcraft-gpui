@@ -40908,6 +40908,11 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_break_only_refusals_preserve_two_pending_redos() {
+        check_character_scale_break_only_history(BreakOnlyHistory::ReplayAfterRefusals);
+    }
+
+    #[test]
     fn character_scale_break_only_divergent_edit_after_double_undo() {
         check_character_scale_break_only_history(BreakOnlyHistory::ReplaceRedo);
     }
@@ -40924,6 +40929,7 @@ mod tests {
 
     enum BreakOnlyHistory {
         ReplayOriginal,
+        ReplayAfterRefusals,
         ReplaceRedo,
         TraverseRetainedPrefix,
         RepeatedBranchReplacement,
@@ -41019,6 +41025,21 @@ mod tests {
         };
 
         let initial_undo_mark = v.undo_mark();
+        if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+            // The first 90% edit below replaces this 80% redo. Give the discarded
+            // snapshot a different selection from either redo we'll keep.
+            v.session.set_selection(reversed.clone());
+            assert_eq!(v.set_character_scale(80.0), Ok(true));
+            v.session.set_selection(Selection {
+                anchor: Pos::body(0, 2),
+                focus: Pos::body(0, 0),
+            });
+            let revision = v.content_revision() + 1;
+            v.undo().unwrap();
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 100.0);
+            assert_history(&v, revision, initial_undo_mark, true);
+        }
+
         // Neither direction selects text runs. The toolbar must use the focus's
         // typing props (gamma's start forward, alpha's end reversed), not the
         // anchor or the middle mark. Only that middle mark is a formatting target.
@@ -41076,14 +41097,65 @@ mod tests {
         assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
         assert_history(&v, revision, initial_undo_mark, true);
 
-        if matches!(history, BreakOnlyHistory::ReplayOriginal) {
+        if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+            // A reversed range makes accidental normalization on refusal observable.
+            v.session.set_selection(reversed.clone());
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 100.0);
+            let paint = v.paint_generation();
+            let assert_refusal_state = |v: &mut DocumentView| {
+                assert_state(v, &reversed, "\n\n", 110.0, 100.0);
+                assert_history(v, revision, initial_undo_mark, true);
+                assert_eq!(v.paint_generation(), paint);
+            };
+            for invalid in [f32::NAN, 601.0] {
+                assert_eq!(
+                    v.set_character_scale(invalid),
+                    Err("Character scale must be between 1 and 600 percent".into()),
+                    "invalid scale {invalid:?}"
+                );
+                assert_refusal_state(&mut v);
+            }
+
+            // Inject protection as a fixture, not as a new (redo-clearing) edit.
+            v.session.doc.settings.protection = Some("readOnly".into());
+            // Refuse both reapplying the mark's 100% and changing it to 120%.
+            for percent in [100.0, 120.0] {
+                assert_eq!(
+                    v.set_character_scale(percent),
+                    Err("format.scale: the document is protected (read only)".into()),
+                    "protected scale {percent}"
+                );
+                assert_refusal_state(&mut v);
+                assert_eq!(
+                    v.session.doc.settings.protection.as_deref(),
+                    Some("readOnly")
+                );
+            }
+            // Restore only the fixture flag so redo can replay the original snapshots.
+            v.session.doc.settings.protection = None;
+            v.session.set_selection(forward.clone());
+        }
+
+        if matches!(
+            history,
+            BreakOnlyHistory::ReplayOriginal | BreakOnlyHistory::ReplayAfterRefusals
+        ) {
+            let paint = v.paint_generation();
             v.redo().unwrap();
             assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
             assert_history(&v, revision + 1, initial_undo_mark + 1, true);
+            assert_eq!(v.paint_generation(), paint + 1);
 
             v.redo().unwrap();
             assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
             assert_history(&v, revision + 2, initial_undo_mark + 2, false);
+            assert_eq!(v.paint_generation(), paint + 2);
+
+            // Exhausted redo is inert, including when the 80% branch was discarded.
+            v.redo().unwrap();
+            assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
+            assert_history(&v, revision + 2, initial_undo_mark + 2, false);
+            assert_eq!(v.paint_generation(), paint + 2);
             return;
         }
 
