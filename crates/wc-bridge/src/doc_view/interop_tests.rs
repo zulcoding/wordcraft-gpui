@@ -122,6 +122,34 @@ fn acceptance_external_libreoffice_docx_opens_and_round_trips() {
             "{phase}: heading style ID"
         );
 
+        // Batch 573: the style ID alone cannot distinguish the external sheet
+        // from the built-in Heading1 (Inter, 20 pt, non-bold).
+        let style = heading.props.style.as_deref();
+        let expected_heading = ("Noto Sans", 24.0, true);
+        let mut heading_chars = 0;
+        for (range, props) in heading.run_ranges() {
+            let resolved = doc.styles.resolve_char(style, props);
+            assert_eq!(
+                (resolved.font.as_str(), resolved.size, resolved.bold),
+                expected_heading,
+                "{phase}: heading run {range:?}"
+            );
+            heading_chars += heading.text[range].chars().count();
+        }
+        assert_eq!(
+            heading_chars,
+            "Interop Heading".chars().count(),
+            "{phase}: heading run character coverage"
+        );
+
+        // The fixture's paragraph mark has no direct formatting (empty pPr/rPr).
+        let mark = doc.styles.resolve_char(style, &heading.mark);
+        assert_eq!(
+            (mark.font.as_str(), mark.size, mark.bold),
+            expected_heading,
+            "{phase}: heading paragraph mark"
+        );
+
         // Run ranges are byte offsets; count characters in each slice so the
         // map checks bold coverage, not the writer's choice of run boundaries.
         let bold_map = |idx| {
