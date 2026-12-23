@@ -77341,6 +77341,151 @@ mod tests {
     }
 
     #[gpui::test]
+    fn toolbar_character_scale_picker_break_only(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use wordcraft_engine::Selection;
+        use wordcraft_engine::doc::{Document, Paragraph, Pos};
+
+        let select = |doc: &mut DocumentView, selection: &Selection| {
+            doc.run("select.range", json!(selection)).unwrap();
+        };
+        let paragraphs = |doc: &mut DocumentView| {
+            [0, 1, 2].map(|idx| {
+                let result = doc
+                    .run(
+                        "document.paragraph",
+                        json!({ "story": "body", "path": [idx] }),
+                    )
+                    .unwrap();
+                serde_json::from_value::<Paragraph>(result["paragraph"].clone()).unwrap()
+            })
+        };
+        let mut doc =
+            DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "scale".into());
+        for (idx, scale) in [(0, 110.0), (2, 90.0)] {
+            let range = |start, end| Selection {
+                anchor: Pos::body(idx, start),
+                focus: Pos::body(idx, end),
+            };
+            // Two partial selections cover the text without formatting its mark.
+            for (start, end) in [(0, 4), (4, 5)] {
+                select(&mut doc, &range(start, end));
+                assert_eq!(doc.set_character_scale(scale), Ok(true));
+            }
+            select(&mut doc, &range(0, 5));
+            assert_eq!(doc.format_state().character_scale, Some(scale));
+        }
+        let seeded = paragraphs(&mut doc);
+        assert!(seeded[1].runs.is_empty());
+        // The plain-text fixture's unset mark scales resolve to the default 100%.
+        assert!(seeded.iter().all(|para| para.mark.scale.is_none()));
+        let mut revision = doc.content_revision();
+        let mut undo_mark = doc.undo_mark();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx.debug_bounds(selector).expect("control painted");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let selected = |cx: &mut gpui::VisualTestContext, expected: &str| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let selected: Vec<_> = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter_map(|node| {
+                    let aria = &node["aria"];
+                    let label = aria["label"].as_str()?.strip_prefix("Scale ")?;
+                    (aria["selected"].as_bool() == Some(true)).then_some(label)
+                })
+                .collect();
+            assert_eq!(selected, [expected]);
+        };
+        let assert_state = |cx: &mut gpui::VisualTestContext,
+                            selection: &Selection,
+                            scale,
+                            middle_scale,
+                            history| {
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                let mut doc = s.doc.borrow_mut();
+                let actual: Selection =
+                    serde_json::from_value(doc.run("document.selection", json!({})).unwrap())
+                        .unwrap();
+                // Exact endpoints select just the breaks, with no text from either outer paragraph.
+                assert_eq!(&actual, selection);
+                assert_eq!(doc.selected_text(), "\n\n");
+                assert_eq!(doc.body_text(), "alpha\n\ngamma");
+                assert_eq!(doc.format_state().character_scale, Some(scale));
+                // Inspect the complete paragraphs without moving the selection for a probe.
+                let mut expected = seeded.clone();
+                expected[1].mark.scale = middle_scale;
+                assert_eq!(paragraphs(&mut doc), expected);
+                assert_eq!(
+                    (doc.content_revision(), doc.undo_mark(), doc.can_redo()),
+                    history
+                );
+            });
+        };
+        let forward = Selection {
+            anchor: Pos::body(0, 5),
+            focus: Pos::body(2, 0),
+        };
+        let reversed = Selection {
+            anchor: forward.focus.clone(),
+            focus: forward.anchor.clone(),
+        };
+        for (selection, scale, label, preset, before) in [
+            (&forward, 90.0, "90%", "character-scale-90", None),
+            (&reversed, 110.0, "110%", "character-scale-110", Some(90.0)),
+        ] {
+            view.update(cx, |s, cx| {
+                select(&mut s.doc.borrow_mut(), selection);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_state(cx, selection, scale, before, (revision, undo_mark, false));
+            click(cx, "toolbar-Sc");
+            selected(cx, label);
+            click(cx, preset);
+            revision += 1;
+            undo_mark += 1;
+            let landed = (revision, undo_mark, false);
+            assert_state(cx, selection, scale, Some(scale), landed);
+
+            click(cx, "toolbar-Sc");
+            selected(cx, label);
+            click(cx, preset);
+            assert_state(cx, selection, scale, Some(scale), landed);
+        }
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_state(
+            cx,
+            &reversed,
+            110.0,
+            Some(90.0),
+            (revision + 1, undo_mark - 1, true),
+        );
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_state(
+            cx,
+            &reversed,
+            110.0,
+            Some(110.0),
+            (revision + 2, undo_mark, false),
+        );
+    }
+
+    #[gpui::test]
     fn toolbar_character_position_picker(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
