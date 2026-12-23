@@ -39767,6 +39767,25 @@ mod tests {
         v.set_paragraph_selection_bytes(2, 5);
         assert_state(&mut v, (2, 5), "pha", 100.0);
         assert!(v.can_redo());
+
+        // Repeated reads must leave both this forward selection and the pending redo intact.
+        let undo_mark = v.undo_mark();
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        let selected_text = v.selected_text();
+        let body_text = v.body_text();
+        let can_redo = v.can_redo();
+        let format = v.format_state();
+        for _ in 0..3 {
+            assert_eq!(v.format_state(), format);
+            assert_eq!(v.selected_text(), selected_text);
+            assert_eq!(v.body_text(), body_text);
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.can_redo(), can_redo);
+            assert_eq!(v.undo_mark(), undo_mark);
+            assert_eq!(v.content_revision(), revision);
+        }
+
         v.redo().unwrap();
         assert_state(&mut v, (5, 0), "alpha", 110.0);
         assert!(!v.can_redo());
