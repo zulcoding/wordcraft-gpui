@@ -41248,6 +41248,21 @@ mod tests {
                 assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
                 assert_history(&v, revision + 4, initial_undo_mark + 2, false);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 2);
+
+                // Stand on forward breaks so retaining or normalizing the selection
+                // cannot pass for restoring the reversed breaks saved by replay.
+                v.session.set_selection(forward.clone());
+                assert_state(&mut v, &forward, "\n\n", 90.0, 110.0);
+                v.undo().unwrap();
+                assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+                assert_history(&v, revision + 5, initial_undo_mark + 1, true);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 3);
+
+                // The older entry still holds the first redo's forward "gam".
+                v.undo().unwrap();
+                assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
+                assert_history(&v, revision + 6, initial_undo_mark, true);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 4);
             }
             return;
         }
