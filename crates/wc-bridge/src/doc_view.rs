@@ -40270,6 +40270,80 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_interior_only_mismatch_is_not_noop_and_restores() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
+        let assert_state =
+            |v: &mut DocumentView, selection, selected_text, expected_scale: Option<f32>| {
+                assert_eq!(v.paragraph_selection_bytes(), selection);
+                assert_eq!(v.selected_text(), selected_text);
+                assert_eq!(v.body_text(), "alpha beta");
+                assert_eq!(v.format_state().character_scale, expected_scale);
+            };
+        let probe = |v: &mut DocumentView, (anchor, focus), text, scale| {
+            v.set_paragraph_selection_bytes(anchor, focus);
+            assert_state(v, (anchor, focus), text, scale);
+        };
+        let uniform_scale = Some(110.0);
+
+        // Seed both the runs and the paragraph mark before resetting only the separator.
+        v.set_paragraph_selection_bytes(0, 10);
+        assert!(v.set_character_scale(110.0).unwrap());
+        v.set_paragraph_selection_bytes(5, 6);
+        assert!(v.set_character_scale(100.0).unwrap());
+        probe(&mut v, (0, 5), "alpha", uniform_scale);
+        probe(&mut v, (5, 6), " ", Some(100.0));
+        probe(&mut v, (6, 10), "beta", uniform_scale);
+        probe(&mut v, (10, 0), "alpha beta", None);
+
+        let doc = &v.session.doc;
+        let para = doc.para_at(&v.session.sel.focus).unwrap();
+        let mark = doc
+            .styles
+            .resolve_char(para.props.style.as_deref(), &para.mark);
+        assert_eq!(mark.scale, 110.0, "paragraph mark must match the target");
+
+        // Both ends and the paragraph mark match; only the separator differs.
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert_state(&mut v, (10, 0), "alpha beta", uniform_scale);
+        probe(&mut v, (0, 5), "alpha", uniform_scale);
+        probe(&mut v, (5, 6), " ", uniform_scale);
+        probe(&mut v, (6, 10), "beta", uniform_scale);
+        probe(&mut v, (10, 0), "alpha beta", uniform_scale);
+
+        // Undo restores the reversed edit range and snapshots beta for redo.
+        probe(&mut v, (6, 10), "beta", uniform_scale);
+        v.undo().unwrap();
+        assert_state(&mut v, (10, 0), "alpha beta", None);
+        assert!(v.can_redo());
+        probe(&mut v, (0, 5), "alpha", uniform_scale);
+        probe(&mut v, (5, 6), " ", Some(100.0));
+        probe(&mut v, (6, 10), "beta", uniform_scale);
+        probe(&mut v, (10, 0), "alpha beta", None);
+
+        // Reapplying 110.0 to alpha is a true no-op and leaves redo pending.
+        probe(&mut v, (5, 0), "alpha", uniform_scale);
+        assert!(v.can_redo());
+        let format_before = v.format_state();
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert!(!v.set_character_scale(110.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_state(&mut v, (5, 0), "alpha", uniform_scale);
+        assert_eq!(v.format_state(), format_before);
+        assert!(v.can_redo());
+
+        v.redo().unwrap();
+        assert_state(&mut v, (6, 10), "beta", uniform_scale);
+        assert!(!v.can_redo());
+        probe(&mut v, (0, 5), "alpha", uniform_scale);
+        probe(&mut v, (5, 6), " ", uniform_scale);
+        probe(&mut v, (6, 10), "beta", uniform_scale);
+        probe(&mut v, (0, 10), "alpha beta", uniform_scale);
+    }
+
+    #[test]
     fn character_scale_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
