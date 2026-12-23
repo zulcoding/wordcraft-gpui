@@ -40913,6 +40913,11 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_break_only_undo_restores_selection_after_refusal_redos() {
+        check_character_scale_break_only_history(BreakOnlyHistory::ReverseAfterRefusalRedos);
+    }
+
+    #[test]
     fn character_scale_break_only_divergent_edit_after_double_undo() {
         check_character_scale_break_only_history(BreakOnlyHistory::ReplaceRedo);
     }
@@ -40930,6 +40935,7 @@ mod tests {
     enum BreakOnlyHistory {
         ReplayOriginal,
         ReplayAfterRefusals,
+        ReverseAfterRefusalRedos,
         ReplaceRedo,
         TraverseRetainedPrefix,
         RepeatedBranchReplacement,
@@ -41025,7 +41031,11 @@ mod tests {
         };
 
         let initial_undo_mark = v.undo_mark();
-        if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+        let replay_after_refusals = matches!(
+            history,
+            BreakOnlyHistory::ReplayAfterRefusals | BreakOnlyHistory::ReverseAfterRefusalRedos
+        );
+        if replay_after_refusals {
             // The first 90% edit below replaces this 80% redo. Give the discarded
             // snapshot a different selection from either redo we'll keep.
             v.session.set_selection(reversed.clone());
@@ -41097,7 +41107,11 @@ mod tests {
         assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
         assert_history(&v, revision, initial_undo_mark, true);
 
-        if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+        let redo_time = Selection {
+            anchor: Pos::body(2, 0),
+            focus: Pos::body(2, 3),
+        };
+        if replay_after_refusals {
             let mark_only_paint = v.paint_generation();
             let assert_mark_only_refusal = |v: &mut DocumentView, protection| {
                 assert_state(v, &forward, "\n\n", 90.0, 100.0);
@@ -41167,18 +41181,11 @@ mod tests {
             // Clear the fixture flag and move to forward "gam" so the first redo
             // must restore reversed breaks, not retain either standing selection.
             v.session.doc.settings.protection = None;
-            let redo_time = Selection {
-                anchor: Pos::body(2, 0),
-                focus: Pos::body(2, 3),
-            };
             v.session.set_selection(redo_time.clone());
             assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
         }
 
-        if matches!(
-            history,
-            BreakOnlyHistory::ReplayOriginal | BreakOnlyHistory::ReplayAfterRefusals
-        ) {
+        if replay_after_refusals || matches!(history, BreakOnlyHistory::ReplayOriginal) {
             let paint = v.paint_generation();
             v.redo().unwrap();
             assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
@@ -41195,6 +41202,20 @@ mod tests {
             assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
             assert_history(&v, revision + 2, initial_undo_mark + 2, false);
             assert_eq!(v.paint_generation(), paint + 2);
+
+            if matches!(history, BreakOnlyHistory::ReverseAfterRefusalRedos) {
+                v.undo().unwrap();
+                assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+                assert_history(&v, revision + 3, initial_undo_mark + 1, true);
+                assert_eq!(v.paint_generation(), paint + 3);
+
+                // Only the first redo's traversal-time snapshot has forward "gam";
+                // the original edit and both redo destinations have other selections.
+                v.undo().unwrap();
+                assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
+                assert_history(&v, revision + 4, initial_undo_mark, true);
+                assert_eq!(v.paint_generation(), paint + 4);
+            }
             return;
         }
 
