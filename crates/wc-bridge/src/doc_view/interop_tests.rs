@@ -204,6 +204,83 @@ fn acceptance_external_libreoffice_docx_opens_and_round_trips() {
 }
 
 #[test]
+fn acceptance_external_libreoffice_multibyte_mixed_bold_round_trips() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libreoffice-multibyte.docx");
+    let original = std::fs::read(&fixture).unwrap();
+
+    let assert_open_state = |v: &DocumentView, path: &Path, phase: &str| {
+        assert!(!v.dirty(), "{phase}: freshly opened DOCX is clean");
+        assert_eq!(v.format(), Some(DocFormat::Docx), "{phase}: format");
+        assert_eq!(v.path(), Some(path), "{phase}: path");
+        assert_eq!(
+            v.body_text(),
+            "Café — naïve 日本語 ß Ωμέγα ☃ 𝄞 end.\nPlain ßΩ日 tail.",
+            "{phase}: body text"
+        );
+
+        let doc = &v.session.doc;
+        assert_eq!(doc.body.len(), 2, "{phase}: paragraph count");
+        let expected_mixed: Vec<bool> = [
+            ("Café — naïve ", false),
+            ("日本語 ß", true),
+            (" Ωμέγα ☃ 𝄞 end.", false),
+        ]
+        .into_iter()
+        .flat_map(|(text, bold)| std::iter::repeat_n(bold, text.chars().count()))
+        .collect();
+        let expected_plain = vec![false; "Plain ßΩ日 tail.".chars().count()];
+        for (idx, expected) in [expected_mixed, expected_plain].into_iter().enumerate() {
+            let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+            let style = para.props.style.as_deref();
+            let char_count = para.text.chars().count();
+            assert!(
+                para.text.len() > char_count,
+                "{phase}: paragraph {idx} contains multibyte text"
+            );
+
+            // A byte/character offset mix-up at a bold boundary can split a
+            // UTF-8 character or shift its bold coverage. Slice by byte range
+            // and compare per character, regardless of how runs are split.
+            let bold_map: Vec<bool> = para
+                .run_ranges()
+                .flat_map(|(range, props)| {
+                    let bold = doc.styles.resolve_char(style, props).bold;
+                    std::iter::repeat_n(bold, para.text[range].chars().count())
+                })
+                .collect();
+            assert_eq!(
+                bold_map.len(),
+                char_count,
+                "{phase}: paragraph {idx} run character coverage"
+            );
+            assert_eq!(bold_map, expected, "{phase}: paragraph {idx} bold map");
+        }
+    };
+
+    let mut view = DocumentView::open_path(&fixture).unwrap();
+    assert_open_state(&view, &fixture, "external open");
+
+    let dir = temp_dir("libreoffice-multibyte-round-trip");
+    let target = dir.join("round-trip.docx");
+    view.save_to(&target).unwrap();
+    assert!(
+        std::fs::read(&target).unwrap().starts_with(b"PK\x03\x04"),
+        "saved DOCX has ZIP magic"
+    );
+    assert!(!view.dirty(), "save-as leaves the document clean");
+    assert_eq!(view.format(), Some(DocFormat::Docx));
+    assert_eq!(view.path(), Some(target.as_path()));
+
+    let reopened = DocumentView::open_path(&target).unwrap();
+    assert_open_state(&reopened, &target, "after reopen");
+    assert!(
+        std::fs::read(&fixture).unwrap() == original,
+        "save-as must not change the external fixture"
+    );
+}
+
+#[test]
 fn docx_to_markdown_is_lossy_and_back_to_docx_works() {
     let dir = temp_dir("docx-md-lossy");
     let mut v = DocumentView::from_session(
