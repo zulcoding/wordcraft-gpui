@@ -41016,9 +41016,22 @@ mod tests {
         v.session.set_selection(undo_time.clone());
         assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
         v.undo().unwrap();
-        assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+        let format_before = assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
         assert_eq!(v.undo_mark(), initial_undo_mark + 1);
         assert!(v.can_redo());
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+
+        // The toolbar shows 110%, but the only target (the middle mark) is
+        // already at 90%. Reapplying 90% must not clear the pending redo.
+        assert_eq!(v.set_character_scale(90.0), Ok(false));
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert!(v.can_redo());
+        assert_eq!(
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0),
+            format_before
+        );
 
         v.undo().unwrap();
         assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
