@@ -77520,6 +77520,10 @@ mod tests {
                 let zoom = shell.effective_zoom();
                 let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
                 assert!(x < 40.0, "caret panned off left x={x}");
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom - shell.scroll_y;
+                let h = shell.viewport.get().1;
+                assert!(y < 0.0 || y > h, "caret panned offscreen y={y} h={h}");
             })
         };
         let assert_revealed = |cx: &mut gpui::VisualTestContext, what: &str| {
@@ -77545,13 +77549,22 @@ mod tests {
         let panned = reading_position(cx);
         click(cx, "toolbar-Sc");
         selected(cx, "110%");
-        assert_eq!(reading_position(cx), panned, "opening keeps the pan");
+        let before_pick = reading_position(cx);
+        assert_eq!(before_pick, panned, "opening keeps the pan");
+        let (fit, zoom, ..) = before_pick;
+        assert_eq!((fit, zoom), (false, 10.0));
         click(cx, "character-scale-120");
         revision += 1;
         undo_mark += 1;
         let applied = (revision, undo_mark, false);
         assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), applied);
         assert_revealed(cx, "real scale pick");
+        let (after_fit, after_zoom, ..) = reading_position(cx);
+        assert_eq!(
+            (after_fit, after_zoom),
+            (fit, zoom),
+            "reveal keeps fit and zoom"
+        );
 
         // aria_selected follows the toolbar's focus fallback (alpha's 110% run),
         // not the 120% middle mark. Reapplying 120% is still a no-op and keeps the pan.
