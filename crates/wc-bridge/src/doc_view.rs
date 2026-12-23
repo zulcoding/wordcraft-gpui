@@ -41337,32 +41337,49 @@ mod tests {
                 assert_history(&v, revision + 9, initial_undo_mark + 1, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 7);
 
+                let (forward_alp, undo_paint) = if reversed_alp.is_some() {
+                    // Stand on the same range in the opposite direction so the
+                    // next undo cannot reuse the selection just restored at +9.
+                    let forward_alp = Selection {
+                        anchor: Pos::body(0, 0),
+                        focus: Pos::body(0, 3),
+                    };
+                    v.session.set_selection(forward_alp.clone());
+                    assert_state(&mut v, &forward_alp, "alp", 110.0, 90.0);
+                    assert_history(&v, revision + 9, initial_undo_mark + 1, true);
+                    let undo_paint = v.paint_generation();
+                    assert_eq!(undo_paint, expected_second_redo_paint + 7);
+                    (Some(forward_alp), undo_paint)
+                } else {
+                    (None, expected_second_redo_paint + 7)
+                };
+
                 // The revision + 7 redo must freshly capture reversed "gam".
                 // Reusing the original forward "gam" or normalizing direction fails here.
                 v.undo().unwrap();
                 assert_state(&mut v, &reversed_gam, "gam", 90.0, 100.0);
                 assert_history(&v, revision + 10, initial_undo_mark, true);
-                assert_eq!(v.paint_generation(), expected_second_redo_paint + 8);
+                assert_eq!(v.paint_generation(), undo_paint + 1);
 
-                if let Some(reversed_alp) = reversed_alp {
+                if let Some(forward_alp) = forward_alp {
                     // Undo queued the states it left, not the states it restored.
-                    // At +10 it left reversed "alp", not the older reversed breaks.
+                    // At +10 it left forward "alp", not the just-restored reversed "alp".
                     v.redo().unwrap();
-                    assert_state(&mut v, &reversed_alp, "alp", 110.0, 90.0);
+                    assert_state(&mut v, &forward_alp, "alp", 110.0, 90.0);
                     assert_history(&v, revision + 11, initial_undo_mark + 1, true);
-                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 9);
+                    assert_eq!(v.paint_generation(), undo_paint + 2);
 
                     // At +9 it left reversed "amm", not the older forward breaks.
                     v.redo().unwrap();
                     assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
-                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 10);
+                    assert_eq!(v.paint_generation(), undo_paint + 3);
 
                     // Neither the requeued entries nor the discarded branch remain.
                     v.redo().unwrap();
                     assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
-                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 10);
+                    assert_eq!(v.paint_generation(), undo_paint + 3);
                 }
             }
             return;
