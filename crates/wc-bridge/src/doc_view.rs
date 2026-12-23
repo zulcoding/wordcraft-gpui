@@ -41287,6 +41287,13 @@ mod tests {
                 assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
                 assert_history(&v, revision + 9, initial_undo_mark + 1, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 7);
+
+                // If the second redo corrupts only the older entry, the first undo
+                // still passes. The second must restore the exact forward "gam" snapshot.
+                v.undo().unwrap();
+                assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
+                assert_history(&v, revision + 10, initial_undo_mark, true);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 8);
             }
             return;
         }
