@@ -77388,7 +77388,19 @@ mod tests {
             click(cx, "toolbar-Ps", normal);
             selected(cx, Some(label));
         }
-        click(cx, "toolbar-Ps", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
+        click(cx, "character-position-raised-3", normal);
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.font_menu, None);
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_position,
+                Some(3.0)
+            );
+        });
+
         view.update(cx, |s, cx| {
             s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
             cx.notify();
@@ -77415,15 +77427,20 @@ mod tests {
                 "protected".into(),
             )));
             s.doc.borrow_mut().set_paragraph_selection_bytes(0, 9);
+            s.status = "unrelated earlier status".into();
             cx.notify();
         });
         cx.run_until_parked();
         click(cx, "toolbar-Ps", normal);
+        let revision = view.read_with(cx, |s, _| s.doc.borrow().content_revision());
         click(cx, "character-position-raised-3", normal);
         view.read_with(cx, |s, _| {
             assert_eq!(s.font_menu, Some(FontMenu::CharacterPosition));
             assert!(s.status.contains("format.position"));
             assert!(s.status.contains("protected"));
+            assert_eq!(s.doc.borrow().content_revision(), revision);
+            assert_eq!(s.doc.borrow().body_text(), "protected");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 9));
             assert_eq!(
                 s.doc.borrow_mut().format_state().character_position,
                 Some(0.0)
