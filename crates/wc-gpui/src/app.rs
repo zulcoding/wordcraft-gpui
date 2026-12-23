@@ -77721,26 +77721,73 @@ mod tests {
                 assert_eq!(s.scroll_y, scroll);
             });
         }
+
+        // Test directional history on a reversed mixed selection.
+        let select_range = |cx: &mut gpui::VisualTestContext, anchor, focus| {
+            view.update(cx, |s, cx| {
+                s.doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(anchor, focus);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let assert_range_emphasis = |cx: &mut gpui::VisualTestContext, selection, expected| {
+            view.read_with(cx, |s, _| {
+                let mut doc = s.doc.borrow_mut();
+                assert_eq!(doc.body_text(), "alpha beta");
+                assert_eq!(doc.paragraph_selection_bytes(), selection);
+                assert_eq!(doc.format_state().emphasis_mark, expected);
+            });
+        };
+
         view.update(cx, |s, cx| {
             s.doc
                 .borrow_mut()
                 .set_emphasis_mark(EmphasisMark::Dot)
                 .unwrap();
-            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
             cx.notify();
         });
-        cx.run_until_parked();
+        select_range(cx, 10, 0);
+        assert_range_emphasis(cx, (10, 0), None);
         click(cx, "toolbar-Mk", normal);
         selected(cx, None);
         click(cx, "emphasis-mark-comma", normal);
-        view.read_with(cx, |s, _| {
-            assert_eq!(
-                s.doc.borrow_mut().format_state().emphasis_mark,
-                Some(EmphasisMark::Comma)
-            );
-            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 10));
-            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
-        });
+        view.read_with(cx, |s, _| assert_eq!(s.font_menu, None));
+        assert_range_emphasis(cx, (10, 0), Some(EmphasisMark::Comma));
+        click(cx, "toolbar-Mk", normal);
+        selected(cx, Some("comma"));
+        click(cx, "toolbar-Mk", normal);
+
+        // Undo restores the reversed selection and original marks across the complete range.
+        select_range(cx, 6, 10);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_range_emphasis(cx, (10, 0), None);
+        click(cx, "toolbar-Mk", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Mk", normal);
+        select_range(cx, 0, 5);
+        assert_range_emphasis(cx, (0, 5), Some(EmphasisMark::Dot));
+        select_range(cx, 5, 6);
+        assert_range_emphasis(cx, (5, 6), Some(EmphasisMark::None));
+        select_range(cx, 6, 10);
+        assert_range_emphasis(cx, (6, 10), Some(EmphasisMark::None));
+
+        // Redo restores beta, selected at undo time, and reapplies comma to the complete range.
+        select_range(cx, 2, 0);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_range_emphasis(cx, (6, 10), Some(EmphasisMark::Comma));
+        click(cx, "toolbar-Mk", normal);
+        selected(cx, Some("comma"));
+        click(cx, "toolbar-Mk", normal);
+        select_range(cx, 0, 5);
+        assert_range_emphasis(cx, (0, 5), Some(EmphasisMark::Comma));
+        select_range(cx, 5, 6);
+        assert_range_emphasis(cx, (5, 6), Some(EmphasisMark::Comma));
+        select_range(cx, 0, 10);
+        assert_range_emphasis(cx, (0, 10), Some(EmphasisMark::Comma));
 
         view.update(cx, |s, cx| {
             let mut doc = Document::from_text("protected");
