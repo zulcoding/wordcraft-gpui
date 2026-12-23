@@ -76972,31 +76972,71 @@ mod tests {
             revision
         );
 
-        // Reopen on a different target, then on a mixed selection.
-        view.update(cx, |s, cx| {
-            s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
-            cx.notify();
-        });
-        cx.run_until_parked();
+        // Reopen on beta, then test directional history on a reversed mixed selection.
+        let select_range = |cx: &mut gpui::VisualTestContext, anchor, focus| {
+            view.update(cx, |s, cx| {
+                s.doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(anchor, focus);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let assert_range_spacing = |cx: &mut gpui::VisualTestContext, selection, expected| {
+            view.read_with(cx, |s, _| {
+                let mut doc = s.doc.borrow_mut();
+                assert_eq!(doc.body_text(), "alpha beta");
+                assert_eq!(doc.paragraph_selection_bytes(), selection);
+                assert_eq!(doc.format_state().character_spacing, expected);
+            });
+        };
+
+        select_range(cx, 6, 10);
         click(cx, "toolbar-Sp", normal);
         selected(cx, Some("Normal"));
+        assert_range_spacing(cx, (6, 10), Some(0.0));
         click(cx, "toolbar-Sp", normal);
-        view.update(cx, |s, cx| {
-            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
-            cx.notify();
-        });
+
+        select_range(cx, 10, 0);
+        assert_range_spacing(cx, (10, 0), None);
+        click(cx, "toolbar-Sp", normal);
+        selected(cx, None);
+        click(cx, "character-spacing-expanded-2", normal);
+        view.read_with(cx, |s, _| assert_eq!(s.font_menu, None));
+        assert_range_spacing(cx, (10, 0), Some(2.0));
+        click(cx, "toolbar-Sp", normal);
+        selected(cx, Some("Expanded 2 pt"));
+        click(cx, "toolbar-Sp", normal);
+
+        // Undo restores the reversed selection and original spacing across the complete range.
+        select_range(cx, 6, 10);
+        cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
-        assert_eq!(
-            view.read_with(cx, |s, _| s
-                .doc
-                .borrow_mut()
-                .format_state()
-                .character_spacing),
-            None
-        );
+        assert_range_spacing(cx, (10, 0), None);
         click(cx, "toolbar-Sp", normal);
         selected(cx, None);
         click(cx, "toolbar-Sp", normal);
+        select_range(cx, 0, 5);
+        assert_range_spacing(cx, (0, 5), Some(1.0));
+        select_range(cx, 5, 6);
+        assert_range_spacing(cx, (5, 6), Some(0.0));
+        select_range(cx, 6, 10);
+        assert_range_spacing(cx, (6, 10), Some(0.0));
+
+        // Redo restores beta, selected at undo time, and reapplies spacing to the complete range.
+        select_range(cx, 2, 0);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_range_spacing(cx, (6, 10), Some(2.0));
+        click(cx, "toolbar-Sp", normal);
+        selected(cx, Some("Expanded 2 pt"));
+        click(cx, "toolbar-Sp", normal);
+        select_range(cx, 0, 5);
+        assert_range_spacing(cx, (0, 5), Some(2.0));
+        select_range(cx, 5, 6);
+        assert_range_spacing(cx, (5, 6), Some(2.0));
+        select_range(cx, 0, 10);
+        assert_range_spacing(cx, (0, 10), Some(2.0));
 
         // A valid value between presets must not select the nearest one.
         view.update(cx, |s, cx| {
