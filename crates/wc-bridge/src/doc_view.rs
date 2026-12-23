@@ -40917,10 +40917,16 @@ mod tests {
         check_character_scale_break_only_history(BreakOnlyHistory::TraverseRetainedPrefix);
     }
 
+    #[test]
+    fn character_scale_break_only_repeated_branch_replacement() {
+        check_character_scale_break_only_history(BreakOnlyHistory::RepeatedBranchReplacement);
+    }
+
     enum BreakOnlyHistory {
         ReplayOriginal,
         ReplaceRedo,
         TraverseRetainedPrefix,
+        RepeatedBranchReplacement,
     }
 
     fn check_character_scale_break_only_history(history: BreakOnlyHistory) {
@@ -41125,7 +41131,7 @@ mod tests {
         let revision = revision + 4;
         assert_history(&v, revision, initial_undo_mark, true);
 
-        let revision = if matches!(history, BreakOnlyHistory::TraverseRetainedPrefix) {
+        let traverse_last_seed = |v: &mut DocumentView, revision| {
             // Undo the last seed edit from the same range in reverse. Only gamma's
             // final "a" loses its scale; undo restores the forward seed selection.
             let seed_selection = Selection {
@@ -41137,25 +41143,91 @@ mod tests {
                 focus: Pos::body(2, 4),
             };
             v.session.set_selection(seed_undo_time.clone());
-            assert_state(&mut v, &seed_undo_time, "a", 90.0, 100.0);
+            assert_state(v, &seed_undo_time, "a", 90.0, 100.0);
             v.undo().unwrap();
-            assert_view(&mut v, &seed_selection, "a", 100.0);
-            assert_scales(&v, 100.0, false);
-            assert_history(&v, revision + 1, initial_undo_mark - 1, true);
+            assert_view(v, &seed_selection, "a", 100.0);
+            assert_scales(v, 100.0, false);
+            assert_history(v, revision + 1, initial_undo_mark - 1, true);
 
             // Redo restores the reversed "a" and the final seed's 90%, but
             // the replacement must still be pending (the middle mark is 100%).
             v.redo().unwrap();
-            assert_state(&mut v, &seed_undo_time, "a", 90.0, 100.0);
-            assert_history(&v, revision + 2, initial_undo_mark, true);
-
-            // The replacement redo restores reversed "gam", not forward "gam".
-            v.session.set_selection(replacement_redo_time.clone());
-            assert_state(&mut v, &replacement_redo_time, "gam", 90.0, 100.0);
+            assert_state(v, &seed_undo_time, "a", 90.0, 100.0);
+            assert_history(v, revision + 2, initial_undo_mark, true);
             revision + 2
+        };
+
+        let revision = if matches!(
+            history,
+            BreakOnlyHistory::TraverseRetainedPrefix | BreakOnlyHistory::RepeatedBranchReplacement
+        ) {
+            traverse_last_seed(&mut v, revision)
         } else {
             revision
         };
+
+        if matches!(history, BreakOnlyHistory::RepeatedBranchReplacement) {
+            // Replay stopped at the seed tip. Replace the still-pending 90% redo
+            // with a distinct 80% mark edit from the reversed break selection.
+            v.session.set_selection(reversed.clone());
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 100.0);
+            assert_history(&v, revision, initial_undo_mark, true);
+            assert_eq!(v.set_character_scale(80.0), Ok(true));
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 80.0);
+            assert_history(&v, revision + 1, replacement_mark, false);
+
+            let paint = v.paint_generation();
+            v.redo().unwrap();
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 80.0);
+            assert_history(&v, revision + 1, replacement_mark, false);
+            assert_eq!(v.paint_generation(), paint);
+
+            // The new redo must restore reversed "al", not the discarded
+            // reversed "gam" or "ma", nor the forward "al" at redo time.
+            let final_undo_time = Selection {
+                anchor: Pos::body(0, 2),
+                focus: Pos::body(0, 0),
+            };
+            let final_redo_time = Selection {
+                anchor: Pos::body(0, 0),
+                focus: Pos::body(0, 2),
+            };
+            v.session.set_selection(final_undo_time.clone());
+            assert_state(&mut v, &final_undo_time, "al", 110.0, 80.0);
+            v.undo().unwrap();
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 100.0);
+            assert_history(&v, revision + 2, initial_undo_mark, true);
+
+            let revision = traverse_last_seed(&mut v, revision + 2);
+            v.session.set_selection(final_redo_time.clone());
+            assert_state(&mut v, &final_redo_time, "al", 110.0, 100.0);
+            v.redo().unwrap();
+            assert_state(&mut v, &final_undo_time, "al", 110.0, 80.0);
+            assert_history(&v, revision + 1, replacement_mark, false);
+
+            // The next undo restores the forward redo-time snapshot, and only
+            // the 80% edit is available to redo from there.
+            v.undo().unwrap();
+            assert_state(&mut v, &final_redo_time, "al", 110.0, 100.0);
+            assert_history(&v, revision + 2, initial_undo_mark, true);
+            v.redo().unwrap();
+            assert_state(&mut v, &final_undo_time, "al", 110.0, 80.0);
+            assert_history(&v, revision + 3, replacement_mark, false);
+
+            // Neither discarded branch can reappear after redoing 80%.
+            let paint = v.paint_generation();
+            v.redo().unwrap();
+            assert_state(&mut v, &final_undo_time, "al", 110.0, 80.0);
+            assert_history(&v, revision + 3, replacement_mark, false);
+            assert_eq!(v.paint_generation(), paint);
+            return;
+        }
+
+        if matches!(history, BreakOnlyHistory::TraverseRetainedPrefix) {
+            // The replacement redo restores reversed "gam", not forward "gam".
+            v.session.set_selection(replacement_redo_time.clone());
+            assert_state(&mut v, &replacement_redo_time, "gam", 90.0, 100.0);
+        }
 
         v.redo().unwrap();
         assert_state(&mut v, &reversed_gam, "gam", 90.0, 90.0);
