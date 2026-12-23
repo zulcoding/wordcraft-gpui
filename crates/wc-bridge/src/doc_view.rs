@@ -41387,6 +41387,13 @@ mod tests {
                     assert_state(&mut v, &forward_alp, "alp", 110.0, 90.0);
                     assert_history(&v, revision + 13, initial_undo_mark + 1, true);
                     assert_eq!(v.paint_generation(), undo_paint + 4);
+
+                    // The older undo entry must restore reversed "gam", not stale
+                    // forward "gam" or the standing forward "alp".
+                    v.undo().unwrap();
+                    assert_state(&mut v, &reversed_gam, "gam", 90.0, 100.0);
+                    assert_history(&v, revision + 14, initial_undo_mark, true);
+                    assert_eq!(v.paint_generation(), undo_paint + 5);
                 }
             }
             return;
