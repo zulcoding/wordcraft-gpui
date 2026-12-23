@@ -40796,6 +40796,113 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_paragraph_break_only_selection() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "scale".into());
+        let break_only = Selection {
+            anchor: Pos::body(2, 0),
+            focus: Pos::body(0, 5),
+        };
+        let undo_time = Selection {
+            anchor: Pos::body(2, 5),
+            focus: Pos::body(2, 3),
+        };
+        let assert_state = |v: &mut DocumentView, selection: &Selection, selected_text| {
+            // Exact endpoints also catch normalization of either reversed selection.
+            assert_eq!(&v.session.sel, selection);
+            assert_eq!(v.selected_text(), selected_text);
+            assert_eq!(v.body_text(), "alpha\n\ngamma");
+            let format = v.format_state();
+            assert_eq!(format.character_scale, Some(110.0));
+            format
+        };
+        let assert_scales = |v: &DocumentView, middle_mark_scale| {
+            let doc = &v.session.doc;
+            for (idx, mark_scale) in [100.0, middle_mark_scale, 100.0].into_iter().enumerate() {
+                let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+                let style = para.props.style.as_deref();
+                assert_eq!(para.runs.is_empty(), idx == 1);
+                assert_eq!(
+                    doc.styles.resolve_char(style, &para.mark).scale,
+                    mark_scale,
+                    "paragraph {idx} mark scale"
+                );
+                for (range, props) in para.run_ranges() {
+                    assert_eq!(
+                        doc.styles.resolve_char(style, props).scale,
+                        110.0,
+                        "paragraph {idx} run {range:?} scale"
+                    );
+                }
+            }
+        };
+
+        // Seed the outer runs in two pieces each so neither piece includes its mark.
+        for (idx, start, end) in [(0, 0, 4), (0, 4, 5), (2, 0, 4), (2, 4, 5)] {
+            v.session.set_selection(Selection {
+                anchor: Pos::body(idx, start),
+                focus: Pos::body(idx, end),
+            });
+            assert_eq!(v.set_character_scale(110.0), Ok(true));
+        }
+        v.session.set_selection(break_only.clone());
+        // With no selected runs, the toolbar uses typing props at the reversed focus
+        // (the end of alpha), not the 100% paragraph marks.
+        assert_state(&mut v, &break_only, "\n\n");
+        let (start, end) = v.session.sel.ordered();
+        let fragment = v.session.doc.copy_range(&start, &end);
+        assert_eq!(
+            fragment
+                .blocks
+                .iter()
+                .map(|block| block.as_para().unwrap().runs.len())
+                .sum::<usize>(),
+            0,
+            "selected text runs"
+        );
+        assert_scales(&v, 100.0);
+        let initial_revision = v.content_revision();
+        let initial_undo_mark = v.undo_mark();
+
+        // Ignoring marks (or requiring a selected run) would return a no-op.
+        // Only the empty middle paragraph is fully covered. The range starts at
+        // alpha's end and stops at gamma's start; either outer mark changing fails.
+        assert_eq!(v.set_character_scale(110.0), Ok(true));
+        let format_before = assert_state(&mut v, &break_only, "\n\n");
+        assert_scales(&v, 110.0);
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert_ne!(revision, initial_revision);
+        assert_eq!(undo_mark, initial_undo_mark + 1);
+
+        // Counting either excluded mark in the target check would make reapply an edit.
+        let can_redo = v.can_redo();
+        assert_eq!(v.set_character_scale(110.0), Ok(false));
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_eq!(v.can_redo(), can_redo);
+        assert_eq!(assert_state(&mut v, &break_only, "\n\n"), format_before);
+        assert_scales(&v, 110.0);
+
+        // Move to reversed "ma" before undo; neither traversal can pass by retaining
+        // its current selection. Redo must use the selection snapshotted at undo time.
+        v.session.set_selection(undo_time.clone());
+        assert_state(&mut v, &undo_time, "ma");
+        v.undo().unwrap();
+        assert_state(&mut v, &break_only, "\n\n");
+        assert_scales(&v, 100.0);
+        assert_eq!(v.undo_mark(), initial_undo_mark);
+        assert!(v.can_redo());
+
+        v.redo().unwrap();
+        assert_state(&mut v, &undo_time, "ma");
+        assert_scales(&v, 110.0);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert!(!v.can_redo());
+    }
+
+    #[test]
     fn character_scale_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
