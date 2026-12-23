@@ -39819,6 +39819,72 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_mark_mixed_range_restoration_preserves_pending_redo() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "emphasis".into());
+        let assert_state =
+            |v: &mut DocumentView, selection, text, emphasis: Option<EmphasisMark>| {
+                assert_eq!(v.paragraph_selection_bytes(), selection);
+                assert_eq!(v.selected_text(), text);
+                assert_eq!(v.body_text(), "alpha beta");
+                assert_eq!(v.format_state().emphasis_mark, emphasis);
+            };
+        let probe = |v: &mut DocumentView, (anchor, focus), text, emphasis| {
+            v.set_paragraph_selection_bytes(anchor, focus);
+            assert_state(v, (anchor, focus), text, emphasis);
+        };
+
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(v.set_emphasis_mark(EmphasisMark::Dot).unwrap());
+        assert_state(&mut v, (0, 5), "alpha", Some(EmphasisMark::Dot));
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(v.set_emphasis_mark(EmphasisMark::Comma).unwrap());
+        assert_state(&mut v, (6, 10), "beta", Some(EmphasisMark::Comma));
+        probe(&mut v, (5, 6), " ", Some(EmphasisMark::None));
+        probe(&mut v, (10, 0), "alpha beta", None);
+
+        assert!(v.set_emphasis_mark(EmphasisMark::Circle).unwrap());
+        let circle = Some(EmphasisMark::Circle);
+        assert_state(&mut v, (10, 0), "alpha beta", circle);
+        probe(&mut v, (0, 5), "alpha", circle);
+        probe(&mut v, (5, 6), " ", circle);
+        probe(&mut v, (6, 10), "beta", circle);
+        probe(&mut v, (10, 0), "alpha beta", circle);
+
+        // Undo restores the reversed edit range and snapshots beta for redo.
+        probe(&mut v, (6, 10), "beta", circle);
+        v.undo().unwrap();
+        assert_state(&mut v, (10, 0), "alpha beta", None);
+        assert!(v.can_redo());
+        probe(&mut v, (0, 5), "alpha", Some(EmphasisMark::Dot));
+        probe(&mut v, (5, 6), " ", Some(EmphasisMark::None));
+        probe(&mut v, (6, 10), "beta", Some(EmphasisMark::Comma));
+        probe(&mut v, (10, 0), "alpha beta", None);
+
+        // Reapplying Dot to the restored alpha must leave Circle pending for redo.
+        probe(&mut v, (5, 0), "alpha", Some(EmphasisMark::Dot));
+        assert!(v.can_redo());
+        let format_before = v.format_state();
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert!(!v.set_emphasis_mark(EmphasisMark::Dot).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_state(&mut v, (5, 0), "alpha", Some(EmphasisMark::Dot));
+        assert_eq!(v.format_state(), format_before);
+        assert!(v.can_redo());
+
+        v.redo().unwrap();
+        assert_state(&mut v, (6, 10), "beta", circle);
+        assert!(!v.can_redo());
+        probe(&mut v, (0, 5), "alpha", circle);
+        probe(&mut v, (5, 6), " ", circle);
+        probe(&mut v, (6, 10), "beta", circle);
+        probe(&mut v, (0, 10), "alpha beta", circle);
+    }
+
+    #[test]
     fn character_position_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         let mut v =
