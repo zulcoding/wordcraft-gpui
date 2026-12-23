@@ -40139,6 +40139,72 @@ mod tests {
     }
 
     #[test]
+    fn character_position_mixed_range_restoration_preserves_pending_redo() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "position".into());
+        let assert_state =
+            |v: &mut DocumentView, selection, selected_text, expected_position: Option<f32>| {
+                assert_eq!(v.paragraph_selection_bytes(), selection);
+                assert_eq!(v.selected_text(), selected_text);
+                assert_eq!(v.body_text(), "alpha beta");
+                assert_eq!(v.format_state().character_position, expected_position);
+            };
+        let probe = |v: &mut DocumentView, (anchor, focus), text, position| {
+            v.set_paragraph_selection_bytes(anchor, focus);
+            assert_state(v, (anchor, focus), text, position);
+        };
+
+        v.set_paragraph_selection_bytes(0, 5);
+        assert!(v.set_character_position(3.0).unwrap());
+        assert_state(&mut v, (0, 5), "alpha", Some(3.0));
+        v.set_paragraph_selection_bytes(6, 10);
+        assert!(v.set_character_position(-3.0).unwrap());
+        assert_state(&mut v, (6, 10), "beta", Some(-3.0));
+        probe(&mut v, (5, 6), " ", Some(0.0));
+        probe(&mut v, (10, 0), "alpha beta", None);
+
+        assert!(v.set_character_position(1.0).unwrap());
+        let uniform_position = Some(1.0);
+        assert_state(&mut v, (10, 0), "alpha beta", uniform_position);
+        probe(&mut v, (0, 5), "alpha", uniform_position);
+        probe(&mut v, (5, 6), " ", uniform_position);
+        probe(&mut v, (6, 10), "beta", uniform_position);
+        probe(&mut v, (10, 0), "alpha beta", uniform_position);
+
+        // Undo restores the reversed edit range and snapshots beta for redo.
+        probe(&mut v, (6, 10), "beta", uniform_position);
+        v.undo().unwrap();
+        assert_state(&mut v, (10, 0), "alpha beta", None);
+        assert!(v.can_redo());
+        probe(&mut v, (0, 5), "alpha", Some(3.0));
+        probe(&mut v, (5, 6), " ", Some(0.0));
+        probe(&mut v, (6, 10), "beta", Some(-3.0));
+        probe(&mut v, (10, 0), "alpha beta", None);
+
+        // Reapplying 3.0 to the restored alpha must leave the 1.0 redo pending.
+        probe(&mut v, (5, 0), "alpha", Some(3.0));
+        assert!(v.can_redo());
+        let format_before = v.format_state();
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert!(!v.set_character_position(3.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_state(&mut v, (5, 0), "alpha", Some(3.0));
+        assert_eq!(v.format_state(), format_before);
+        assert!(v.can_redo());
+
+        v.redo().unwrap();
+        assert_state(&mut v, (6, 10), "beta", uniform_position);
+        assert!(!v.can_redo());
+        probe(&mut v, (0, 5), "alpha", uniform_position);
+        probe(&mut v, (5, 6), " ", uniform_position);
+        probe(&mut v, (6, 10), "beta", uniform_position);
+        probe(&mut v, (0, 10), "alpha beta", uniform_position);
+    }
+
+    #[test]
     fn character_scale_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
