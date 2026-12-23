@@ -39653,6 +39653,76 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_mark_divergent_edit_replaces_pending_redo() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "emphasis".into());
+        v.set_paragraph_selection_bytes(5, 0);
+        v.toggle_bold().unwrap();
+        let unmarked = v.format_state();
+        assert!(unmarked.bold);
+        assert_eq!(unmarked.emphasis_mark, Some(EmphasisMark::None));
+        let unmarked_undo_mark = v.undo_mark();
+        let assert_state = |v: &mut DocumentView, selection, text, mark, can_redo| {
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.selected_text(), text);
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(
+                v.format_state(),
+                FormatState {
+                    emphasis_mark: Some(mark),
+                    ..unmarked
+                }
+            );
+            assert_eq!(v.can_redo(), can_redo);
+        };
+        let assert_disabled_redo = |v: &mut DocumentView, selection, text| {
+            let revision = v.content_revision();
+            let undo_mark = v.undo_mark();
+            v.redo().unwrap();
+            assert_state(v, selection, text, EmphasisMark::UnderDot, false);
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.undo_mark(), undo_mark);
+        };
+
+        for mark in [EmphasisMark::Dot, EmphasisMark::Comma, EmphasisMark::Circle] {
+            assert!(v.set_emphasis_mark(mark).unwrap());
+            assert_state(&mut v, (5, 0), "alpha", mark, false);
+        }
+        // Give each discarded redo a distinct reversed selection.
+        v.set_paragraph_selection_bytes(4, 1);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Comma, true);
+        v.set_paragraph_selection_bytes(5, 1);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+
+        assert!(v.set_emphasis_mark(EmphasisMark::UnderDot).unwrap());
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::UnderDot, false);
+        assert_disabled_redo(&mut v, (5, 0), "alpha");
+
+        // The new branch saves its own reversed traversal-time selections.
+        v.set_paragraph_selection_bytes(4, 0);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+        v.set_paragraph_selection_bytes(3, 0);
+        v.redo().unwrap();
+        assert_state(&mut v, (4, 0), "alph", EmphasisMark::UnderDot, false);
+        assert_disabled_redo(&mut v, (4, 0), "alph");
+
+        v.undo().unwrap();
+        assert_state(&mut v, (3, 0), "alp", EmphasisMark::Dot, true);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, true);
+        assert_eq!(v.undo_mark(), unmarked_undo_mark);
+        v.redo().unwrap();
+        assert_state(&mut v, (3, 0), "alp", EmphasisMark::Dot, true);
+        v.redo().unwrap();
+        assert_state(&mut v, (4, 0), "alph", EmphasisMark::UnderDot, false);
+        assert_disabled_redo(&mut v, (4, 0), "alph");
+    }
+
+    #[test]
     fn character_position_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         let mut v =
