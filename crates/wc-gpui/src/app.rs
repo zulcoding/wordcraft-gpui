@@ -77189,27 +77189,71 @@ mod tests {
             revision
         );
 
-        // Reopen on a different target, then on a mixed selection.
-        view.update(cx, |s, cx| {
-            s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
-            cx.notify();
-        });
-        cx.run_until_parked();
+        // Reopen on beta, then test directional history on a reversed mixed selection.
+        let select_range = |cx: &mut gpui::VisualTestContext, anchor, focus| {
+            view.update(cx, |s, cx| {
+                s.doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(anchor, focus);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let assert_range_scale = |cx: &mut gpui::VisualTestContext, selection, expected| {
+            view.read_with(cx, |s, _| {
+                let mut doc = s.doc.borrow_mut();
+                assert_eq!(doc.body_text(), "alpha beta");
+                assert_eq!(doc.paragraph_selection_bytes(), selection);
+                assert_eq!(doc.format_state().character_scale, expected);
+            });
+        };
+
+        select_range(cx, 6, 10);
         click(cx, "toolbar-Sc", normal);
         selected(cx, Some("100% (Normal)"));
+        assert_range_scale(cx, (6, 10), Some(100.0));
         click(cx, "toolbar-Sc", normal);
-        view.update(cx, |s, cx| {
-            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
-            cx.notify();
-        });
+
+        select_range(cx, 10, 0);
+        assert_range_scale(cx, (10, 0), None);
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, None);
+        click(cx, "character-scale-120", normal);
+        view.read_with(cx, |s, _| assert_eq!(s.font_menu, None));
+        assert_range_scale(cx, (10, 0), Some(120.0));
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, Some("120%"));
+        click(cx, "toolbar-Sc", normal);
+
+        // Undo restores the reversed selection and the original scales across the complete range.
+        select_range(cx, 6, 10);
+        cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
-        assert_eq!(
-            view.read_with(cx, |s, _| s.doc.borrow_mut().format_state().character_scale),
-            None
-        );
+        assert_range_scale(cx, (10, 0), None);
         click(cx, "toolbar-Sc", normal);
         selected(cx, None);
         click(cx, "toolbar-Sc", normal);
+        select_range(cx, 0, 5);
+        assert_range_scale(cx, (0, 5), Some(110.0));
+        select_range(cx, 5, 6);
+        assert_range_scale(cx, (5, 6), Some(100.0));
+        select_range(cx, 6, 10);
+        assert_range_scale(cx, (6, 10), Some(100.0));
+
+        // Redo restores beta, selected at undo time, and reapplies scale to the complete range.
+        select_range(cx, 2, 0);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_range_scale(cx, (6, 10), Some(120.0));
+        click(cx, "toolbar-Sc", normal);
+        selected(cx, Some("120%"));
+        click(cx, "toolbar-Sc", normal);
+        select_range(cx, 0, 5);
+        assert_range_scale(cx, (0, 5), Some(120.0));
+        select_range(cx, 5, 6);
+        assert_range_scale(cx, (5, 6), Some(120.0));
+        select_range(cx, 0, 10);
+        assert_range_scale(cx, (0, 10), Some(120.0));
 
         // A valid value between presets must not select the nearest one.
         view.update(cx, |s, cx| {
