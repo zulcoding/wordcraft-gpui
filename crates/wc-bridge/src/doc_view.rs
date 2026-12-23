@@ -41237,6 +41237,17 @@ mod tests {
                 assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
                 assert_history(&v, revision + 3, initial_undo_mark + 1, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 1);
+
+                // Replay the snapshot queued by that undo, then verify redo is exhausted.
+                v.redo().unwrap();
+                assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
+                assert_history(&v, revision + 4, initial_undo_mark + 2, false);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 2);
+
+                v.redo().unwrap();
+                assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
+                assert_history(&v, revision + 4, initial_undo_mark + 2, false);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 2);
             }
             return;
         }
