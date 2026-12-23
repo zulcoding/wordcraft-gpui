@@ -41034,9 +41034,21 @@ mod tests {
         );
 
         v.undo().unwrap();
-        assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
+        let format_before = assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
         assert_eq!(v.undo_mark(), initial_undo_mark);
         assert!(v.can_redo());
+        let revision = v.content_revision();
+
+        // The forward focus shows 90%, but the only target is already at 100%.
+        // Reapplying 100% must leave both pending redo entries intact.
+        assert_eq!(v.set_character_scale(100.0), Ok(false));
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), initial_undo_mark);
+        assert!(v.can_redo());
+        assert_eq!(
+            assert_state(&mut v, &forward, "\n\n", 90.0, 100.0),
+            format_before
+        );
 
         v.redo().unwrap();
         assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
