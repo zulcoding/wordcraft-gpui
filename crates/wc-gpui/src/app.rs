@@ -77664,6 +77664,30 @@ mod tests {
             "re-picking 90% keeps the fit pan"
         );
         assert_state(cx, &reversed, "\n\n", 110.0, Some(90.0), fit_applied);
+
+        // After undo, re-picking the restored mark must leave redo armed.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let fit_undone = (fit_applied.0 + 1, fit_applied.1 - 1, true);
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), fit_undone);
+
+        let panned = pan_away_in_fit(cx);
+        click(cx, "toolbar-Sc");
+        selected(cx, "110%");
+        assert_eq!(reading_position(cx), panned, "opening keeps the fit pan");
+        click(cx, "character-scale-120");
+        assert_eq!(
+            reading_position(cx),
+            panned,
+            "re-picking 120% with redo pending keeps the fit pan"
+        );
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), fit_undone);
+
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        let fit_redone = (fit_undone.0 + 1, fit_applied.1, false);
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(90.0), fit_redone);
+        assert_revealed(cx, "redo scale pick in fit");
     }
 
     #[gpui::test]
