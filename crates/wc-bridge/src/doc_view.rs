@@ -40344,6 +40344,80 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_paragraph_mark_only_mismatch_is_not_noop_and_restores() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
+        let uniform_scale = Some(110.0);
+        let assert_state = |v: &mut DocumentView, selection, selected_text| {
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.selected_text(), selected_text);
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(v.format_state().character_scale, uniform_scale);
+        };
+        let probe = |v: &mut DocumentView, (anchor, focus), text| {
+            v.set_paragraph_selection_bytes(anchor, focus);
+            assert_state(v, (anchor, focus), text);
+        };
+        let probe_runs = |v: &mut DocumentView| {
+            probe(v, (0, 5), "alpha");
+            probe(v, (5, 6), " ");
+            probe(v, (6, 10), "beta");
+            probe(v, (10, 0), "alpha beta");
+        };
+        let assert_mark_scale = |v: &DocumentView, expected_scale| {
+            let doc = &v.session.doc;
+            let para = doc.para_at(&v.session.sel.focus).unwrap();
+            let mark = doc
+                .styles
+                .resolve_char(para.props.style.as_deref(), &para.mark);
+            assert_eq!(mark.scale, expected_scale, "paragraph mark scale");
+        };
+
+        // Seed only the text. Beta ends at the mark but does not start at byte 0.
+        for (anchor, focus, text) in [(0, 5, "alpha"), (5, 6, " "), (6, 10, "beta")] {
+            v.set_paragraph_selection_bytes(anchor, focus);
+            assert!(v.set_character_scale(110.0).unwrap());
+            assert_state(&mut v, (anchor, focus), text);
+        }
+        probe(&mut v, (10, 0), "alpha beta");
+        assert_mark_scale(&v, 100.0);
+
+        // The toolbar sees uniform runs, but the edit must also update the mark.
+        assert!(v.set_character_scale(110.0).unwrap());
+        assert_state(&mut v, (10, 0), "alpha beta");
+        assert_mark_scale(&v, 110.0);
+        probe_runs(&mut v);
+
+        // Undo restores the reversed edit range and snapshots beta for redo.
+        probe(&mut v, (6, 10), "beta");
+        v.undo().unwrap();
+        assert_state(&mut v, (10, 0), "alpha beta");
+        assert_mark_scale(&v, 100.0);
+        assert!(v.can_redo());
+        probe_runs(&mut v);
+
+        // Reapplying 110.0 to alpha targets only matching text and leaves redo pending.
+        probe(&mut v, (5, 0), "alpha");
+        assert!(v.can_redo());
+        let format_before = v.format_state();
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert!(!v.set_character_scale(110.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_state(&mut v, (5, 0), "alpha");
+        assert_eq!(v.format_state(), format_before);
+        assert_mark_scale(&v, 100.0);
+        assert!(v.can_redo());
+
+        v.redo().unwrap();
+        assert_state(&mut v, (6, 10), "beta");
+        assert_mark_scale(&v, 110.0);
+        assert!(!v.can_redo());
+        probe_runs(&mut v);
+    }
+
+    #[test]
     fn character_scale_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
