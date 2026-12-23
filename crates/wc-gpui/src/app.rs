@@ -77608,6 +77608,62 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
         assert_state(cx, &undo_time, "gam", 90.0, Some(120.0), redone);
+
+        let pan_away_in_fit = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = true;
+                shell.zoom = 10.0;
+                shell.scroll_x = 0.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom - shell.scroll_y;
+                let h = shell.viewport.get().1;
+                assert!(
+                    y < 0.0 || y > h,
+                    "caret panned offscreen in fit y={y} h={h}"
+                );
+            });
+            reading_position(cx)
+        };
+
+        select_range(cx, &reversed);
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), redone);
+        let panned = pan_away_in_fit(cx);
+        let (fit, zoom, ..) = panned;
+        assert_eq!((fit, zoom), (true, 10.0));
+        click(cx, "toolbar-Sc");
+        selected(cx, "110%");
+        assert_eq!(reading_position(cx), panned, "opening keeps the fit pan");
+        click(cx, "character-scale-90");
+        let fit_applied = (redone.0 + 1, redone.1 + 1, false);
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(90.0), fit_applied);
+        // zoom_fit() alone won't reveal when already fitted; the stored-zoom
+        // check rejects a zoom step used to reveal the caret.
+        assert_revealed(cx, "real scale pick in fit");
+        let (after_fit, after_zoom, ..) = reading_position(cx);
+        assert_eq!(
+            (after_fit, after_zoom),
+            (true, 10.0),
+            "reveal keeps fit and stored zoom"
+        );
+
+        let panned = pan_away_in_fit(cx);
+        click(cx, "toolbar-Sc");
+        selected(cx, "110%");
+        assert_eq!(reading_position(cx), panned, "reopening keeps the fit pan");
+        click(cx, "character-scale-90");
+        assert_eq!(
+            reading_position(cx),
+            panned,
+            "re-picking 90% keeps the fit pan"
+        );
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(90.0), fit_applied);
     }
 
     #[gpui::test]
