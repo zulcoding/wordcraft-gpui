@@ -39723,6 +39723,102 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_mark_repeated_branch_replacement_never_resurrects_discarded_history() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "emphasis".into());
+        v.set_paragraph_selection_bytes(5, 0);
+        v.toggle_bold().unwrap();
+        let unmarked = v.format_state();
+        assert!(unmarked.bold);
+        assert_eq!(unmarked.emphasis_mark, Some(EmphasisMark::None));
+        let unmarked_undo_mark = v.undo_mark();
+        let assert_state = |v: &mut DocumentView, selection, text, mark, can_redo| {
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.selected_text(), text);
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(
+                v.format_state(),
+                FormatState {
+                    emphasis_mark: Some(mark),
+                    ..unmarked
+                }
+            );
+            assert_eq!(v.can_redo(), can_redo);
+        };
+        let assert_repeated_noops = |v: &mut DocumentView| {
+            let revision = v.content_revision();
+            let undo_mark = v.undo_mark();
+            for _ in 0..2 {
+                assert!(!v.set_emphasis_mark(EmphasisMark::Dot).unwrap());
+                assert_state(v, (5, 0), "alpha", EmphasisMark::Dot, true);
+                assert_eq!(v.content_revision(), revision);
+                assert_eq!(v.undo_mark(), undo_mark);
+            }
+        };
+
+        for mark in [EmphasisMark::Dot, EmphasisMark::Comma, EmphasisMark::Circle] {
+            assert!(v.set_emphasis_mark(mark).unwrap());
+            assert_state(&mut v, (5, 0), "alpha", mark, false);
+        }
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Comma, true);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+
+        // Repeated no-ops preserve pending redo; UnderDot discards Comma and Circle.
+        assert_repeated_noops(&mut v);
+        assert!(v.set_emphasis_mark(EmphasisMark::UnderDot).unwrap());
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::UnderDot, false);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+
+        // The no-ops preserve the replacement redo too; explicitly clearing discards it.
+        assert_repeated_noops(&mut v);
+        assert!(v.set_emphasis_mark(EmphasisMark::None).unwrap());
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, false);
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        for _ in 0..2 {
+            v.redo().unwrap();
+            assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, false);
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.undo_mark(), undo_mark);
+        }
+
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+        v.redo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, false);
+
+        // Rewind to the pre-emphasis step and replay only Dot and the explicit clear.
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, true);
+        assert_eq!(v.undo_mark(), unmarked_undo_mark);
+        v.redo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+        v.redo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, false);
+
+        for (start, end) in [(5, 6), (6, 10)] {
+            v.set_paragraph_selection_bytes(start, end);
+            let state = v.format_state();
+            assert_eq!(state.emphasis_mark, Some(EmphasisMark::None));
+            assert!(!state.bold);
+        }
+        v.set_paragraph_selection_bytes(0, 10);
+        // The whole range is uniformly unmarked even though only alpha is bold.
+        let state = v.format_state();
+        assert_eq!(state.emphasis_mark, Some(EmphasisMark::None));
+        assert!(!state.bold);
+        assert_eq!(v.body_text(), "alpha beta");
+        v.set_paragraph_selection_bytes(5, 0);
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, false);
+    }
+
+    #[test]
     fn character_position_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         let mut v =
