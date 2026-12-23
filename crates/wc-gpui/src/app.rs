@@ -77401,14 +77401,36 @@ mod tests {
             );
         });
 
+        // Reopen on a different target, then on a mixed selection.
+        view.update(cx, |s, cx| {
+            s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, Some("Normal"));
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (6, 10));
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_position,
+                Some(0.0)
+            );
+        });
+        click(cx, "toolbar-Ps", normal);
         view.update(cx, |s, cx| {
             s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
             cx.notify();
         });
         cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            assert_eq!(s.doc.borrow_mut().format_state().character_position, None);
+        });
         click(cx, "toolbar-Ps", normal);
         selected(cx, None);
         click(cx, "toolbar-Ps", normal);
+
+        // A valid value between presets must not select the nearest one.
         view.update(cx, |s, cx| {
             let mut doc = s.doc.borrow_mut();
             doc.set_paragraph_selection_bytes(6, 10);
@@ -77416,9 +77438,16 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            assert_eq!(
+                s.doc.borrow_mut().format_state().character_position,
+                Some(0.5)
+            );
+        });
         click(cx, "toolbar-Ps", normal);
         selected(cx, None);
         click(cx, "toolbar-Ps", normal);
+
         view.update(cx, |s, cx| {
             let mut doc = Document::from_text("protected");
             doc.settings.protection = Some("readOnly".into());
