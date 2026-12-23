@@ -88,6 +88,93 @@ fn markdown_open_edit_save_reopen_round_trip() {
     assert!(again.word_count() >= 8, "words: {}", again.word_count());
 }
 
+// Batch 572: LibreOffice wrote this fixture (see
+// tests/fixtures/libreoffice-interop.PROVENANCE.md), so the first open exercises
+// an external writer's package, not just a Wordcraft-to-Wordcraft round-trip.
+#[test]
+fn acceptance_external_libreoffice_docx_opens_and_round_trips() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libreoffice-interop.docx");
+    let original = std::fs::read(&fixture).unwrap();
+
+    let assert_open_state = |v: &mut DocumentView, path: &Path, phase: &str| {
+        assert!(!v.dirty(), "{phase}: freshly opened DOCX is clean");
+        assert_eq!(v.format(), Some(DocFormat::Docx), "{phase}: format");
+        assert_eq!(v.path(), Some(path), "{phase}: path");
+        assert_eq!(
+            v.body_text(),
+            "Interop Heading\nPlain start bold middle plain end.\nSecond paragraph stays plain.",
+            "{phase}: body text"
+        );
+        v.nav("caret.docStart", false).unwrap();
+        assert_eq!(
+            v.para_style(),
+            ParaStyle::Heading1,
+            "{phase}: heading style"
+        );
+
+        let doc = &v.session.doc;
+        assert_eq!(doc.body.len(), 3, "{phase}: paragraph count");
+        let heading = doc.para_at(&Pos::body(0, 0)).unwrap();
+        assert_eq!(
+            heading.props.style.as_deref(),
+            Some("Heading1"),
+            "{phase}: heading style ID"
+        );
+
+        // Run ranges are byte offsets; count characters in each slice so the
+        // map checks bold coverage, not the writer's choice of run boundaries.
+        let bold_map = |idx| {
+            let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+            let style = para.props.style.as_deref();
+            para.run_ranges()
+                .flat_map(|(range, props)| {
+                    let bold = doc.styles.resolve_char(style, props).bold;
+                    std::iter::repeat_n(bold, para.text[range].chars().count())
+                })
+                .collect::<Vec<bool>>()
+        };
+        let expected_mixed: Vec<bool> = [
+            ("Plain start ", false),
+            ("bold middle", true),
+            (" plain end.", false),
+        ]
+        .into_iter()
+        .flat_map(|(text, bold)| std::iter::repeat_n(bold, text.chars().count()))
+        .collect();
+        assert_eq!(
+            bold_map(1),
+            expected_mixed,
+            "{phase}: mixed paragraph bold map"
+        );
+        assert_eq!(
+            bold_map(2),
+            vec![false; "Second paragraph stays plain.".chars().count()],
+            "{phase}: last paragraph bold map"
+        );
+    };
+
+    let mut view = DocumentView::open_path(&fixture).unwrap();
+    assert_open_state(&mut view, &fixture, "external open");
+
+    let dir = temp_dir("libreoffice-round-trip");
+    let target = dir.join("round-trip.docx");
+    view.save_to(&target).unwrap();
+    assert!(
+        std::fs::read(&target).unwrap().starts_with(b"PK\x03\x04"),
+        "saved DOCX has ZIP magic"
+    );
+    assert!(!view.dirty(), "save-as leaves the document clean");
+    assert_eq!(view.format(), Some(DocFormat::Docx));
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    assert_open_state(&mut reopened, &target, "after reopen");
+    assert!(
+        std::fs::read(&fixture).unwrap() == original,
+        "save-as must not change the external fixture"
+    );
+}
+
 #[test]
 fn docx_to_markdown_is_lossy_and_back_to_docx_works() {
     let dir = temp_dir("docx-md-lossy");
