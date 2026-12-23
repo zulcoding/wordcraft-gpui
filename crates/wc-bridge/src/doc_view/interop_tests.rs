@@ -280,6 +280,606 @@ fn acceptance_external_libreoffice_multibyte_mixed_bold_round_trips() {
     );
 }
 
+// Batch 575: the reverse direction. LibreOffice must consume DOCX written by
+// Wordcraft, and the oracle must not share Wordcraft's importer or style resolver.
+#[test]
+fn acceptance_libreoffice_consumes_wordcraft_multibyte_mixed_bold_docx() {
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const PREFIX: &str = "Zürich — café ";
+    const BOLD: &str = "日本語 ß";
+    const SUFFIX: &str = " Ωμέγα ☃ 𝄞 fin.";
+    const PLAIN: &str = "Plain ßΩ日 tail — naïve.";
+    const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+
+    // Guard the oracle even when local development skips the external tool.
+    assert!(lo_paragraphs("", "<w:styles/>").is_err());
+    assert!(lo_paragraphs("<w:document><w:body/></w:document>", "<w:styles/>").is_err());
+    let with_break =
+        "<w:document><w:body><w:p><w:r><w:t>x</w:t><w:br/></w:r></w:p></w:body></w:document>";
+    assert_eq!(
+        lo_paragraphs(with_break, "<w:styles/>").unwrap_err(),
+        "unexpected <w:br> in run"
+    );
+    // Writer normally emits direct bold for this case. Exercise the style
+    // fallback and precedence independently so a direct-only oracle can't pass.
+    let styles = r#"<w:styles>
+        <w:docDefaults><w:rPrDefault><w:rPr><w:b/></w:rPr></w:rPrDefault></w:docDefaults>
+        <w:style w:styleId="Plain"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>
+            <w:rPr><w:b w:val="off"/></w:rPr></w:style>
+        <w:style w:styleId="Para"><w:basedOn w:val="Plain"/></w:style>
+        <w:style w:styleId="Char"><w:rPr><w:b/></w:rPr></w:style>
+        <w:style w:styleId="Derived"><w:basedOn w:val="Char"/></w:style>
+    </w:styles>"#;
+    let styled = r#"<w:document><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Para"/></w:pPr>
+            <w:r><w:rPr><w:rStyle w:val="Derived"/><w:b w:val="0"/></w:rPr><w:t>1</w:t></w:r>
+            <w:r><w:rPr><w:rStyle w:val="Derived"/></w:rPr><w:t>&#x1D11E;</w:t><w:t>&amp;</w:t></w:r>
+            <w:r><w:rPr><w:bCs/><w:bidi/></w:rPr><w:t>&#51;</w:t></w:r>
+        </w:p><w:p><w:r><w:t>4</w:t></w:r></w:p>
+    </w:body></w:document>"#;
+    assert_eq!(
+        lo_paragraphs(styled, styles).unwrap(),
+        [
+            ("1𝄞&3".to_owned(), vec![false, true, true, false]),
+            ("4".to_owned(), vec![true]),
+        ]
+    );
+    let cyclic = styles.replace(r#"w:basedOn w:val="Char""#, r#"w:basedOn w:val="Derived""#);
+    assert_eq!(
+        lo_paragraphs(styled, &cyclic).unwrap_err(),
+        "cyclic basedOn chain at style \"Derived\""
+    );
+
+    // Writer can retain hidden text in XML while omitting it from rendering.
+    let hidden_run = |props: &str| {
+        format!(
+            "<w:document><w:body><w:p><w:r><w:rPr>{props}</w:rPr><w:t>x</w:t></w:r></w:p></w:body></w:document>"
+        )
+    };
+    for (tag, other) in [("w:vanish", "w:webHidden"), ("w:webHidden", "w:vanish")] {
+        let hidden = format!("hidden text in run (<{tag}>)");
+        let direct = hidden_run(&format!("<w:b/><{tag}/>"));
+        assert_eq!(lo_paragraphs(&direct, styles).unwrap_err(), hidden);
+        let invalid = hidden_run(&format!(r#"<{tag} w:val="maybe"/>"#));
+        assert_eq!(
+            lo_paragraphs(&invalid, styles).unwrap_err(),
+            format!("invalid {tag} value \"maybe\"")
+        );
+
+        let inherited = styles.replace(
+            r#"<w:style w:styleId="Char"><w:rPr><w:b/>"#,
+            &format!(r#"<w:style w:styleId="Char"><w:rPr><w:b/><{tag}/>"#),
+        );
+        let char_style = r#"<w:rStyle w:val="Derived"/>"#;
+        assert_eq!(
+            lo_paragraphs(&hidden_run(char_style), &inherited).unwrap_err(),
+            hidden
+        );
+        let other_off = hidden_run(&format!(r#"{char_style}<{other} w:val="false"/>"#));
+        assert_eq!(lo_paragraphs(&other_off, &inherited).unwrap_err(), hidden);
+        let visible = hidden_run(&format!(r#"{char_style}<{tag} w:val="false"/>"#));
+        assert_eq!(
+            lo_paragraphs(&visible, &inherited).unwrap(),
+            [("x".to_owned(), vec![true])]
+        );
+    }
+
+    let first = format!("{PREFIX}{BOLD}{SUFFIX}");
+    let body = format!("{first}\n{PLAIN}");
+    let mut view = DocumentView::from_document(Document::from_text(&body), "interop".into());
+    view.nav("caret.docStart", false).unwrap();
+    view.set_paragraph_selection_bytes(PREFIX.len(), PREFIX.len() + BOLD.len());
+    view.toggle_bold().unwrap();
+    assert_eq!(view.body_text(), body, "body before save");
+
+    let dir = temp_dir("libreoffice-external-consumer");
+    // Writer can misresolve a relative --outdir; pass absolute paths.
+    let work_dir = std::path::absolute(dir.as_ref()).unwrap();
+    let source = work_dir.join("wordcraft-generated.docx");
+    view.save_to(&source).unwrap();
+    let original = fs::read(&source).unwrap();
+    assert!(
+        original.starts_with(ZIP_MAGIC),
+        "Wordcraft DOCX has ZIP magic"
+    );
+    assert!(!view.dirty(), "save-as leaves the document clean");
+
+    // Build a local file URI; the enclosing temp path can contain spaces,
+    // non-ASCII characters or URI delimiters supplied by the environment.
+    let profile = work_dir.join("lo-profile");
+    let profile = profile
+        .to_str()
+        .expect("LibreOffice profile path must be UTF-8");
+    #[cfg(windows)]
+    let profile = format!("/{}", profile.replace('\\', "/"));
+    assert!(
+        profile.starts_with('/') && !profile.starts_with("//"),
+        "expected an absolute local profile path, got {profile:?}"
+    );
+    let mut profile_arg = String::from("-env:UserInstallation=file://");
+    for byte in profile.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            profile_arg.push(char::from(byte));
+        } else {
+            write!(profile_arg, "%{byte:02X}").unwrap();
+        }
+    }
+
+    let out_dir = work_dir.join("lo-out");
+    fs::create_dir(&out_dir).unwrap();
+    let stdout = work_dir.join("soffice.stdout");
+    let stderr = work_dir.join("soffice.stderr");
+    let logs = || {
+        let read = |path| {
+            fs::read(path).map_or_else(
+                |err| format!("<could not read log: {err}>"),
+                |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+            )
+        };
+        format!(
+            "soffice stdout:\n{}\nsoffice stderr:\n{}",
+            read(&stdout),
+            read(&stderr)
+        )
+    };
+    let soffice = std::env::var_os("WC_SOFFICE").unwrap_or_else(|| "soffice".into());
+    let mut command = Command::new(&soffice);
+    // HTML drops spaces at LibreOffice font-span boundaries. DOCX re-export
+    // preserves them and allows exact text checks without the Wordcraft reader.
+    command
+        .arg(profile_arg)
+        .args([
+            "--headless",
+            "--norestore",
+            "--convert-to",
+            "docx:MS Word 2007 XML",
+            "--outdir",
+        ])
+        .arg(&out_dir)
+        .arg(&source)
+        .stdin(Stdio::null())
+        // Files let the child log without filling pipes while we poll or wait
+        // for pipe EOF from descendants after a timeout.
+        .stdout(fs::File::create(&stdout).unwrap())
+        .stderr(fs::File::create(&stderr).unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Local development may lack LibreOffice; the CI leg must run.
+            assert!(
+                !matches!(std::env::var("WC_REQUIRE_LIBREOFFICE").as_deref(), Ok("1")),
+                "WC_REQUIRE_LIBREOFFICE=1 but could not launch {soffice:?}: {err}\n{}",
+                logs()
+            );
+            eprintln!("Skipping LibreOffice external consumer: {soffice:?} not found ({err})");
+            return;
+        }
+        Err(err) => panic!("spawn {soffice:?}: {err}\n{}", logs()),
+    };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        let err = match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Ok(None) => "LibreOffice conversion timed out after 120s".to_owned(),
+            Err(err) => format!("poll LibreOffice conversion: {err}"),
+        };
+        #[cfg(unix)]
+        // SAFETY: the unreaped child was spawned in its own process group.
+        // Kill the group so the soffice.bin worker is stopped too.
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{err}\n{}", logs());
+    };
+    let diagnostics = logs();
+    assert!(
+        status.success(),
+        "LibreOffice conversion exited with {status}\n{diagnostics}"
+    );
+
+    let converted = out_dir.join("wordcraft-generated.docx");
+    let bytes = fs::read(&converted).unwrap_or_else(|err| {
+        panic!("read LibreOffice output {converted:?}: {err}\n{diagnostics}")
+    });
+    assert!(
+        !bytes.is_empty(),
+        "LibreOffice output is empty\n{diagnostics}"
+    );
+    assert!(
+        bytes.starts_with(ZIP_MAGIC),
+        "LibreOffice output lacks ZIP magic\n{diagnostics}"
+    );
+    assert!(
+        bytes != original,
+        "LibreOffice output is identical to input\n{diagnostics}"
+    );
+    assert!(
+        fs::read(&source).unwrap_or_else(|err| panic!("reread input: {err}\n{diagnostics}"))
+            == original,
+        "LibreOffice changed the original DOCX\n{diagnostics}"
+    );
+
+    // Python only unpacks these small, fixed parts; the test scans the XML.
+    let extract = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+with ZipFile(sys.argv[1]) as docx:
+    for name in ('word/document.xml', 'word/styles.xml', 'docProps/app.xml'):
+        entry = docx.getinfo(name)
+        if entry.file_size > 1024 * 1024:
+            raise ValueError(f'unexpectedly large DOCX part: {name}')
+        (Path(sys.argv[2]) / Path(name).name).write_bytes(docx.read(entry))
+"#,
+        ])
+        .arg(&converted)
+        .arg(&work_dir)
+        .output()
+        .unwrap_or_else(|err| {
+            panic!("launch python3 to extract LibreOffice output: {err}\n{diagnostics}")
+        });
+    assert!(
+        extract.status.success(),
+        "extract LibreOffice output ({}): {}\n{diagnostics}",
+        extract.status,
+        String::from_utf8_lossy(&extract.stderr)
+    );
+    let part = |name| {
+        fs::read_to_string(work_dir.join(name))
+            .unwrap_or_else(|err| panic!("read extracted {name}: {err}\n{diagnostics}"))
+    };
+    assert!(
+        part("app.xml").contains("LibreOffice"),
+        "output is not marked LibreOffice\n{diagnostics}"
+    );
+    let paragraphs = lo_paragraphs(&part("document.xml"), &part("styles.xml"))
+        .unwrap_or_else(|err| panic!("parse LibreOffice output: {err}\n{diagnostics}"));
+    assert_eq!(paragraphs.len(), 2, "paragraph count\n{diagnostics}");
+
+    let expected_mixed: Vec<bool> = [(PREFIX, false), (BOLD, true), (SUFFIX, false)]
+        .into_iter()
+        .flat_map(|(text, bold)| std::iter::repeat_n(bold, text.chars().count()))
+        .collect();
+    let expected_plain = vec![false; PLAIN.chars().count()];
+    for (idx, ((text, bold), (expected_text, expected_bold))) in paragraphs
+        .iter()
+        .zip([(first.as_str(), expected_mixed), (PLAIN, expected_plain)])
+        .enumerate()
+    {
+        assert_eq!(text, expected_text, "paragraph {idx} text\n{diagnostics}");
+        let chars = text.chars().count();
+        assert!(
+            text.len() > chars,
+            "paragraph {idx} must be multibyte\n{diagnostics}"
+        );
+        // LibreOffice can split/merge runs at script boundaries; compare
+        // character coverage, including the spaces on either side of a split.
+        assert_eq!(
+            bold.len(),
+            chars,
+            "paragraph {idx} run coverage\n{diagnostics}"
+        );
+        assert_eq!(
+            bold, &expected_bold,
+            "paragraph {idx} bold map\n{diagnostics}"
+        );
+    }
+}
+
+// Bounded scanner for the w:-prefixed XML that Writer emits for this document.
+// It scans immediate children, assumes escaped markup and no same-name nesting
+// within a scanned element, and is deliberately not a general XML parser.
+struct LoElement<'a> {
+    name: &'a str,
+    attrs: &'a str,
+    content: &'a str,
+}
+
+impl<'a> LoElement<'a> {
+    fn attr(&self, key: &str) -> Result<Option<&'a str>, String> {
+        let mut attrs = self.attrs.trim_start();
+        while !attrs.is_empty() {
+            let bad_attr = || format!("invalid attribute in <{}>: {attrs:?}", self.name);
+            let (name, value) = attrs.split_once('=').ok_or_else(bad_attr)?;
+            let value = value.trim_start();
+            let quote = value.chars().next().filter(|&c| matches!(c, '\'' | '"'));
+            let quote = quote.ok_or_else(bad_attr)?;
+            let (value, rest) = value[1..].split_once(quote).ok_or_else(bad_attr)?;
+            if name.trim_end() == key {
+                return Ok(Some(value));
+            }
+            attrs = rest.trim_start();
+        }
+        Ok(None)
+    }
+
+    fn val(&self) -> Result<&'a str, String> {
+        self.attr("w:val")?
+            .ok_or_else(|| format!("<{}> missing w:val", self.name))
+    }
+
+    fn child(&self, name: &str) -> Result<Option<LoElement<'a>>, String> {
+        let mut content = self.content;
+        lo_find_child(&mut content, name)
+    }
+}
+
+fn lo_child_val<'a>(element: &LoElement<'a>, name: &str) -> Result<Option<&'a str>, String> {
+    element.child(name)?.map(|node| node.val()).transpose()
+}
+
+fn lo_next_child<'a>(xml: &mut &'a str) -> Result<Option<LoElement<'a>>, String> {
+    let rest = xml.trim_start();
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    let (head, tail) = rest
+        .strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .ok_or_else(|| "expected an XML opening tag".to_owned())?;
+    let head = head.trim_end();
+    let self_closing = head.ends_with('/');
+    let tag = head.strip_suffix('/').unwrap_or(head).trim_end();
+    let (name, attrs) = tag
+        .split_once(|c: char| c.is_ascii_whitespace())
+        .unwrap_or((tag, ""));
+    if name.is_empty() || name.starts_with(['/', '!', '?']) {
+        return Err(format!("expected an opening element, got <{head}>"));
+    }
+    let (content, remaining) = if self_closing {
+        ("", tail)
+    } else {
+        let closing = format!("</{name}>");
+        tail.split_once(closing.as_str())
+            .ok_or_else(|| format!("missing closing tag for <{name}>"))?
+    };
+    *xml = remaining;
+    Ok(Some(LoElement {
+        name,
+        attrs,
+        content,
+    }))
+}
+
+fn lo_find_child<'a>(xml: &mut &'a str, name: &str) -> Result<Option<LoElement<'a>>, String> {
+    while let Some(element) = lo_next_child(xml)? {
+        if element.name == name {
+            return Ok(Some(element));
+        }
+    }
+    Ok(None)
+}
+
+fn lo_root<'a>(xml: &'a str, name: &str) -> Result<LoElement<'a>, String> {
+    let mut xml = xml.trim_start_matches('\u{feff}').trim_start();
+    if let Some(declaration) = xml.strip_prefix("<?xml") {
+        (_, xml) = declaration
+            .split_once("?>")
+            .ok_or_else(|| "unterminated XML declaration".to_owned())?;
+    }
+    match lo_next_child(&mut xml)? {
+        Some(root) if root.name == name && xml.trim().is_empty() => Ok(root),
+        _ => Err(format!("expected a single <{name}> root")),
+    }
+}
+
+fn lo_append_text(dest: &mut String, mut text: &str) -> Result<(), String> {
+    if text.contains('<') {
+        return Err("unexpected markup inside <w:t>".to_owned());
+    }
+    while let Some((plain, entity)) = text.split_once('&') {
+        dest.push_str(plain);
+        let (entity, rest) = entity
+            .split_once(';')
+            .ok_or_else(|| "unterminated XML entity in <w:t>".to_owned())?;
+        dest.push(match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let code = if let Some(hex) = entity.strip_prefix("#x") {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    entity.strip_prefix('#').and_then(|n| n.parse().ok())
+                };
+                code.and_then(char::from_u32)
+                    .ok_or_else(|| format!("invalid XML entity &{entity}; in <w:t>"))?
+            }
+        });
+        text = rest;
+    }
+    dest.push_str(text);
+    Ok(())
+}
+
+fn lo_on_off(rpr: &LoElement<'_>, tag: &str) -> Result<Option<bool>, String> {
+    let Some(toggle) = rpr.child(tag)? else {
+        return Ok(None);
+    };
+    match toggle.attr("w:val")? {
+        None | Some("true" | "1" | "on" | "yes") => Ok(Some(true)),
+        Some("false" | "0" | "off" | "no") => Ok(Some(false)),
+        Some(value) => Err(format!("invalid {tag} value {value:?}")),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct LoRunProps {
+    bold: Option<bool>,
+    // Independent toggles: explicitly clearing one must not mask the other.
+    vanish: Option<bool>,
+    web_hidden: Option<bool>,
+}
+
+impl LoRunProps {
+    fn parse(rpr: &LoElement<'_>) -> Result<Self, String> {
+        Ok(Self {
+            bold: lo_on_off(rpr, "w:b")?,
+            vanish: lo_on_off(rpr, "w:vanish")?,
+            web_hidden: lo_on_off(rpr, "w:webHidden")?,
+        })
+    }
+
+    fn with_fallback(self, other: Self) -> Self {
+        Self {
+            bold: self.bold.or(other.bold),
+            vanish: self.vanish.or(other.vanish),
+            web_hidden: self.web_hidden.or(other.web_hidden),
+        }
+    }
+
+    fn hidden_tag(self) -> Option<&'static str> {
+        if self.vanish == Some(true) {
+            Some("w:vanish")
+        } else if self.web_hidden == Some(true) {
+            Some("w:webHidden")
+        } else {
+            None
+        }
+    }
+}
+
+struct LoStyle<'a> {
+    based_on: Option<&'a str>,
+    props: LoRunProps,
+}
+
+fn lo_style_fallback<'a>(
+    styles: &HashMap<&'a str, LoStyle<'a>>,
+    mut id: Option<&'a str>,
+    mut props: LoRunProps,
+) -> Result<LoRunProps, String> {
+    let mut seen = HashSet::new();
+    while let Some(key) = id {
+        if props.bold.is_some() && props.vanish.is_some() && props.web_hidden.is_some() {
+            break;
+        }
+        if !seen.insert(key) {
+            return Err(format!("cyclic basedOn chain at style {key:?}"));
+        }
+        let style = styles
+            .get(key)
+            .ok_or_else(|| format!("unknown style {key:?}"))?;
+        props = props.with_fallback(style.props);
+        id = style.based_on;
+    }
+    Ok(props)
+}
+
+type LoParagraph = (String, Vec<bool>);
+
+fn lo_paragraphs(document: &str, styles_xml: &str) -> Result<Vec<LoParagraph>, String> {
+    let doc = lo_root(document, "w:document")?;
+    let styles_root = lo_root(styles_xml, "w:styles")?;
+    let mut defaults = LoRunProps::default();
+    let mut styles = HashMap::new();
+    let mut entries = styles_root.content;
+    while let Some(entry) = lo_next_child(&mut entries)? {
+        match entry.name {
+            "w:docDefaults" => {
+                if let Some(default) = entry.child("w:rPrDefault")?
+                    && let Some(rpr) = default.child("w:rPr")?
+                {
+                    defaults = LoRunProps::parse(&rpr)?;
+                }
+            }
+            "w:style" => {
+                let id = entry.attr("w:styleId")?.ok_or("style missing w:styleId")?;
+                let based_on = lo_child_val(&entry, "w:basedOn")?;
+                // Bounded Writer-layout heuristic: its style-level rPr comes
+                // after pPr when present (not the paragraph mark rPr in pPr),
+                // or is the first rPr when pPr is absent.
+                let mut props = entry.content;
+                if lo_find_child(&mut props, "w:pPr")?.is_none() {
+                    props = entry.content;
+                }
+                let props = match lo_find_child(&mut props, "w:rPr")? {
+                    Some(rpr) => LoRunProps::parse(&rpr)?,
+                    None => LoRunProps::default(),
+                };
+                if styles.insert(id, LoStyle { based_on, props }).is_some() {
+                    return Err(format!("duplicate style {id:?}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut body = doc.child("w:body")?.ok_or("missing <w:body>")?.content;
+    let mut paragraphs = Vec::new();
+    while let Some(para) = lo_next_child(&mut body)? {
+        if para.name == "w:sectPr" && body.trim().is_empty() {
+            break;
+        }
+        if para.name != "w:p" {
+            return Err(format!("unexpected <{}> in body", para.name));
+        }
+        let mut runs = para.content;
+        let mut para_style = None;
+        let mut text = String::new();
+        let mut bold_map = Vec::new();
+        while let Some(run) = lo_next_child(&mut runs)? {
+            if run.name == "w:pPr" {
+                para_style = lo_child_val(&run, "w:pStyle")?;
+                continue;
+            }
+            if run.name != "w:r" {
+                return Err(format!("unexpected <{}> in paragraph", run.name));
+            }
+            let mut direct = LoRunProps::default();
+            let mut char_style = None;
+            let mut children = run.content;
+            let start = text.len();
+            while let Some(part) = lo_next_child(&mut children)? {
+                match part.name {
+                    "w:rPr" => {
+                        direct = LoRunProps::parse(&part)?;
+                        char_style = lo_child_val(&part, "w:rStyle")?;
+                    }
+                    "w:t" => lo_append_text(&mut text, part.content)?,
+                    // Includes tabs, line breaks, and field instructions:
+                    // these aren't text runs in this two-paragraph document.
+                    name => return Err(format!("unexpected <{name}> in run")),
+                }
+            }
+            let props = lo_style_fallback(&styles, char_style, direct)?;
+            let props = lo_style_fallback(&styles, para_style, props)?.with_fallback(defaults);
+            // Reject even empty hidden runs: this plain fixture has no reason
+            // to carry any hidden content, and text in XML need not be visible.
+            if let Some(tag) = props.hidden_tag() {
+                return Err(format!("hidden text in run (<{tag}>)"));
+            }
+            let bold = props.bold.unwrap_or(false);
+            bold_map.extend(std::iter::repeat_n(bold, text[start..].chars().count()));
+        }
+        paragraphs.push((text, bold_map));
+    }
+    if paragraphs.is_empty() {
+        return Err("no paragraphs in <w:body>".to_owned());
+    }
+    Ok(paragraphs)
+}
+
 #[test]
 fn docx_to_markdown_is_lossy_and_back_to_docx_works() {
     let dir = temp_dir("docx-md-lossy");
