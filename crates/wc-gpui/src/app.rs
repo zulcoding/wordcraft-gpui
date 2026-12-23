@@ -77343,6 +77343,7 @@ mod tests {
     #[gpui::test]
     fn toolbar_character_scale_picker_break_only(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
+        use wc_bridge::doc_view::FormatState;
         use wordcraft_engine::Selection;
         use wordcraft_engine::doc::{Document, Paragraph, Pos};
 
@@ -77407,8 +77408,16 @@ mod tests {
                 .collect();
             assert_eq!(selected, [expected]);
         };
+        let select_range = |cx: &mut gpui::VisualTestContext, selection: &Selection| {
+            view.update(cx, |s, cx| {
+                select(&mut s.doc.borrow_mut(), selection);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
         let assert_state = |cx: &mut gpui::VisualTestContext,
                             selection: &Selection,
+                            text: &str,
                             scale,
                             middle_scale,
                             history| {
@@ -77418,11 +77427,16 @@ mod tests {
                 let actual: Selection =
                     serde_json::from_value(doc.run("document.selection", json!({})).unwrap())
                         .unwrap();
-                // Exact endpoints select just the breaks, with no text from either outer paragraph.
                 assert_eq!(&actual, selection);
-                assert_eq!(doc.selected_text(), "\n\n");
+                assert_eq!(doc.selected_text(), text);
                 assert_eq!(doc.body_text(), "alpha\n\ngamma");
-                assert_eq!(doc.format_state().character_scale, Some(scale));
+                assert_eq!(
+                    doc.format_state(),
+                    FormatState {
+                        character_scale: Some(scale),
+                        ..FormatState::default()
+                    }
+                );
                 // Inspect the complete paragraphs without moving the selection for a probe.
                 let mut expected = seeded.clone();
                 expected[1].mark.scale = middle_scale;
@@ -77445,24 +77459,27 @@ mod tests {
             (&forward, 90.0, "90%", "character-scale-90", None),
             (&reversed, 110.0, "110%", "character-scale-110", Some(90.0)),
         ] {
-            view.update(cx, |s, cx| {
-                select(&mut s.doc.borrow_mut(), selection);
-                cx.notify();
-            });
-            cx.run_until_parked();
-            assert_state(cx, selection, scale, before, (revision, undo_mark, false));
+            select_range(cx, selection);
+            assert_state(
+                cx,
+                selection,
+                "\n\n",
+                scale,
+                before,
+                (revision, undo_mark, false),
+            );
             click(cx, "toolbar-Sc");
             selected(cx, label);
             click(cx, preset);
             revision += 1;
             undo_mark += 1;
             let landed = (revision, undo_mark, false);
-            assert_state(cx, selection, scale, Some(scale), landed);
+            assert_state(cx, selection, "\n\n", scale, Some(scale), landed);
 
             click(cx, "toolbar-Sc");
             selected(cx, label);
             click(cx, preset);
-            assert_state(cx, selection, scale, Some(scale), landed);
+            assert_state(cx, selection, "\n\n", scale, Some(scale), landed);
         }
 
         cx.simulate_keystrokes("ctrl-z");
@@ -77470,6 +77487,7 @@ mod tests {
         assert_state(
             cx,
             &reversed,
+            "\n\n",
             110.0,
             Some(90.0),
             (revision + 1, undo_mark - 1, true),
@@ -77479,10 +77497,56 @@ mod tests {
         assert_state(
             cx,
             &reversed,
+            "\n\n",
             110.0,
             Some(110.0),
             (revision + 2, undo_mark, false),
         );
+        revision += 2;
+
+        // A third preset must change only the middle mark, not any outer runs or marks.
+        click(cx, "toolbar-Sc");
+        selected(cx, "110%");
+        click(cx, "character-scale-120");
+        revision += 1;
+        undo_mark += 1;
+        let applied = (revision, undo_mark, false);
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), applied);
+
+        // aria_selected follows the toolbar's focus fallback (alpha's 110% run),
+        // not the 120% middle mark. Reapplying 120% is still a no-op.
+        click(cx, "toolbar-Sc");
+        selected(cx, "110%");
+        click(cx, "character-scale-120");
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(120.0), applied);
+
+        // Undo must restore the pre-edit reversed breaks, not retain forward "gam".
+        let undo_time = Selection {
+            anchor: Pos::body(2, 0),
+            focus: Pos::body(2, 3),
+        };
+        select_range(cx, &undo_time);
+        assert_state(cx, &undo_time, "gam", 90.0, Some(120.0), applied);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let undone = (revision + 1, undo_mark - 1, true);
+        assert_state(cx, &reversed, "\n\n", 110.0, Some(110.0), undone);
+
+        // Redo must restore undo-time "gam", not retain reversed "alp" or restore
+        // the original reversed breaks.
+        let redo_time = Selection {
+            anchor: Pos::body(0, 3),
+            focus: Pos::body(0, 0),
+        };
+        select_range(cx, &redo_time);
+        assert_state(cx, &redo_time, "alp", 110.0, Some(110.0), undone);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        let redone = (revision + 2, undo_mark, false);
+        assert_state(cx, &undo_time, "gam", 90.0, Some(120.0), redone);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_state(cx, &undo_time, "gam", 90.0, Some(120.0), redone);
     }
 
     #[gpui::test]
