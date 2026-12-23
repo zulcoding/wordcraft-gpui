@@ -76930,16 +76930,29 @@ mod tests {
                 Some(0.0)
             );
         });
-        click(cx, "character-spacing-expanded-1", normal);
-        view.read_with(cx, |s, _| {
-            assert_eq!(
-                s.doc.borrow_mut().format_state().character_spacing,
-                Some(1.0)
-            );
-            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
-            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
-        });
-        click(cx, "toolbar-Sp", normal);
+        for (selector, label, points) in [
+            ("character-spacing-condensed-2", "Condensed 2 pt", -2.0),
+            ("character-spacing-condensed-1", "Condensed 1 pt", -1.0),
+            ("character-spacing-condensed-0.5", "Condensed 0.5 pt", -0.5),
+            ("character-spacing-normal", "Normal", 0.0),
+            ("character-spacing-expanded-0.5", "Expanded 0.5 pt", 0.5),
+            ("character-spacing-expanded-2", "Expanded 2 pt", 2.0),
+            ("character-spacing-expanded-1", "Expanded 1 pt", 1.0),
+        ] {
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+                assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+                assert_eq!(
+                    s.doc.borrow_mut().format_state().character_spacing,
+                    Some(points),
+                    "{label}"
+                );
+            });
+            click(cx, "toolbar-Sp", normal);
+            selected(cx, Some(label));
+        }
         let json = cx
             .update(|window, _| window.debug_a11y_tree_json())
             .unwrap();
@@ -77132,16 +77145,31 @@ mod tests {
                 Some(100.0)
             );
         });
-        click(cx, "character-scale-110", normal);
-        view.read_with(cx, |s, _| {
-            assert_eq!(
-                s.doc.borrow_mut().format_state().character_scale,
-                Some(110.0)
-            );
-            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
-            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
-        });
-        click(cx, "toolbar-Sc", normal);
+        for (selector, label, points) in [
+            ("character-scale-50", "50%", 50.0),
+            ("character-scale-66", "66%", 66.0),
+            ("character-scale-80", "80%", 80.0),
+            ("character-scale-90", "90%", 90.0),
+            ("character-scale-100", "100% (Normal)", 100.0),
+            ("character-scale-120", "120%", 120.0),
+            ("character-scale-150", "150%", 150.0),
+            ("character-scale-200", "200%", 200.0),
+            ("character-scale-110", "110%", 110.0),
+        ] {
+            click(cx, selector, normal);
+            view.read_with(cx, |s, _| {
+                assert_eq!(s.font_menu, None);
+                assert_eq!(s.doc.borrow().body_text(), "alpha beta");
+                assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (0, 5));
+                assert_eq!(
+                    s.doc.borrow_mut().format_state().character_scale,
+                    Some(points),
+                    "{label}"
+                );
+            });
+            click(cx, "toolbar-Sc", normal);
+            selected(cx, Some(label));
+        }
         let json = cx
             .update(|window, _| window.debug_a11y_tree_json())
             .unwrap();
