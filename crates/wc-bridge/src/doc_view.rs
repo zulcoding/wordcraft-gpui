@@ -41314,8 +41314,8 @@ mod tests {
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 6);
 
                 v.undo().unwrap();
-                if let Some(reversed_alp) = reversed_alp {
-                    assert_state(&mut v, &reversed_alp, "alp", 110.0, 90.0);
+                if let Some(reversed_alp) = &reversed_alp {
+                    assert_state(&mut v, reversed_alp, "alp", 110.0, 90.0);
                 } else {
                     // The second redo must save the reversed source, not the forward
                     // destination with the same ordered range.
@@ -41330,6 +41330,27 @@ mod tests {
                 assert_state(&mut v, &reversed_gam, "gam", 90.0, 100.0);
                 assert_history(&v, revision + 10, initial_undo_mark, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 8);
+
+                if let Some(reversed_alp) = reversed_alp {
+                    // Undo queued the states it left, not the states it restored.
+                    // At +10 it left reversed "alp", not the older reversed breaks.
+                    v.redo().unwrap();
+                    assert_state(&mut v, &reversed_alp, "alp", 110.0, 90.0);
+                    assert_history(&v, revision + 11, initial_undo_mark + 1, true);
+                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 9);
+
+                    // At +9 it left forward breaks with the 110% middle mark.
+                    v.redo().unwrap();
+                    assert_state(&mut v, &forward, "\n\n", 90.0, 110.0);
+                    assert_history(&v, revision + 12, initial_undo_mark + 2, false);
+                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 10);
+
+                    // Neither the requeued entries nor the discarded branch remain.
+                    v.redo().unwrap();
+                    assert_state(&mut v, &forward, "\n\n", 90.0, 110.0);
+                    assert_history(&v, revision + 12, initial_undo_mark + 2, false);
+                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 10);
+                }
             }
             return;
         }
