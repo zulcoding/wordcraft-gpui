@@ -40796,6 +40796,134 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_table_column_targets_runs_and_marks() {
+        use wordcraft_engine::CellRange;
+        use wordcraft_engine::doc::{Document, Paragraph};
+
+        let mut v = DocumentView::from_document(Document::from_text("after"), "scale".into());
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_table(3, 3).unwrap();
+        let (table, _, _) = v.session.sel.focus.path.cell().unwrap();
+        let text = ["a1", "a2", "a3", "b1", "", "b3", "c1", "c2", "c3"];
+        for (i, text) in text.into_iter().enumerate() {
+            if i > 0 {
+                v.tab().unwrap();
+            }
+            if !text.is_empty() {
+                assert_eq!(v.insert_text(text), Ok(true));
+            }
+            if i % 3 != 1 {
+                v.set_paragraph_selection_bytes(0, text.len());
+                assert_eq!(v.set_character_scale(90.0), Ok(true));
+            } else if i == 1 {
+                // Two distinct runs must both take the scale without losing their other props.
+                v.set_paragraph_selection_bytes(1, text.len());
+                v.toggle_bold().unwrap();
+            }
+        }
+        let paths: [_; 9] = std::array::from_fn(|i| {
+            let mut path = table.clone();
+            path.0.extend([(i / 3) as u32, (i % 3) as u32, 0]);
+            path
+        });
+        let before = paths
+            .each_ref()
+            .map(|path| v.session.doc.para(StoryRef::Body, path).unwrap().clone());
+        for (i, p) in before.iter().enumerate() {
+            assert_eq!(p.text, text[i]);
+            assert_eq!(p.runs.is_empty(), i == 4);
+            let scale = (i % 3 != 1).then_some(90.0);
+            assert_eq!(p.mark.scale, scale);
+            assert!(p.runs.iter().all(|run| run.props.scale == scale));
+        }
+        assert_eq!(before[1].runs.len(), 2);
+        let mut applied = before.clone();
+        for i in [1, 4, 7] {
+            applied[i].mark.scale = Some(110.0);
+            for run in &mut applied[i].runs {
+                run.props.scale = Some(110.0);
+            }
+        }
+        let segments = [1, 4, 7].map(|i| {
+            let start = Pos::new(StoryRef::Body, paths[i].clone(), 0);
+            let end = Pos::new(StoryRef::Body, paths[i].clone(), text[i].len());
+            (start, end)
+        });
+        let column = Selection {
+            anchor: segments[0].0.clone(),
+            focus: segments[2].1.clone(),
+        };
+        let cells = CellRange {
+            story: StoryRef::Body,
+            table,
+            rows: (0, 2),
+            cols: (1, 1),
+            stream: false,
+        };
+        let assert_column = |v: &mut DocumentView, scale| {
+            assert_eq!(v.session.sel, column);
+            assert_eq!(v.session.cell_range(), Some(&cells));
+            // Includes a zero-length segment for b2, but no intervening neighbors.
+            assert_eq!(v.session.column_segments(), Some(segments.as_slice()));
+            assert_eq!(v.selected_text(), "a2\n\nc2");
+            assert_eq!(v.format_state().character_scale, Some(scale));
+        };
+        let body = v.body_text();
+        let assert_document = |v: &DocumentView, expected: &[Paragraph; 9]| {
+            for (path, expected) in paths.iter().zip(expected) {
+                assert_eq!(
+                    v.session.doc.para(StoryRef::Body, path).unwrap(),
+                    expected,
+                    "cell paragraph {path}"
+                );
+            }
+            assert_eq!(v.body_text(), body);
+        };
+        let history = |v: &DocumentView| (v.content_revision(), v.undo_mark(), v.can_redo());
+        let (rev, mark, _) = history(&v);
+
+        for _ in 0..4 {
+            v.back_tab().unwrap();
+        }
+        assert_eq!(
+            v.table_state().map(|s| (s.rows, s.cols, s.row, s.col)),
+            Some((3, 3, 1, 1))
+        );
+        assert!(v.session.sel.is_collapsed());
+        v.select_column().unwrap();
+        assert_column(&mut v, 100.0);
+        assert_document(&v, &before);
+        assert_eq!(history(&v), (rev, mark, false));
+
+        assert_eq!(v.set_character_scale(110.0), Ok(true));
+        assert_column(&mut v, 110.0);
+        assert_document(&v, &applied);
+        assert_eq!(history(&v), (rev + 1, mark + 1, false));
+
+        assert_eq!(v.set_character_scale(110.0), Ok(false));
+        assert_column(&mut v, 110.0);
+        assert_document(&v, &applied);
+        assert_eq!(history(&v), (rev + 1, mark + 1, false));
+
+        // Move first so undo must restore, not just retain, the cell selection.
+        v.nav("caret.docEnd", false).unwrap();
+        assert_eq!(v.paragraph_text(), "after");
+        assert!(v.session.cell_range().is_none());
+        let undo_time = v.session.sel.clone();
+        assert_eq!(history(&v), (rev + 1, mark + 1, false));
+        v.undo().unwrap();
+        assert_column(&mut v, 100.0);
+        assert_document(&v, &before);
+        assert_eq!(history(&v), (rev + 2, mark, true));
+
+        v.redo().unwrap();
+        assert_eq!(v.session.sel, undo_time);
+        assert!(v.session.cell_range().is_none());
+        assert_document(&v, &applied);
+        assert_eq!(history(&v), (rev + 3, mark + 1, false));
+    }
+
+    #[test]
     fn character_scale_paragraph_break_only_selection() {
         use wordcraft_engine::doc::Document;
         let mut v =
