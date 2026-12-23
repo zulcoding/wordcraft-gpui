@@ -41098,12 +41098,16 @@ mod tests {
         assert_history(&v, revision, initial_undo_mark, true);
 
         if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
-            // A reversed range makes accidental normalization on refusal observable.
-            v.session.set_selection(reversed.clone());
-            assert_state(&mut v, &reversed, "\n\n", 110.0, 100.0);
+            // Reversed "pha" exposes normalization and differs from both redo snapshots.
+            let refusal_time = Selection {
+                anchor: Pos::body(0, 5),
+                focus: Pos::body(0, 2),
+            };
+            v.session.set_selection(refusal_time.clone());
+            assert_state(&mut v, &refusal_time, "pha", 110.0, 100.0);
             let paint = v.paint_generation();
             let assert_refusal_state = |v: &mut DocumentView| {
-                assert_state(v, &reversed, "\n\n", 110.0, 100.0);
+                assert_state(v, &refusal_time, "pha", 110.0, 100.0);
                 assert_history(v, revision, initial_undo_mark, true);
                 assert_eq!(v.paint_generation(), paint);
             };
@@ -41118,8 +41122,8 @@ mod tests {
 
             // Inject protection as a fixture, not as a new (redo-clearing) edit.
             v.session.doc.settings.protection = Some("readOnly".into());
-            // Refuse both reapplying the mark's 100% and changing it to 120%.
-            for percent in [100.0, 120.0] {
+            // Refuse both reapplying the selected text's 110% and changing it to 120%.
+            for percent in [110.0, 120.0] {
                 assert_eq!(
                     v.set_character_scale(percent),
                     Err("format.scale: the document is protected (read only)".into()),
@@ -41131,9 +41135,15 @@ mod tests {
                     Some("readOnly")
                 );
             }
-            // Restore only the fixture flag so redo can replay the original snapshots.
+            // Clear the fixture flag and move to forward "gam" so the first redo
+            // must restore reversed breaks, not retain either standing selection.
             v.session.doc.settings.protection = None;
-            v.session.set_selection(forward.clone());
+            let redo_time = Selection {
+                anchor: Pos::body(2, 0),
+                focus: Pos::body(2, 3),
+            };
+            v.session.set_selection(redo_time.clone());
+            assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
         }
 
         if matches!(
