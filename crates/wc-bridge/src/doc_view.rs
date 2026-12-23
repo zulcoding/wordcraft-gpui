@@ -41380,6 +41380,13 @@ mod tests {
                     assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
                     assert_eq!(v.paint_generation(), undo_paint + 3);
+
+                    // Undo restores the replay's forward "alp", not stale reversed
+                    // "alp" or the standing reversed "amm".
+                    v.undo().unwrap();
+                    assert_state(&mut v, &forward_alp, "alp", 110.0, 90.0);
+                    assert_history(&v, revision + 13, initial_undo_mark + 1, true);
+                    assert_eq!(v.paint_generation(), undo_paint + 4);
                 }
             }
             return;
