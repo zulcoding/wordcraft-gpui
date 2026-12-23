@@ -41266,6 +41266,13 @@ mod tests {
 
                 // can_redo alone cannot detect corrupt snapshots: replay must
                 // restore reversed breaks, then forward breaks (not stale "ma").
+                let reversed_gam = Selection {
+                    anchor: Pos::body(2, 3),
+                    focus: Pos::body(2, 0),
+                };
+                v.session.set_selection(reversed_gam.clone());
+                assert_state(&mut v, &reversed_gam, "gam", 90.0, 100.0);
+                assert_history(&v, revision + 6, initial_undo_mark, true);
                 v.redo().unwrap();
                 assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
                 assert_history(&v, revision + 7, initial_undo_mark + 1, true);
@@ -41288,10 +41295,10 @@ mod tests {
                 assert_history(&v, revision + 9, initial_undo_mark + 1, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 7);
 
-                // If the second redo corrupts only the older entry, the first undo
-                // still passes. The second must restore the exact forward "gam" snapshot.
+                // The revision + 7 redo must freshly capture reversed "gam".
+                // Reusing the original forward "gam" or normalizing direction fails here.
                 v.undo().unwrap();
-                assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
+                assert_state(&mut v, &reversed_gam, "gam", 90.0, 100.0);
                 assert_history(&v, revision + 10, initial_undo_mark, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 8);
             }
