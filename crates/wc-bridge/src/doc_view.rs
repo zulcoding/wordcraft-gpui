@@ -40904,6 +40904,15 @@ mod tests {
 
     #[test]
     fn character_scale_paragraph_break_only_asymmetric_fallback() {
+        check_character_scale_break_only_history(false);
+    }
+
+    #[test]
+    fn character_scale_break_only_divergent_edit_after_double_undo() {
+        check_character_scale_break_only_history(true);
+    }
+
+    fn check_character_scale_break_only_history(replace_redo: bool) {
         use wordcraft_engine::doc::Document;
         let mut v =
             DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "scale".into());
@@ -40930,13 +40939,9 @@ mod tests {
                 assert_eq!(v.set_character_scale(scale), Ok(true));
             }
         }
-        let seeded_runs = [0, 1, 2].map(|idx| {
-            v.session
-                .doc
-                .para_at(&Pos::body(idx, 0))
-                .unwrap()
-                .runs
-                .clone()
+        let seeded = [0, 1, 2].map(|idx| {
+            let para = v.session.doc.para_at(&Pos::body(idx, 0)).unwrap();
+            (para.runs.clone(), para.mark.clone())
         });
         let assert_scales = |v: &DocumentView, middle_mark| {
             let doc = &v.session.doc;
@@ -40948,8 +40953,14 @@ mod tests {
                     mark_scale,
                     "paragraph {idx} mark scale"
                 );
+                let (runs, mark) = &seeded[idx];
+                let mut expected_mark = mark.clone();
+                if idx == 1 && middle_mark != 100.0 {
+                    expected_mark.scale = Some(middle_mark);
+                }
+                assert_eq!(para.mark, expected_mark, "paragraph {idx} mark props");
                 assert_eq!(para.runs.is_empty(), idx == 1);
-                assert_eq!(para.runs, seeded_runs[idx], "paragraph {idx} runs");
+                assert_eq!(&para.runs, runs, "paragraph {idx} runs");
                 let run_scale = if idx == 0 { 110.0 } else { 90.0 };
                 for (range, props) in para.run_ranges() {
                     assert_eq!(
@@ -40964,10 +40975,19 @@ mod tests {
             assert_eq!(&v.session.sel, selection);
             assert_eq!(v.selected_text(), text);
             assert_eq!(v.body_text(), "alpha\n\ngamma");
-            let format = v.format_state();
-            assert_eq!(format.character_scale, Some(scale));
+            assert_eq!(
+                v.format_state(),
+                FormatState {
+                    character_scale: Some(scale),
+                    ..FormatState::default()
+                }
+            );
             assert_scales(v, mark);
-            format
+        };
+        let assert_history = |v: &DocumentView, revision, undo_mark, can_redo| {
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.undo_mark(), undo_mark);
+            assert_eq!(v.can_redo(), can_redo);
         };
 
         let initial_undo_mark = v.undo_mark();
@@ -40991,74 +41011,106 @@ mod tests {
                 "selected text runs"
             );
 
-            let prior_revision = v.content_revision();
-            let prior_undo_mark = v.undo_mark();
+            let revision = v.content_revision() + 1;
+            let undo_mark = v.undo_mark() + 1;
             assert_eq!(v.set_character_scale(scale), Ok(true));
-            let format_before = assert_state(&mut v, selection, "\n\n", scale, scale);
-            let revision = v.content_revision();
-            let undo_mark = v.undo_mark();
-            let can_redo = v.can_redo();
-            assert_ne!(revision, prior_revision);
-            assert_eq!(undo_mark, prior_undo_mark + 1);
+            assert_state(&mut v, selection, "\n\n", scale, scale);
+            assert_history(&v, revision, undo_mark, false);
 
             assert_eq!(v.set_character_scale(scale), Ok(false));
-            assert_eq!(v.content_revision(), revision);
-            assert_eq!(v.undo_mark(), undo_mark);
-            assert_eq!(v.can_redo(), can_redo);
-            assert_eq!(
-                assert_state(&mut v, selection, "\n\n", scale, scale),
-                format_before
-            );
+            assert_state(&mut v, selection, "\n\n", scale, scale);
+            assert_history(&v, revision, undo_mark, false);
         }
 
         // Undo restores each pre-edit selection and saves the selection standing
         // at traversal time for redo: first reversed "ma", then reversed breaks.
         v.session.set_selection(undo_time.clone());
         assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
+        let revision = v.content_revision() + 1;
         v.undo().unwrap();
-        let format_before = assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
-        assert_eq!(v.undo_mark(), initial_undo_mark + 1);
-        assert!(v.can_redo());
-        let revision = v.content_revision();
-        let undo_mark = v.undo_mark();
+        assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+        assert_history(&v, revision, initial_undo_mark + 1, true);
 
         // The toolbar shows 110%, but the only target (the middle mark) is
         // already at 90%. Reapplying 90% must not clear the pending redo.
         assert_eq!(v.set_character_scale(90.0), Ok(false));
-        assert_eq!(v.content_revision(), revision);
-        assert_eq!(v.undo_mark(), undo_mark);
-        assert!(v.can_redo());
-        assert_eq!(
-            assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0),
-            format_before
-        );
+        assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+        assert_history(&v, revision, initial_undo_mark + 1, true);
 
+        let revision = revision + 1;
         v.undo().unwrap();
-        let format_before = assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
-        assert_eq!(v.undo_mark(), initial_undo_mark);
-        assert!(v.can_redo());
-        let revision = v.content_revision();
+        assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
+        assert_history(&v, revision, initial_undo_mark, true);
 
         // The forward focus shows 90%, but the only target is already at 100%.
         // Reapplying 100% must leave both pending redo entries intact.
         assert_eq!(v.set_character_scale(100.0), Ok(false));
-        assert_eq!(v.content_revision(), revision);
-        assert_eq!(v.undo_mark(), initial_undo_mark);
-        assert!(v.can_redo());
-        assert_eq!(
-            assert_state(&mut v, &forward, "\n\n", 90.0, 100.0),
-            format_before
-        );
+        assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
+        assert_history(&v, revision, initial_undo_mark, true);
 
-        v.redo().unwrap();
-        assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
-        assert_eq!(v.undo_mark(), initial_undo_mark + 1);
-        assert!(v.can_redo());
+        if !replace_redo {
+            v.redo().unwrap();
+            assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+            assert_history(&v, revision + 1, initial_undo_mark + 1, true);
 
+            v.redo().unwrap();
+            assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
+            assert_history(&v, revision + 2, initial_undo_mark + 2, false);
+            return;
+        }
+
+        // Applying the displayed 90% is a real edit of the 100% mark. It
+        // replaces both redos, even though the first old redo also set 90%.
+        let replacement_mark = initial_undo_mark + 1;
+        assert_eq!(v.set_character_scale(90.0), Ok(true));
+        assert_state(&mut v, &forward, "\n\n", 90.0, 90.0);
+        assert_history(&v, revision + 1, replacement_mark, false);
+        let paint = v.paint_generation();
         v.redo().unwrap();
-        assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
-        assert_eq!(v.undo_mark(), initial_undo_mark + 2);
-        assert!(!v.can_redo());
+        assert_state(&mut v, &forward, "\n\n", 90.0, 90.0);
+        assert_history(&v, revision + 1, replacement_mark, false);
+        assert_eq!(v.paint_generation(), paint);
+
+        // The replacement snapshots reversed "pha" at undo time and forward
+        // "gam" at redo time, not the discarded reversed breaks or "ma".
+        let replacement_undo_time = Selection {
+            anchor: Pos::body(0, 5),
+            focus: Pos::body(0, 2),
+        };
+        let replacement_redo_time = Selection {
+            anchor: Pos::body(2, 0),
+            focus: Pos::body(2, 3),
+        };
+        v.session.set_selection(replacement_undo_time.clone());
+        v.undo().unwrap();
+        assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
+        assert_history(&v, revision + 2, initial_undo_mark, true);
+
+        v.session.set_selection(replacement_redo_time.clone());
+        v.redo().unwrap();
+        assert_state(&mut v, &replacement_undo_time, "pha", 110.0, 90.0);
+        assert_history(&v, revision + 3, replacement_mark, false);
+
+        // Cross the fork again with opposite directions of "gam": undo must
+        // restore the prior redo-time direction, and redo the new undo-time one.
+        let reversed_gam = Selection {
+            anchor: Pos::body(2, 3),
+            focus: Pos::body(2, 0),
+        };
+        v.session.set_selection(reversed_gam.clone());
+        v.undo().unwrap();
+        assert_state(&mut v, &replacement_redo_time, "gam", 90.0, 100.0);
+        assert_history(&v, revision + 4, initial_undo_mark, true);
+        v.redo().unwrap();
+        assert_state(&mut v, &reversed_gam, "gam", 90.0, 90.0);
+        assert_history(&v, revision + 5, replacement_mark, false);
+
+        // A further redo cannot resurrect the old 110% mark or its selection.
+        let paint = v.paint_generation();
+        v.redo().unwrap();
+        assert_state(&mut v, &reversed_gam, "gam", 90.0, 90.0);
+        assert_history(&v, revision + 5, replacement_mark, false);
+        assert_eq!(v.paint_generation(), paint);
     }
 
     #[test]
