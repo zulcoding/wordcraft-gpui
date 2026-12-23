@@ -41192,29 +41192,44 @@ mod tests {
             assert_history(&v, revision + 1, initial_undo_mark + 1, true);
             assert_eq!(v.paint_generation(), paint + 1);
 
+            let reverse_after_refusal_redos =
+                matches!(history, BreakOnlyHistory::ReverseAfterRefusalRedos);
+            let expected_second_redo_paint = if reverse_after_refusal_redos {
+                // Forward breaks differ from the second edit's original reversed
+                // breaks and both redo destinations (reversed breaks and "ma").
+                v.session.set_selection(forward.clone());
+                assert_state(&mut v, &forward, "\n\n", 90.0, 90.0);
+                assert_history(&v, revision + 1, initial_undo_mark + 1, true);
+                v.paint_generation() + 1
+            } else {
+                paint + 2
+            };
+
             v.redo().unwrap();
             assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
             assert_history(&v, revision + 2, initial_undo_mark + 2, false);
-            assert_eq!(v.paint_generation(), paint + 2);
+            assert_eq!(v.paint_generation(), expected_second_redo_paint);
 
             // Exhausted redo is inert, including when the 80% branch was discarded.
             v.redo().unwrap();
             assert_state(&mut v, &undo_time, "ma", 90.0, 110.0);
             assert_history(&v, revision + 2, initial_undo_mark + 2, false);
-            assert_eq!(v.paint_generation(), paint + 2);
+            assert_eq!(v.paint_generation(), expected_second_redo_paint);
 
-            if matches!(history, BreakOnlyHistory::ReverseAfterRefusalRedos) {
+            if reverse_after_refusal_redos {
+                // Restoring forward breaks proves the second redo captured the
+                // traversal-time selection rather than the original reversed breaks.
                 v.undo().unwrap();
-                assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+                assert_state(&mut v, &forward, "\n\n", 90.0, 90.0);
                 assert_history(&v, revision + 3, initial_undo_mark + 1, true);
-                assert_eq!(v.paint_generation(), paint + 3);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 1);
 
-                // Only the first redo's traversal-time snapshot has forward "gam";
-                // the original edit and both redo destinations have other selections.
+                // The first redo's traversal-time selection was forward "gam",
+                // distinct from the first edit's original selection and both destinations.
                 v.undo().unwrap();
                 assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
                 assert_history(&v, revision + 4, initial_undo_mark, true);
-                assert_eq!(v.paint_generation(), paint + 4);
+                assert_eq!(v.paint_generation(), expected_second_redo_paint + 2);
             }
             return;
         }
