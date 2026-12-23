@@ -46823,6 +46823,80 @@ mod tests {
     }
 
     #[test]
+    fn acceptance_character_scale_survives_docx_save_reopen() {
+        use wordcraft_engine::doc::Document;
+        let dir = super::test_support::temp_dir("scale-accept");
+        let target = dir.join("formatted.docx");
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "scale".into());
+
+        // Select each outer paragraph in pieces so formatting excludes its mark.
+        for (idx, scale) in [(0, 110.0), (2, 90.0)] {
+            for (start, end) in [(0, 4), (4, 5)] {
+                v.session.set_selection(Selection {
+                    anchor: Pos::body(idx, start),
+                    focus: Pos::body(idx, end),
+                });
+                assert_eq!(v.set_character_scale(scale), Ok(true));
+                if idx == 2 {
+                    v.toggle_bold().unwrap();
+                }
+            }
+        }
+        v.session.set_selection(Selection {
+            anchor: Pos::body(0, 5),
+            focus: Pos::body(2, 0),
+        });
+        assert_eq!(v.selected_text(), "\n\n");
+        assert_eq!(v.set_character_scale(120.0), Ok(true));
+
+        let assert_state = |v: &DocumentView, phase: &str| {
+            let doc = &v.session.doc;
+            assert_eq!(v.body_text(), "alpha\n\ngamma", "{phase}: body text");
+            assert_eq!(doc.body.len(), 3, "{phase}: paragraph count");
+            // Distinct scales catch defaulting, swaps, and loss of the empty mark.
+            let expected = [
+                (100.0, Some((110.0, false))),
+                (120.0, None),
+                (100.0, Some((90.0, true))),
+            ];
+            for (idx, (mark_scale, run_format)) in expected.into_iter().enumerate() {
+                let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+                let style = para.props.style.as_deref();
+                assert_eq!(
+                    para.runs.is_empty(),
+                    run_format.is_none(),
+                    "{phase}: paragraph {idx} run emptiness"
+                );
+                assert_eq!(
+                    doc.styles.resolve_char(style, &para.mark).scale,
+                    mark_scale,
+                    "{phase}: paragraph {idx} mark scale"
+                );
+                if let Some((scale, bold)) = run_format {
+                    // Allow run splits/merges, but reject scale loss or bold bleed in any run.
+                    for (range, props) in para.run_ranges() {
+                        let resolved = doc.styles.resolve_char(style, props);
+                        assert_eq!(
+                            resolved.scale, scale,
+                            "{phase}: paragraph {idx} run {range:?} scale"
+                        );
+                        assert_eq!(
+                            resolved.bold, bold,
+                            "{phase}: paragraph {idx} run {range:?} bold"
+                        );
+                    }
+                }
+            }
+        };
+        assert_state(&v, "before save");
+        v.save_to(&target).unwrap();
+
+        let reopened = DocumentView::open_path(&target).unwrap();
+        assert_state(&reopened, "after reopen");
+    }
+
+    #[test]
     fn acceptance_unsupported_banner_consistent_save_reopen_no_data_loss() {
         use wordcraft_engine::doc::para::{Float, InlineObject};
         use wordcraft_engine::doc::{Document, Path, StoryRef};
