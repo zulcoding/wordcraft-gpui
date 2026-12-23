@@ -40913,6 +40913,11 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_break_only_second_redo_freshly_captures_standing_selection() {
+        check_character_scale_break_only_history(BreakOnlyHistory::FreshSecondRedoCapture);
+    }
+
+    #[test]
     fn character_scale_break_only_undo_restores_selection_after_refusal_redos() {
         check_character_scale_break_only_history(BreakOnlyHistory::ReverseAfterRefusalRedos);
     }
@@ -40935,6 +40940,7 @@ mod tests {
     enum BreakOnlyHistory {
         ReplayOriginal,
         ReplayAfterRefusals,
+        FreshSecondRedoCapture,
         ReverseAfterRefusalRedos,
         ReplaceRedo,
         TraverseRetainedPrefix,
@@ -41033,7 +41039,9 @@ mod tests {
         let initial_undo_mark = v.undo_mark();
         let replay_after_refusals = matches!(
             history,
-            BreakOnlyHistory::ReplayAfterRefusals | BreakOnlyHistory::ReverseAfterRefusalRedos
+            BreakOnlyHistory::ReplayAfterRefusals
+                | BreakOnlyHistory::FreshSecondRedoCapture
+                | BreakOnlyHistory::ReverseAfterRefusalRedos
         );
         if replay_after_refusals {
             // The first 90% edit below replaces this 80% redo. Give the discarded
@@ -41230,7 +41238,10 @@ mod tests {
                 assert_state(&mut v, &redo_time, "gam", 90.0, 100.0);
                 assert_history(&v, revision + 4, initial_undo_mark, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 2);
-            } else if matches!(history, BreakOnlyHistory::ReplayAfterRefusals) {
+            } else if matches!(
+                history,
+                BreakOnlyHistory::ReplayAfterRefusals | BreakOnlyHistory::FreshSecondRedoCapture
+            ) {
                 // The second redo saved the reversed breaks restored by the first
                 // redo. Undo must restore that direction, not normalize it to forward.
                 v.undo().unwrap();
@@ -41278,6 +41289,20 @@ mod tests {
                 assert_history(&v, revision + 7, initial_undo_mark + 1, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 5);
 
+                // Fresh-capture variant: reversed "alp" exposes reuse of the
+                // revision + 4 redo's reversed-breaks source, or normalization.
+                let reversed_alp = if matches!(history, BreakOnlyHistory::FreshSecondRedoCapture) {
+                    let reversed_alp = Selection {
+                        anchor: Pos::body(0, 3),
+                        focus: Pos::body(0, 0),
+                    };
+                    v.session.set_selection(reversed_alp.clone());
+                    assert_state(&mut v, &reversed_alp, "alp", 110.0, 90.0);
+                    assert_history(&v, revision + 7, initial_undo_mark + 1, true);
+                    Some(reversed_alp)
+                } else {
+                    None
+                };
                 v.redo().unwrap();
                 assert_state(&mut v, &forward, "\n\n", 90.0, 110.0);
                 assert_history(&v, revision + 8, initial_undo_mark + 2, false);
@@ -41288,10 +41313,14 @@ mod tests {
                 assert_history(&v, revision + 8, initial_undo_mark + 2, false);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 6);
 
-                // The second redo must save the reversed source, not the forward
-                // destination with the same ordered range.
                 v.undo().unwrap();
-                assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+                if let Some(reversed_alp) = reversed_alp {
+                    assert_state(&mut v, &reversed_alp, "alp", 110.0, 90.0);
+                } else {
+                    // The second redo must save the reversed source, not the forward
+                    // destination with the same ordered range.
+                    assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
+                }
                 assert_history(&v, revision + 9, initial_undo_mark + 1, true);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 7);
 
