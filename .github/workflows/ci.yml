@@ -75,8 +75,17 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Batch 575: external-consumer acceptance needs Writer's DOCX filter.
+      - name: Ensure LibreOffice Writer is available
+        run: |
+          if ! command -v soffice >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libreoffice-writer
+          fi
+
       - name: cargo test
         env:
+          WC_REQUIRE_LIBREOFFICE: "1"
           # Batch 361: grouped-fixture tests append the gid
           # branch they actually took here; printed below so
           # the hosted log shows alternate-group vs same-group
