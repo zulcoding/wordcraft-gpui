@@ -39589,6 +39589,70 @@ mod tests {
     }
 
     #[test]
+    fn emphasis_mark_nondefault_noop_preserves_pending_redo() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "emphasis".into());
+        v.set_paragraph_selection_bytes(5, 0);
+        v.toggle_bold().unwrap();
+        let unmarked = v.format_state();
+        assert!(unmarked.bold);
+        assert_eq!(unmarked.emphasis_mark, Some(EmphasisMark::None));
+        let unmarked_undo_mark = v.undo_mark();
+        let assert_state = |v: &mut DocumentView, selection, text, mark, can_redo| {
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+            assert_eq!(v.selected_text(), text);
+            assert_eq!(v.body_text(), "alpha beta");
+            assert_eq!(
+                v.format_state(),
+                FormatState {
+                    emphasis_mark: Some(mark),
+                    ..unmarked
+                }
+            );
+            assert_eq!(v.can_redo(), can_redo);
+        };
+
+        for mark in [EmphasisMark::Dot, EmphasisMark::Comma, EmphasisMark::Circle] {
+            assert!(v.set_emphasis_mark(mark).unwrap());
+        }
+        // Give each redo a distinct reversed selection within the formatted word.
+        v.set_paragraph_selection_bytes(4, 1);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Comma, true);
+        v.set_paragraph_selection_bytes(5, 1);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert!(!v.set_emphasis_mark(EmphasisMark::Dot).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+
+        let replay = |v: &mut DocumentView| {
+            v.redo().unwrap();
+            assert_state(v, (5, 1), "lpha", EmphasisMark::Comma, true);
+            v.redo().unwrap();
+            assert_state(v, (4, 1), "lph", EmphasisMark::Circle, false);
+        };
+        replay(&mut v);
+
+        // Rewind past Dot itself: a duplicate no-op step must not hide under Comma.
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 1), "lpha", EmphasisMark::Comma, true);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+        v.undo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::None, true);
+        assert_eq!(v.undo_mark(), unmarked_undo_mark);
+        v.redo().unwrap();
+        assert_state(&mut v, (5, 0), "alpha", EmphasisMark::Dot, true);
+        replay(&mut v);
+    }
+
+    #[test]
     fn character_position_targets_history_and_refusals() {
         use wordcraft_engine::doc::Document;
         let mut v =
