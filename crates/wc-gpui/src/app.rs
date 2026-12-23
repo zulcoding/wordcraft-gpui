@@ -77401,7 +77401,7 @@ mod tests {
             );
         });
 
-        // Reopen on a different target, then on a mixed selection.
+        // Reopen on a different target, then apply over a mixed selection.
         view.update(cx, |s, cx| {
             s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
             cx.notify();
@@ -77423,11 +77423,37 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        view.read_with(cx, |s, _| {
-            assert_eq!(s.doc.borrow_mut().format_state().character_position, None);
-        });
+        let assert_mixed_range_position = |cx: &mut gpui::VisualTestContext, expected| {
+            view.read_with(cx, |s, _| {
+                let mut doc = s.doc.borrow_mut();
+                assert_eq!(doc.body_text(), "alpha beta");
+                assert_eq!(doc.paragraph_selection_bytes(), (0, 10));
+                assert_eq!(doc.format_state().character_position, expected);
+            });
+        };
+        assert_mixed_range_position(cx, None);
         click(cx, "toolbar-Ps", normal);
         selected(cx, None);
+        click(cx, "character-position-raised-1", normal);
+        view.read_with(cx, |s, _| assert_eq!(s.font_menu, None));
+        assert_mixed_range_position(cx, Some(1.0));
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, Some("Raised 1 pt"));
+        click(cx, "toolbar-Ps", normal);
+
+        // Check the reopened picker after each keyboard history step.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_mixed_range_position(cx, None);
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, None);
+        click(cx, "toolbar-Ps", normal);
+
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_mixed_range_position(cx, Some(1.0));
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, Some("Raised 1 pt"));
         click(cx, "toolbar-Ps", normal);
 
         // A valid value between presets must not select the nearest one.
