@@ -41313,6 +41313,19 @@ mod tests {
                 assert_history(&v, revision + 8, initial_undo_mark + 2, false);
                 assert_eq!(v.paint_generation(), expected_second_redo_paint + 6);
 
+                // Give the fresh-capture variant a different undo-time selection
+                // from the forward breaks saved at revision + 5.
+                let reversed_amm = Selection {
+                    anchor: Pos::body(2, 4),
+                    focus: Pos::body(2, 1),
+                };
+                if reversed_alp.is_some() {
+                    v.session.set_selection(reversed_amm.clone());
+                    assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
+                    assert_history(&v, revision + 8, initial_undo_mark + 2, false);
+                    assert_eq!(v.paint_generation(), expected_second_redo_paint + 6);
+                }
+
                 v.undo().unwrap();
                 if let Some(reversed_alp) = &reversed_alp {
                     assert_state(&mut v, reversed_alp, "alp", 110.0, 90.0);
@@ -41339,15 +41352,15 @@ mod tests {
                     assert_history(&v, revision + 11, initial_undo_mark + 1, true);
                     assert_eq!(v.paint_generation(), expected_second_redo_paint + 9);
 
-                    // At +9 it left forward breaks with the 110% middle mark.
+                    // At +9 it left reversed "amm", not the older forward breaks.
                     v.redo().unwrap();
-                    assert_state(&mut v, &forward, "\n\n", 90.0, 110.0);
+                    assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
                     assert_eq!(v.paint_generation(), expected_second_redo_paint + 10);
 
                     // Neither the requeued entries nor the discarded branch remain.
                     v.redo().unwrap();
-                    assert_state(&mut v, &forward, "\n\n", 90.0, 110.0);
+                    assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
                     assert_eq!(v.paint_generation(), expected_second_redo_paint + 10);
                 }
