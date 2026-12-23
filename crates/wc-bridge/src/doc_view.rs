@@ -40518,6 +40518,93 @@ mod tests {
     }
 
     #[test]
+    fn character_scale_cross_paragraph_mark_asymmetry_mirror() {
+        use wordcraft_engine::doc::Document;
+        let mut v = DocumentView::from_document(Document::from_text("alpha\nbeta"), "scale".into());
+        let cross_paragraph = Selection {
+            anchor: Pos::body(1, 2),
+            focus: Pos::body(0, 0),
+        };
+        let undo_time = Selection {
+            anchor: Pos::body(1, 4),
+            focus: Pos::body(1, 2),
+        };
+        let assert_state = |v: &mut DocumentView, selection: &Selection, selected_text| {
+            // Exact anchor/focus equality catches normalization of the reversed range.
+            assert_eq!(&v.session.sel, selection);
+            assert_eq!(v.selected_text(), selected_text);
+            assert_eq!(v.body_text(), "alpha\nbeta");
+            let format = v.format_state();
+            assert_eq!(format.character_scale, Some(110.0));
+            format
+        };
+        let assert_scales = |v: &DocumentView, first_mark_scale| {
+            let doc = &v.session.doc;
+            for (idx, mark_scale) in [first_mark_scale, 100.0].into_iter().enumerate() {
+                let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+                let style = para.props.style.as_deref();
+                assert_eq!(
+                    doc.styles.resolve_char(style, &para.mark).scale,
+                    mark_scale,
+                    "paragraph {idx} mark scale"
+                );
+                for (range, props) in para.run_ranges() {
+                    assert_eq!(
+                        doc.styles.resolve_char(style, props).scale,
+                        110.0,
+                        "paragraph {idx} run {range:?} scale"
+                    );
+                }
+            }
+        };
+
+        // Split each paragraph into a prefix and a suffix so neither seed includes a mark.
+        for (idx, start, end) in [(0, 0, 4), (0, 4, 5), (1, 0, 3), (1, 3, 4)] {
+            v.session.set_selection(Selection {
+                anchor: Pos::body(idx, start),
+                focus: Pos::body(idx, end),
+            });
+            assert!(v.set_character_scale(110.0).unwrap());
+        }
+        v.session.set_selection(cross_paragraph.clone());
+        assert_state(&mut v, &cross_paragraph, "alpha\nbe");
+        assert_scales(&v, 100.0);
+
+        // Excluding the complete first paragraph's mark would make this a no-op.
+        // Including the partial second paragraph's mark would change it to 110%.
+        assert!(v.set_character_scale(110.0).unwrap());
+        let format_before = assert_state(&mut v, &cross_paragraph, "alpha\nbe");
+        assert_scales(&v, 110.0);
+
+        // Counting the partial second mark in the no-op check would make reapply an edit.
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        let can_redo = v.can_redo();
+        assert!(!v.set_character_scale(110.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_eq!(v.can_redo(), can_redo);
+        assert_eq!(
+            assert_state(&mut v, &cross_paragraph, "alpha\nbe"),
+            format_before
+        );
+        assert_scales(&v, 110.0);
+
+        // Undo restores the reversed cross-paragraph range and snapshots "ta" for redo.
+        v.session.set_selection(undo_time.clone());
+        assert_state(&mut v, &undo_time, "ta");
+        v.undo().unwrap();
+        assert_state(&mut v, &cross_paragraph, "alpha\nbe");
+        assert_scales(&v, 100.0);
+        assert!(v.can_redo());
+
+        v.redo().unwrap();
+        assert_state(&mut v, &undo_time, "ta");
+        assert_scales(&v, 110.0);
+        assert!(!v.can_redo());
+    }
+
+    #[test]
     fn character_scale_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v = DocumentView::from_document(Document::from_text("alpha beta"), "scale".into());
