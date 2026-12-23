@@ -40396,6 +40396,21 @@ mod tests {
         assert!(v.can_redo());
         probe_runs(&mut v);
 
+        // Beta ends at paragraph length, but starts after byte 0 and excludes the mark.
+        probe(&mut v, (10, 6), "beta");
+        assert_mark_scale(&v, 100.0);
+        assert!(v.can_redo());
+        let format_before = v.format_state();
+        let revision = v.content_revision();
+        let undo_mark = v.undo_mark();
+        assert!(!v.set_character_scale(110.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.undo_mark(), undo_mark);
+        assert_state(&mut v, (10, 6), "beta");
+        assert_eq!(v.format_state(), format_before);
+        assert_mark_scale(&v, 100.0);
+        assert!(v.can_redo());
+
         // Reapplying 110.0 to alpha targets only matching text and leaves redo pending.
         probe(&mut v, (5, 0), "alpha");
         assert!(v.can_redo());
