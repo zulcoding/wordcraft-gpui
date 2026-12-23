@@ -40904,15 +40904,26 @@ mod tests {
 
     #[test]
     fn character_scale_paragraph_break_only_asymmetric_fallback() {
-        check_character_scale_break_only_history(false);
+        check_character_scale_break_only_history(BreakOnlyHistory::ReplayOriginal);
     }
 
     #[test]
     fn character_scale_break_only_divergent_edit_after_double_undo() {
-        check_character_scale_break_only_history(true);
+        check_character_scale_break_only_history(BreakOnlyHistory::ReplaceRedo);
     }
 
-    fn check_character_scale_break_only_history(replace_redo: bool) {
+    #[test]
+    fn character_scale_break_only_replacement_replays_retained_seed() {
+        check_character_scale_break_only_history(BreakOnlyHistory::TraverseRetainedPrefix);
+    }
+
+    enum BreakOnlyHistory {
+        ReplayOriginal,
+        ReplaceRedo,
+        TraverseRetainedPrefix,
+    }
+
+    fn check_character_scale_break_only_history(history: BreakOnlyHistory) {
         use wordcraft_engine::doc::Document;
         let mut v =
             DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "scale".into());
@@ -40943,7 +40954,7 @@ mod tests {
             let para = v.session.doc.para_at(&Pos::body(idx, 0)).unwrap();
             (para.runs.clone(), para.mark.clone())
         });
-        let assert_scales = |v: &DocumentView, middle_mark| {
+        let assert_scales = |v: &DocumentView, middle_mark, last_seed_applied: bool| {
             let doc = &v.session.doc;
             for (idx, mark_scale) in [100.0, middle_mark, 100.0].into_iter().enumerate() {
                 let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
@@ -40960,6 +40971,14 @@ mod tests {
                 }
                 assert_eq!(para.mark, expected_mark, "paragraph {idx} mark props");
                 assert_eq!(para.runs.is_empty(), idx == 1);
+                if idx == 2 && !last_seed_applied {
+                    let scales: Vec<_> = para
+                        .run_ranges()
+                        .map(|(range, props)| (range, doc.styles.resolve_char(style, props).scale))
+                        .collect();
+                    assert_eq!(scales, [(0..4, 90.0), (4..5, 100.0)], "gamma run scales");
+                    continue;
+                }
                 assert_eq!(&para.runs, runs, "paragraph {idx} runs");
                 let run_scale = if idx == 0 { 110.0 } else { 90.0 };
                 for (range, props) in para.run_ranges() {
@@ -40971,7 +40990,7 @@ mod tests {
                 }
             }
         };
-        let assert_state = |v: &mut DocumentView, selection: &Selection, text, scale, mark| {
+        let assert_view = |v: &mut DocumentView, selection: &Selection, text, scale| {
             assert_eq!(&v.session.sel, selection);
             assert_eq!(v.selected_text(), text);
             assert_eq!(v.body_text(), "alpha\n\ngamma");
@@ -40982,7 +41001,10 @@ mod tests {
                     ..FormatState::default()
                 }
             );
-            assert_scales(v, mark);
+        };
+        let assert_state = |v: &mut DocumentView, selection: &Selection, text, scale, mark| {
+            assert_view(v, selection, text, scale);
+            assert_scales(v, mark, true);
         };
         let assert_history = |v: &DocumentView, revision, undo_mark, can_redo| {
             assert_eq!(v.content_revision(), revision);
@@ -41048,7 +41070,7 @@ mod tests {
         assert_state(&mut v, &forward, "\n\n", 90.0, 100.0);
         assert_history(&v, revision, initial_undo_mark, true);
 
-        if !replace_redo {
+        if matches!(history, BreakOnlyHistory::ReplayOriginal) {
             v.redo().unwrap();
             assert_state(&mut v, &reversed, "\n\n", 110.0, 90.0);
             assert_history(&v, revision + 1, initial_undo_mark + 1, true);
@@ -41100,16 +41122,50 @@ mod tests {
         v.session.set_selection(reversed_gam.clone());
         v.undo().unwrap();
         assert_state(&mut v, &replacement_redo_time, "gam", 90.0, 100.0);
-        assert_history(&v, revision + 4, initial_undo_mark, true);
+        let revision = revision + 4;
+        assert_history(&v, revision, initial_undo_mark, true);
+
+        let revision = if matches!(history, BreakOnlyHistory::TraverseRetainedPrefix) {
+            // Undo the last seed edit from the same range in reverse. Only gamma's
+            // final "a" loses its scale; undo restores the forward seed selection.
+            let seed_selection = Selection {
+                anchor: Pos::body(2, 4),
+                focus: Pos::body(2, 5),
+            };
+            let seed_undo_time = Selection {
+                anchor: Pos::body(2, 5),
+                focus: Pos::body(2, 4),
+            };
+            v.session.set_selection(seed_undo_time.clone());
+            assert_state(&mut v, &seed_undo_time, "a", 90.0, 100.0);
+            v.undo().unwrap();
+            assert_view(&mut v, &seed_selection, "a", 100.0);
+            assert_scales(&v, 100.0, false);
+            assert_history(&v, revision + 1, initial_undo_mark - 1, true);
+
+            // Redo restores the reversed "a" and the final seed's 90%, but
+            // the replacement must still be pending (the middle mark is 100%).
+            v.redo().unwrap();
+            assert_state(&mut v, &seed_undo_time, "a", 90.0, 100.0);
+            assert_history(&v, revision + 2, initial_undo_mark, true);
+
+            // The replacement redo restores reversed "gam", not forward "gam".
+            v.session.set_selection(replacement_redo_time.clone());
+            assert_state(&mut v, &replacement_redo_time, "gam", 90.0, 100.0);
+            revision + 2
+        } else {
+            revision
+        };
+
         v.redo().unwrap();
         assert_state(&mut v, &reversed_gam, "gam", 90.0, 90.0);
-        assert_history(&v, revision + 5, replacement_mark, false);
+        assert_history(&v, revision + 1, replacement_mark, false);
 
         // A further redo cannot resurrect the old 110% mark or its selection.
         let paint = v.paint_generation();
         v.redo().unwrap();
         assert_state(&mut v, &reversed_gam, "gam", 90.0, 90.0);
-        assert_history(&v, revision + 5, replacement_mark, false);
+        assert_history(&v, revision + 1, replacement_mark, false);
         assert_eq!(v.paint_generation(), paint);
     }
 
