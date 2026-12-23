@@ -41362,38 +41362,88 @@ mod tests {
                 assert_eq!(v.paint_generation(), undo_paint + 1);
 
                 if let Some(forward_alp) = forward_alp {
+                    // Stand on reversed "mm" so +14 can distinguish +11's capture
+                    // from the reversed "gam" captured at +7.
+                    let reversed_mm = Selection {
+                        anchor: Pos::body(2, 4),
+                        focus: Pos::body(2, 2),
+                    };
+                    v.session.set_selection(reversed_mm.clone());
+                    assert_state(&mut v, &reversed_mm, "mm", 90.0, 100.0);
+                    assert_history(&v, revision + 10, initial_undo_mark, true);
+                    let redo_paint = v.paint_generation();
+                    assert_eq!(redo_paint, undo_paint + 1);
+
                     // Undo queued the states it left, not the states it restored.
                     // At +10 it left forward "alp", not the just-restored reversed "alp".
                     v.redo().unwrap();
                     assert_state(&mut v, &forward_alp, "alp", 110.0, 90.0);
                     assert_history(&v, revision + 11, initial_undo_mark + 1, true);
-                    assert_eq!(v.paint_generation(), undo_paint + 2);
+                    assert_eq!(v.paint_generation(), redo_paint + 1);
 
                     // At +9 it left reversed "amm", not the older forward breaks.
                     v.redo().unwrap();
                     assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
-                    assert_eq!(v.paint_generation(), undo_paint + 3);
+                    assert_eq!(v.paint_generation(), redo_paint + 2);
 
                     // Neither the requeued entries nor the discarded branch remain.
                     v.redo().unwrap();
                     assert_state(&mut v, &reversed_amm, "amm", 90.0, 110.0);
                     assert_history(&v, revision + 12, initial_undo_mark + 2, false);
-                    assert_eq!(v.paint_generation(), undo_paint + 3);
+                    assert_eq!(v.paint_generation(), redo_paint + 2);
+
+                    // Leave forward "amm" at +13 so +16 must restore its direction,
+                    // not the reversed "amm" previously queued at +9.
+                    let forward_amm = Selection {
+                        anchor: Pos::body(2, 1),
+                        focus: Pos::body(2, 4),
+                    };
+                    v.session.set_selection(forward_amm.clone());
+                    assert_state(&mut v, &forward_amm, "amm", 90.0, 110.0);
+                    assert_history(&v, revision + 12, initial_undo_mark + 2, false);
+                    let first_undo_paint = v.paint_generation();
+                    assert_eq!(first_undo_paint, redo_paint + 2);
 
                     // Undo restores the replay's forward "alp", not stale reversed
-                    // "alp" or the standing reversed "amm".
+                    // "alp" or the standing forward "amm".
                     v.undo().unwrap();
                     assert_state(&mut v, &forward_alp, "alp", 110.0, 90.0);
                     assert_history(&v, revision + 13, initial_undo_mark + 1, true);
-                    assert_eq!(v.paint_generation(), undo_paint + 4);
+                    assert_eq!(v.paint_generation(), first_undo_paint + 1);
 
-                    // The older undo entry must restore reversed "gam", not stale
-                    // forward "gam" or the standing forward "alp".
+                    // Leave reversed "ph" at +14 instead of requeuing forward "alp"
+                    // from +10. The older undo must restore +11's reversed "mm".
+                    let reversed_ph = Selection {
+                        anchor: Pos::body(0, 4),
+                        focus: Pos::body(0, 2),
+                    };
+                    v.session.set_selection(reversed_ph.clone());
+                    assert_state(&mut v, &reversed_ph, "ph", 110.0, 90.0);
+                    assert_history(&v, revision + 13, initial_undo_mark + 1, true);
+                    let second_undo_paint = v.paint_generation();
+                    assert_eq!(second_undo_paint, first_undo_paint + 1);
+
                     v.undo().unwrap();
-                    assert_state(&mut v, &reversed_gam, "gam", 90.0, 100.0);
+                    assert_state(&mut v, &reversed_mm, "mm", 90.0, 100.0);
                     assert_history(&v, revision + 14, initial_undo_mark, true);
-                    assert_eq!(v.paint_generation(), undo_paint + 5);
+                    assert_eq!(v.paint_generation(), second_undo_paint + 1);
+
+                    // Replay both undo-time captures in stack order: +14, then +13.
+                    v.redo().unwrap();
+                    assert_state(&mut v, &reversed_ph, "ph", 110.0, 90.0);
+                    assert_history(&v, revision + 15, initial_undo_mark + 1, true);
+                    assert_eq!(v.paint_generation(), second_undo_paint + 2);
+
+                    v.redo().unwrap();
+                    assert_state(&mut v, &forward_amm, "amm", 90.0, 110.0);
+                    assert_history(&v, revision + 16, initial_undo_mark + 2, false);
+                    assert_eq!(v.paint_generation(), second_undo_paint + 3);
+
+                    v.redo().unwrap();
+                    assert_state(&mut v, &forward_amm, "amm", 90.0, 110.0);
+                    assert_history(&v, revision + 16, initial_undo_mark + 2, false);
+                    assert_eq!(v.paint_generation(), second_undo_paint + 3);
                 }
             }
             return;
