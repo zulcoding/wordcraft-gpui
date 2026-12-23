@@ -77401,57 +77401,55 @@ mod tests {
             );
         });
 
-        // Reopen on a different target, then apply over a mixed selection.
-        view.update(cx, |s, cx| {
-            s.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        click(cx, "toolbar-Ps", normal);
-        selected(cx, Some("Normal"));
-        view.read_with(cx, |s, _| {
-            assert_eq!(s.doc.borrow().body_text(), "alpha beta");
-            assert_eq!(s.doc.borrow().paragraph_selection_bytes(), (6, 10));
-            assert_eq!(
-                s.doc.borrow_mut().format_state().character_position,
-                Some(0.0)
-            );
-        });
-        click(cx, "toolbar-Ps", normal);
-        view.update(cx, |s, cx| {
-            s.doc.borrow_mut().set_paragraph_selection_bytes(0, 10);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let assert_mixed_range_position = |cx: &mut gpui::VisualTestContext, expected| {
+        // Reopen on beta, then test directional history on a reversed mixed selection.
+        let select_range = |cx: &mut gpui::VisualTestContext, anchor, focus| {
+            view.update(cx, |s, cx| {
+                s.doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(anchor, focus);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let assert_range_position = |cx: &mut gpui::VisualTestContext, selection, expected| {
             view.read_with(cx, |s, _| {
                 let mut doc = s.doc.borrow_mut();
                 assert_eq!(doc.body_text(), "alpha beta");
-                assert_eq!(doc.paragraph_selection_bytes(), (0, 10));
+                assert_eq!(doc.paragraph_selection_bytes(), selection);
                 assert_eq!(doc.format_state().character_position, expected);
             });
         };
-        assert_mixed_range_position(cx, None);
+
+        select_range(cx, 6, 10);
+        click(cx, "toolbar-Ps", normal);
+        selected(cx, Some("Normal"));
+        assert_range_position(cx, (6, 10), Some(0.0));
+        click(cx, "toolbar-Ps", normal);
+
+        select_range(cx, 10, 0);
+        assert_range_position(cx, (10, 0), None);
         click(cx, "toolbar-Ps", normal);
         selected(cx, None);
         click(cx, "character-position-raised-1", normal);
         view.read_with(cx, |s, _| assert_eq!(s.font_menu, None));
-        assert_mixed_range_position(cx, Some(1.0));
+        assert_range_position(cx, (10, 0), Some(1.0));
         click(cx, "toolbar-Ps", normal);
         selected(cx, Some("Raised 1 pt"));
         click(cx, "toolbar-Ps", normal);
 
-        // Check the reopened picker after each keyboard history step.
+        // Undo restores the pre-edit selection; redo restores beta, selected at undo time.
+        select_range(cx, 6, 10);
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
-        assert_mixed_range_position(cx, None);
+        assert_range_position(cx, (10, 0), None);
         click(cx, "toolbar-Ps", normal);
         selected(cx, None);
         click(cx, "toolbar-Ps", normal);
 
+        select_range(cx, 2, 0);
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
-        assert_mixed_range_position(cx, Some(1.0));
+        assert_range_position(cx, (6, 10), Some(1.0));
         click(cx, "toolbar-Ps", normal);
         selected(cx, Some("Raised 1 pt"));
         click(cx, "toolbar-Ps", normal);
