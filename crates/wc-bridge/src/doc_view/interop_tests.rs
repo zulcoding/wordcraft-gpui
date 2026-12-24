@@ -442,7 +442,7 @@ fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survive
         let final_target = dir.join(format!("{outcome}-ben-resolved.docx"));
         reopened.save_to(&final_target).unwrap();
         assert!(!reopened.dirty(), "{outcome}: second save-as clears dirty");
-        let final_view = DocumentView::open_path(&final_target).unwrap();
+        let mut final_view = DocumentView::open_path(&final_target).unwrap();
         let phase = &format!("{outcome} / final reopen");
         assert_open(&final_view, &final_target, phase);
         assert!(
