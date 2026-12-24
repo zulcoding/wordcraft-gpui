@@ -47514,20 +47514,44 @@ mod tests {
 
     #[test]
     fn acceptance_styled_paragraph_split_join_survives_docx_save_reopen() {
-        use wordcraft_engine::doc::{CharProps, Document, Path, Run};
+        use wordcraft_engine::doc::{CharProps, Document, ParaProps, Path, Run};
 
-        type CharFormat = (bool, bool, f32); // bold, italic, scale
-        const PLAIN_110: CharFormat = (false, false, 110.0);
-        const BOLD_90: CharFormat = (true, false, 90.0);
-        const PLAIN_80: CharFormat = (false, false, 80.0);
+        type CharFormat = Option<(bool, bool, f32)>; // direct bold, italic, scale; None inherits
+        const PLAIN_110: CharFormat = Some((false, false, 110.0));
+        const BOLD_90: CharFormat = Some((true, false, 90.0));
+        const PLAIN_80: CharFormat = Some((false, false, 80.0));
+        const BOLD_ITALIC_85: CharFormat = Some((true, true, 85.0));
+        const ITALIC_105: CharFormat = Some((false, true, 105.0));
+        const BOLD_95: CharFormat = Some((true, false, 95.0));
+        const BOLD_ITALIC_115: CharFormat = Some((true, true, 115.0));
 
         #[derive(Clone, Copy)]
         struct ParaSpec {
             text: &'static str,
             style: &'static str,
             size: f32,
+            space_after: Option<f32>,
             chars: &'static [CharFormat],
             mark: CharFormat,
+        }
+
+        impl ParaSpec {
+            fn direct_props(self) -> ParaProps {
+                ParaProps {
+                    style: Some(self.style.into()),
+                    space_after: self.space_after,
+                    ..Default::default()
+                }
+            }
+        }
+
+        fn direct_char(format: CharFormat) -> CharProps {
+            format.map_or_else(CharProps::default, |(bold, italic, scale)| CharProps {
+                bold: Some(bold),
+                italic: Some(italic),
+                scale: Some(scale),
+                ..Default::default()
+            })
         }
 
         #[track_caller]
@@ -47548,47 +47572,58 @@ mod tests {
                     spec.style,
                     "{context}: resolved style"
                 );
-                if spec.style != "Normal" {
-                    assert_eq!(style, Some(spec.style), "{context}: raw style");
-                }
+                assert_eq!(
+                    para.props,
+                    spec.direct_props(),
+                    "{context}: raw paragraph props"
+                );
 
                 let resolve = |props: &CharProps| {
                     let c = doc.styles.resolve_char(style, props);
                     (c.font, c.size, (c.bold, c.italic, c.scale))
                 };
+                let expected_format = |format: CharFormat| {
+                    ("Inter", spec.size, format.unwrap_or((false, false, 100.0)))
+                };
+                assert_eq!(para.mark, direct_char(spec.mark), "{context}: direct mark");
                 let (font, size, mark) = resolve(&para.mark);
                 assert_eq!(
                     (font.as_str(), size, mark),
-                    ("Inter", spec.size, spec.mark),
-                    "{context}: mark"
+                    expected_format(spec.mark),
+                    "{context}: resolved mark"
                 );
 
                 // Check every character regardless of run splits or merges.
-                let mut actual = Vec::new();
+                let mut formats = spec.chars.iter().copied();
                 let mut covered = 0;
                 for (range, props) in para.run_ranges() {
                     assert_eq!(
                         range.start, covered,
                         "{context}: noncontiguous run {range:?}"
                     );
-                    let Some(text) = para.text.get(range.clone()) else {
+                    let Some(text) = para.text.get(range.clone()).filter(|text| !text.is_empty())
+                    else {
                         panic!("{context}: invalid UTF-8 run range {range:?}");
                     };
                     let (font, size, format) = resolve(props);
-                    assert_eq!(
-                        (font.as_str(), size),
-                        ("Inter", spec.size),
-                        "{context}: run {range:?} font/size"
-                    );
-                    actual.extend(text.chars().map(|_| format));
+                    for (off, ch) in text.char_indices() {
+                        let byte = range.start + off;
+                        let expected = formats.next().expect("one format per character");
+                        assert_eq!(
+                            props,
+                            &direct_char(expected),
+                            "{context}: direct format for {ch:?} at byte {byte}"
+                        );
+                        assert_eq!(
+                            (font.as_str(), size, format),
+                            expected_format(expected),
+                            "{context}: resolved format for {ch:?} at byte {byte}"
+                        );
+                    }
                     covered = range.end;
                 }
                 assert_eq!(covered, para.text.len(), "{context}: run coverage");
-                assert_eq!(
-                    actual.as_slice(),
-                    spec.chars,
-                    "{context}: character formats"
-                );
+                assert_eq!(formats.len(), 0, "{context}: unused character formats");
             }
         }
 
@@ -47596,44 +47631,41 @@ mod tests {
             text: "Aßx",
             style: "Heading1",
             size: 20.0,
-            chars: &[PLAIN_110, BOLD_90, PLAIN_80],
-            mark: (true, true, 120.0),
+            space_after: Some(7.0),
+            chars: &[PLAIN_110, BOLD_90, BOLD_ITALIC_85],
+            mark: Some((true, true, 120.0)),
         };
         let heading2 = ParaSpec {
             text: "日yΩ",
             style: "Heading2",
             size: 16.0,
-            chars: &[(false, true, 110.0), BOLD_90, BOLD_90],
-            mark: (false, true, 90.0),
+            space_after: Some(13.0),
+            chars: &[ITALIC_105, BOLD_95, BOLD_ITALIC_115],
+            mark: Some((false, true, 90.0)),
         };
         let normal = ParaSpec {
             text: "z𝄞q",
             style: "Normal",
             size: 12.0,
+            space_after: None,
             chars: &[PLAIN_110, BOLD_90, PLAIN_80],
-            mark: (true, false, 80.0),
+            mark: Some((true, false, 80.0)),
         };
         let initial = [heading1, heading2, normal];
 
         // Set direct formatting on the document so it starts with no setup undo.
         let mut doc = Document::from_text("Aßx\n日yΩ\nz𝄞q");
-        let props = |(bold, italic, scale): CharFormat| CharProps {
-            bold: Some(bold),
-            italic: Some(italic),
-            scale: Some(scale),
-            ..Default::default()
-        };
         for (idx, spec) in initial.iter().enumerate() {
             let para = doc.para_mut(StoryRef::Body, &Path::top(idx)).unwrap();
-            para.props.style = Some(spec.style.into());
-            para.mark = props(spec.mark);
+            para.props = spec.direct_props();
+            para.mark = direct_char(spec.mark);
             para.runs = spec
                 .text
                 .chars()
                 .zip(spec.chars.iter().copied())
                 .map(|(ch, format)| Run {
                     len: ch.len_utf8(),
-                    props: props(format),
+                    props: direct_char(format),
                 })
                 .collect();
         }
@@ -47641,9 +47673,41 @@ mod tests {
         assert_state(&view, &initial, "initial");
         assert!(!view.dirty());
         assert!(!view.can_undo() && !view.can_redo());
+        assert_eq!(view.session.sel, Selection::caret(Pos::body(0, 0)));
+
+        // A mixed-style join must drop Heading 2's paragraph properties and mark,
+        // but its text keeps direct formatting and now resolves at Heading 1's size.
+        let tail_start = Selection::caret(Pos::body(1, 0));
+        let heading_end = Selection::caret(Pos::body(0, heading1.text.len()));
+        view.session.set_selection(tail_start.clone());
+        assert!(view.backspace().unwrap());
+        let joined = [
+            ParaSpec {
+                text: "Aßx日yΩ",
+                chars: &[
+                    PLAIN_110,
+                    BOLD_90,
+                    BOLD_ITALIC_85,
+                    ITALIC_105,
+                    BOLD_95,
+                    BOLD_ITALIC_115,
+                ],
+                ..heading1
+            },
+            normal,
+        ];
+        assert_state(&view, &joined, "mixed-style join");
+        assert_eq!(view.session.sel, heading_end);
+        assert!(view.dirty());
+
+        view.undo().unwrap();
+        assert_state(&view, &initial, "undo mixed-style join");
+        assert_eq!(view.session.sel, tail_start);
+        assert!(!view.can_undo() && view.can_redo());
+        assert!(view.dirty(), "undo does not clear the engine's dirty flag");
 
         // Split after Aß (3 bytes). The new mark carries ß's format, not the original
-        // mark's or x's; the retained x keeps its own plain format.
+        // mark's or x's; the retained x keeps its own direct format.
         view.session
             .set_selection(Selection::caret(Pos::body(0, 3)));
         assert!(view.new_paragraph().unwrap());
@@ -47655,7 +47719,7 @@ mod tests {
             },
             ParaSpec {
                 text: "x",
-                chars: &[PLAIN_80],
+                chars: &[BOLD_ITALIC_85],
                 mark: BOLD_90,
                 ..heading1
             },
@@ -47674,7 +47738,7 @@ mod tests {
         view.session
             .set_selection(Selection::caret(Pos::body(2, 5)));
         assert!(view.new_paragraph().unwrap());
-        let final_state = [
+        let normal_split = [
             heading1,
             heading2,
             ParaSpec {
@@ -47689,20 +47753,69 @@ mod tests {
                 ..normal
             },
         ];
-        assert_state(&view, &final_state, "normal split");
+        assert_state(&view, &normal_split, "normal split");
         assert_eq!(view.session.sel, Selection::caret(Pos::body(3, 0)));
+
+        // Unlike the mid-heading split, Enter at the end takes the next style
+        // and resets the mark, even though direct paragraph spacing carries over.
+        view.session.set_selection(heading_end);
+        assert!(view.new_paragraph().unwrap());
+        let empty_normal = ParaSpec {
+            text: "",
+            space_after: Some(7.0),
+            chars: &[],
+            mark: None,
+            ..normal
+        };
+        let mut next_style = [
+            heading1,
+            empty_normal,
+            heading2,
+            normal_split[2],
+            normal_split[3],
+        ];
+        assert_state(&view, &next_style, "heading end Enter");
+        assert_eq!(view.session.sel, Selection::caret(Pos::body(1, 0)));
         assert!(view.dirty());
 
         let dir = super::test_support::temp_dir("styled-split-join-accept");
         let target = dir.join("styled.docx");
+        let assert_reopened = |view: &DocumentView, expected: &[ParaSpec], phase: &str| {
+            assert!(!view.dirty(), "{phase}: reopen starts clean");
+            assert_eq!(view.format(), Some(DocFormat::Docx), "{phase}: format");
+            assert_eq!(view.path(), Some(target.as_path()), "{phase}: path");
+            assert_eq!(
+                view.session.sel,
+                Selection::caret(Pos::body(0, 0)),
+                "{phase}: caret"
+            );
+            assert_state(view, expected, phase);
+        };
         view.save_to(&target).unwrap();
-        assert!(!view.dirty(), "save clears dirty");
+        assert!(!view.dirty(), "save with empty Normal clears dirty");
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        assert_reopened(&reopened, &next_style, "reopen with empty Normal");
 
+        // A fresh session starts at the document beginning. Move to the empty
+        // paragraph and type there so inheritance comes from its reopened mark.
+        reopened
+            .session
+            .set_selection(Selection::caret(Pos::body(1, 0)));
+        assert!(!reopened.dirty(), "moving the caret leaves the file clean");
+        assert!(reopened.insert_text("é𝄞").unwrap());
+        next_style[1] = ParaSpec {
+            text: "é𝄞",
+            chars: &[None, None],
+            ..empty_normal
+        };
+        assert_state(&reopened, &next_style, "type into reopened Normal");
+        assert_eq!(reopened.session.sel, Selection::caret(Pos::body(1, 6)));
+        assert!(reopened.dirty());
+
+        assert_eq!(reopened.save().unwrap(), target);
+        assert!(!reopened.dirty(), "save with typed Normal clears dirty");
         let reopened = DocumentView::open_path(&target).unwrap();
-        assert!(!reopened.dirty(), "reopen starts clean");
-        assert_eq!(reopened.format(), Some(DocFormat::Docx));
-        assert_eq!(reopened.path(), Some(target.as_path()));
-        assert_state(&reopened, &final_state, "after reopen");
+        assert_reopened(&reopened, &next_style, "reopen with typed Normal");
     }
 
     #[test]
