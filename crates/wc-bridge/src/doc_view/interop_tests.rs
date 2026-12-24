@@ -416,6 +416,212 @@ fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survive
     }
 }
 
+// Batch 586: unmodified external Writer output; see
+// tests/fixtures/libreoffice-footnotes.PROVENANCE.md.
+#[test]
+fn acceptance_external_libreoffice_footnote_reference_deletion_round_trips() {
+    use std::process::Command;
+    use wordcraft_engine::doc::para::{InlineObject, NoteKind as EngineNoteKind};
+
+    const FIRST: &str = "First ß note.";
+    const SECOND: &str = "Second 日 note Ω.";
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libreoffice-footnotes.docx");
+    let original = std::fs::read(&fixture).unwrap();
+
+    let assert_open = |view: &DocumentView, path: &Path, phase: &str| {
+        assert!(!view.dirty(), "{phase}: freshly opened DOCX is clean");
+        assert_eq!(view.format(), Some(DocFormat::Docx), "{phase}: format");
+        assert_eq!(view.path(), Some(path), "{phase}: path");
+    };
+    let assert_state = |view: &DocumentView, deleted: bool, refs: &[(usize, u32)], phase: &str| {
+        // An automatic note reference contributes nothing to body_text().
+        // The stored paragraph has one U+FFFC object slot per reference, so
+        // check both the stored text and which note ID sits at each byte offset.
+        assert_eq!(
+            view.body_text(),
+            "Aßx\nAlpha beta Gamma delta.",
+            "{phase}: plain body text"
+        );
+        let doc = &view.session.doc;
+        assert_eq!(doc.body.len(), 2, "{phase}: paragraph count");
+        let body = doc.para_at(&Pos::body(1, 0)).unwrap();
+        let stored = if deleted {
+            "Alpha beta Gamma\u{fffc} delta."
+        } else {
+            "Alpha\u{fffc} beta Gamma\u{fffc} delta."
+        };
+        assert_eq!(body.text, stored, "{phase}: body text with reference slots");
+        let actual_refs: Vec<_> = body
+            .objects_with_offsets()
+            .map(|(off, object)| match object {
+                InlineObject::NoteRef {
+                    kind: EngineNoteKind::Footnote,
+                    id,
+                    ..
+                } => (off, *id),
+                _ => panic!("{phase}: unexpected body object at {off}: {object:?}"),
+            })
+            .collect();
+        assert_eq!(
+            actual_refs, refs,
+            "{phase}: footnote positions and note IDs"
+        );
+
+        let heading = doc.para_at(&Pos::body(0, 0)).unwrap();
+        let style_id = heading.props.style.as_deref();
+        assert_eq!(style_id, Some("Heading1"), "{phase}: heading style ID");
+        let style = doc.styles.get("Heading1").unwrap();
+        assert_eq!(
+            style.next.as_deref(),
+            Some("BodyText"),
+            "{phase}: Heading1 successor"
+        );
+        assert_eq!(
+            (style.chr.size, style.chr.bold),
+            (Some(20.0), Some(true)),
+            "{phase}: Heading1 style definition"
+        );
+        let mut covered = 0;
+        for (range, props) in heading.run_ranges() {
+            assert_eq!(
+                (props.size, props.bold, props.size_cs, props.bold_cs),
+                (None, None, None, None),
+                "{phase}: heading run {range:?} has no direct size or bold"
+            );
+            let resolved = doc.styles.resolve_char(style_id, props);
+            assert_eq!(
+                (resolved.size, resolved.bold),
+                (20.0, true),
+                "{phase}: heading run {range:?}"
+            );
+            covered += heading.text[range].chars().count();
+        }
+        assert_eq!(covered, 3, "{phase}: heading run character coverage");
+        let props = &heading.mark;
+        assert_eq!(
+            (props.size, props.bold, props.size_cs, props.bold_cs),
+            (None, None, None, None),
+            "{phase}: heading paragraph mark has no direct size or bold"
+        );
+        let mark = doc.styles.resolve_char(style_id, props);
+        assert_eq!(
+            (mark.size, mark.bold),
+            (20.0, true),
+            "{phase}: heading paragraph mark"
+        );
+    };
+
+    let mut view = DocumentView::open_path(&fixture).unwrap();
+    assert_open(&view, &fixture, "external open");
+    let imported = view.notes();
+    let [first, second] = imported.as_slice() else {
+        panic!("external open: expected exactly two notes, got {imported:?}");
+    };
+    assert_eq!(
+        [
+            (first.kind, first.text.as_str()),
+            (second.kind, second.text.as_str())
+        ],
+        [(NoteKind::Footnote, FIRST), (NoteKind::Footnote, SECOND)],
+        "external open: exact notes in order"
+    );
+    assert_ne!(first.id, second.id, "external open: distinct note IDs");
+    assert_state(
+        &view,
+        false,
+        &[(5, first.id), (19, second.id)],
+        "external open",
+    );
+
+    view.nav("caret.docStart", false).unwrap();
+    assert_eq!(view.next_footnote().unwrap(), NextFootnoteOutcome::Moved);
+    // Next Footnote lands immediately before the object: forward Delete
+    // removes only its slot, not the preceding letter or following space.
+    assert_eq!(view.session.sel, Selection::caret(Pos::body(1, 5)));
+    assert!(view.delete_forward().unwrap(), "reference deletion landed");
+    // Capture immediately, but assert last so a live orphan cannot mask what
+    // was serialized or what a fresh import sees.
+    let notes_after_delete = view.notes();
+    assert!(view.dirty(), "reference deletion dirties the document");
+    assert_state(&view, true, &[(16, second.id)], "after delete");
+
+    let dir = temp_dir("libreoffice-footnotes");
+    let target = dir.join("round-trip.docx");
+    view.save_to(&target).unwrap();
+    assert!(!view.dirty(), "save-as clears dirty");
+
+    // Check the package itself, independently of the engine importer.
+    let inspect = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            r#"
+import sys
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+w = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+with ZipFile(sys.argv[1]) as docx:
+    def read_part(name):
+        entry = docx.getinfo(name)
+        assert entry.file_size <= 1024 * 1024, f'unexpectedly large DOCX part: {name}'
+        return docx.read(entry)
+
+    document = ET.fromstring(read_part('word/document.xml'))
+    notes_xml = read_part('word/footnotes.xml').decode('utf-8')
+    footnotes = ET.fromstring(notes_xml)
+
+refs = list(document.iter(w + 'footnoteReference'))
+assert len(refs) == 1, f'expected one serialized footnote reference, got {len(refs)}'
+notes = [note for note in footnotes.findall(w + 'footnote')
+         if note.get(w + 'type') not in ('separator', 'continuationSeparator')]
+assert len(notes) == 1, f'expected one serialized ordinary footnote, got {len(notes)}'
+note = notes[0]
+assert note.get(w + 'type', 'normal') == 'normal', 'remaining footnote is not ordinary'
+assert refs[0].attrib[w + 'id'] == note.attrib[w + 'id'], 'serialized footnote IDs do not match'
+text = ''.join(t.text or '' for t in note.iter(w + 't'))
+assert text == sys.argv[3], f'wrong serialized footnote text: {text!r}'
+first = sys.argv[2]
+assert first not in notes_xml and first not in ''.join(footnotes.itertext()), 'deleted note text was serialized'
+"#,
+        ])
+        .arg(&target)
+        .args([FIRST, SECOND])
+        .output()
+        .expect("launch python3 to inspect saved footnotes");
+    assert!(
+        inspect.status.success(),
+        "saved DOCX footnote integrity ({}): {}",
+        inspect.status,
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    assert_open(&reopened, &target, "after reopen");
+    // IDs are session-local part handles: reopening can allocate new IDs.
+    // Check the new ID against the reopened reference, not the old session.
+    let reopened_notes = reopened.notes();
+    let [remaining] = reopened_notes.as_slice() else {
+        panic!("after reopen: expected exactly one footnote, got {reopened_notes:?}");
+    };
+    assert_eq!(
+        (remaining.kind, remaining.text.as_str()),
+        (NoteKind::Footnote, SECOND),
+        "after reopen: exact surviving note"
+    );
+    assert_state(&reopened, true, &[(16, remaining.id)], "after reopen");
+    assert!(
+        std::fs::read(&fixture).unwrap() == original,
+        "save-as must not change the external fixture"
+    );
+    assert_eq!(
+        notes_after_delete.as_slice(),
+        std::slice::from_ref(second),
+        "immediately after delete: notes() must contain only the surviving footnote with its imported ID (no orphan)"
+    );
+}
+
 // Batch 575: the reverse direction. LibreOffice must consume DOCX written by
 // Wordcraft, and the oracle must not share Wordcraft's importer or style resolver.
 #[test]
