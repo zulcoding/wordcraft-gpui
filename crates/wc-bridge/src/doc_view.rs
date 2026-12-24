@@ -38833,6 +38833,327 @@ mod tests {
         assert!(!v.can_redo());
     }
 
+    mod property_history {
+        use super::DocumentView;
+        use wordcraft_engine::doc::{Document, Path, StoryRef};
+
+        const START: &str = "aß日b";
+
+        #[derive(Clone, Copy, Debug)]
+        enum Op {
+            SetSelection(usize, usize),
+            InsertText(&'static str),
+            Backspace,
+            ToggleBold,
+            Undo,
+            Redo,
+        }
+        use Op::*;
+
+        #[derive(Clone)]
+        struct Snapshot {
+            chars: Vec<(char, bool)>,
+            selection: (usize, usize), // anchor, focus in scalar indices, not byte offsets
+            carried_bold: Option<bool>, // Backspace's formatting at a stationary caret
+        }
+
+        impl Snapshot {
+            fn byte_at(&self, at: usize) -> usize {
+                self.chars[..at].iter().map(|(ch, _)| ch.len_utf8()).sum()
+            }
+        }
+
+        struct History {
+            current: Snapshot,
+            undo: Vec<Snapshot>,
+            redo: Vec<Snapshot>,
+        }
+
+        impl History {
+            fn checkpoint(&mut self) {
+                self.undo.push(self.current.clone());
+                self.redo.clear();
+            }
+
+            fn apply(&mut self, op: Op) {
+                let (a, f) = self.current.selection;
+                match op {
+                    SetSelection(anchor, focus) => {
+                        if (anchor, focus) != (a, f) {
+                            self.current.carried_bold = None;
+                        }
+                        self.current.selection = (anchor, focus);
+                    }
+                    InsertText(text) => {
+                        self.checkpoint();
+                        // Inheritance: the left character (first character at offset zero),
+                        // unless Backspace left carried formatting here. Only Backspace can
+                        // empty this paragraph, so the empty caret also has carried bold.
+                        let state = &mut self.current;
+                        let bold = state
+                            .carried_bold
+                            .unwrap_or_else(|| state.chars[a.saturating_sub(1)].1);
+                        for (i, ch) in text.chars().enumerate() {
+                            state.chars.insert(a + i, (ch, bold));
+                        }
+                        let end = a + text.chars().count();
+                        state.selection = (end, end);
+                        // Carried bold follows the caret through continued typing.
+                    }
+                    Backspace if a > 0 => {
+                        self.checkpoint();
+                        self.current.carried_bold = Some(self.current.chars.remove(a - 1).1);
+                        self.current.selection = (a - 1, a - 1);
+                    }
+                    Backspace => {} // At the start, even the redo stack stays intact.
+                    ToggleBold => {
+                        self.checkpoint();
+                        let (start, end) = (a.min(f), a.max(f));
+                        // Mixed selections follow the first character in document order,
+                        // not the anchor and not whether every character is already bold.
+                        let bold = !self.current.chars[start].1;
+                        for (_, value) in &mut self.current.chars[start..end] {
+                            *value = bold;
+                        }
+                    }
+                    // Each traversal saves the state (including selection) at the time
+                    // of the undo/redo, rather than immediately after the original edit.
+                    Undo => {
+                        if let Some(previous) = self.undo.pop() {
+                            let leaving = std::mem::replace(&mut self.current, previous);
+                            self.redo.push(leaving);
+                        }
+                    }
+                    Redo => {
+                        if let Some(next) = self.redo.pop() {
+                            self.undo.push(std::mem::replace(&mut self.current, next));
+                        }
+                    }
+                }
+            }
+        }
+
+        struct Case {
+            name: String,
+            view: DocumentView,
+            model: History,
+            trace: Vec<Op>,
+        }
+
+        impl Case {
+            fn new(name: String) -> Self {
+                let case = Self {
+                    view: DocumentView::from_document(Document::from_text(START), name.clone()),
+                    name,
+                    model: History {
+                        current: Snapshot {
+                            chars: START.chars().map(|ch| (ch, false)).collect(),
+                            selection: (0, 0),
+                            carried_bold: None,
+                        },
+                        undo: Vec::new(),
+                        redo: Vec::new(),
+                    },
+                    trace: Vec::new(),
+                };
+                case.check();
+                case
+            }
+
+            fn diagnostic(&self) -> String {
+                let name = &self.name;
+                let trace = &self.trace;
+                let (step, op) = (trace.len(), trace.last());
+                format!("{name}, step {step} ({op:?}); trace: {trace:?}")
+            }
+
+            fn assert_bold(&self, expected: &[bool]) {
+                let doc = &self.view.session.doc;
+                let para = doc
+                    .para(StoryRef::Body, &Path::top(0))
+                    .unwrap_or_else(|| panic!("{}: missing body paragraph", self.diagnostic()));
+                let mut actual = Vec::new();
+                let style = para.props.style.as_deref();
+                for (range, props) in para.run_ranges() {
+                    let text = para.text.get(range.clone()).unwrap_or_else(|| {
+                        panic!("{}: invalid UTF-8 run range {range:?}", self.diagnostic())
+                    });
+                    let bold = doc.styles.resolve_char(style, props).bold;
+                    actual.extend(text.chars().map(|_| bold));
+                }
+                // Vector equality also checks character coverage (length).
+                let actual = actual.as_slice();
+                assert_eq!(actual, expected, "bold map: {}", self.diagnostic());
+            }
+
+            fn assert_snapshot(&self, expected: &Snapshot) {
+                let text: String = expected.chars.iter().map(|&(ch, _)| ch).collect();
+                let bold: Vec<_> = expected.chars.iter().map(|&(_, bold)| bold).collect();
+                let (a, f) = expected.selection;
+                let bytes = (expected.byte_at(a), expected.byte_at(f));
+                let actual = self.view.paragraph_selection_bytes();
+                assert_eq!(self.view.body_text(), text, "body: {}", self.diagnostic());
+                self.assert_bold(&bold);
+                assert_eq!(actual, bytes, "anchor/focus: {}", self.diagnostic());
+            }
+
+            fn check(&self) {
+                self.assert_snapshot(&self.model.current);
+                let actual = (self.view.can_undo(), self.view.can_redo());
+                let expected = (!self.model.undo.is_empty(), !self.model.redo.is_empty());
+                assert_eq!(
+                    actual,
+                    expected,
+                    "(can_undo, can_redo): {}",
+                    self.diagnostic()
+                );
+            }
+
+            fn step(&mut self, op: Op) {
+                self.trace.push(op);
+                let disabled = match op {
+                    Undo => self.model.undo.is_empty(),
+                    Redo => self.model.redo.is_empty(),
+                    _ => false,
+                };
+                let before = (self.view.revision(), self.view.dirty());
+                let state = &self.model.current;
+                let result = match op {
+                    SetSelection(a, f) => {
+                        self.view
+                            .set_paragraph_selection_bytes(state.byte_at(a), state.byte_at(f));
+                        Ok(())
+                    }
+                    InsertText(text) => {
+                        // Treat each insert as a separate typing gesture. The byte selection
+                        // setter alone does not close a typing group; leave coalescing out of
+                        // this matrix without touching selection or carried formatting.
+                        self.view.session.close_typing();
+                        self.view.insert_text(text).map(|_| ())
+                    }
+                    Backspace => self.view.backspace().map(|_| ()),
+                    ToggleBold => self.view.toggle_bold(),
+                    Undo => self.view.undo(),
+                    Redo => self.view.redo(),
+                };
+                result.unwrap_or_else(|err| panic!("{}: {err}", self.diagnostic()));
+                self.model.apply(op);
+                self.check();
+                if disabled {
+                    let after = (self.view.revision(), self.view.dirty());
+                    assert_eq!(after, before, "disabled undo/redo: {}", self.diagnostic());
+                }
+            }
+        }
+
+        fn probe_edit_rules() {
+            let mut case = Case::new("bold rule probe".into());
+            case.step(SetSelection(0, 1));
+            case.step(ToggleBold);
+            case.step(SetSelection(0, 0));
+            case.step(InsertText("é"));
+            case.assert_bold(&[true, true, false, false, false]); // First run at paragraph start.
+            case.step(SetSelection(2, 2));
+            case.step(InsertText("𝄞"));
+            case.assert_bold(&[true, true, true, false, false, false]); // Bold left, plain right.
+            case.step(SetSelection(4, 4));
+            case.step(Backspace); // Delete plain ß beside bold 𝄞.
+            case.step(InsertText("xy"));
+            case.assert_bold(&[true, true, true, false, false, false, false]);
+            case.step(SetSelection(4, 2)); // Reverse across bold 𝄞 and plain x.
+            case.step(ToggleBold);
+            case.assert_bold(&[true, true, false, false, false, false, false]);
+            case.step(SetSelection(6, 7));
+            case.step(ToggleBold);
+            case.step(SetSelection(7, 4));
+            case.step(ToggleBold);
+            case.assert_bold(&[true, true, false, false, true, true, true]); // Plain first, bold last.
+        }
+
+        #[test]
+        fn seeded_unicode_edits_match_history_model() {
+            probe_edit_rules();
+
+            fn pick(rng: &mut u32, upper: usize) -> usize {
+                // xorshift32; all matrix seeds are nonzero.
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 17;
+                *rng ^= *rng << 5;
+                *rng as usize % upper
+            }
+
+            // Standalone graphemes, no whitespace or AutoCorrect triggers.
+            let inserts = ["ß", "日", "é", "xy", "𝄞"];
+            for seed in 1..=48 {
+                let mut rng = seed;
+                let mut case = Case::new(format!("seed {seed}"));
+                for _ in 0..28 {
+                    let (a, f) = case.model.current.selection;
+                    let positions = case.model.current.chars.len() + 1;
+                    let op = match pick(&mut rng, 7) {
+                        0 => SetSelection(pick(&mut rng, positions), pick(&mut rng, positions)),
+                        1 if a == f => InsertText(inserts[pick(&mut rng, inserts.len())]),
+                        2 if a == f => Backspace,
+                        3 if a != f => ToggleBold,
+                        4 => Undo,
+                        5 => Redo,
+                        _ => {
+                            let anchor = pick(&mut rng, positions);
+                            let focus = if a != f {
+                                anchor
+                            } else {
+                                pick(&mut rng, positions)
+                            };
+                            SetSelection(anchor, focus)
+                        }
+                    };
+                    case.step(op);
+                }
+            }
+        }
+
+        #[test]
+        fn history_round_trip_and_divergent_edit_match_model() {
+            let mut case = Case::new("directed history".into());
+            case.step(SetSelection(2, 0));
+            let origin = case.model.current.clone();
+            case.step(ToggleBold);
+            case.step(SetSelection(2, 2));
+            case.step(InsertText("𝄞"));
+            case.step(SetSelection(4, 4));
+            case.step(Backspace);
+            case.step(SetSelection(3, 1));
+            let final_state = case.model.current.clone();
+            for _ in 0..3 {
+                case.step(Undo);
+            }
+            case.assert_snapshot(&origin);
+            case.step(Undo); // Disabled at the origin.
+            for _ in 0..3 {
+                case.step(Redo);
+            }
+            // The final reversed selection was made after the last edit, before undo.
+            case.assert_snapshot(&final_state);
+            case.step(Redo);
+
+            // Undo the deletion of 日, then branch by inserting é instead. Even after
+            // cycling the new step, redo must never bring back the discarded deletion.
+            case.step(Undo);
+            case.step(SetSelection(2, 2));
+            case.step(InsertText("é"));
+            let branch = case.model.current.clone();
+            assert!(!case.view.can_redo(), "branch: {}", case.diagnostic());
+            case.step(Redo); // Disabled immediately after branching.
+            case.assert_snapshot(&branch);
+            case.step(Undo);
+            case.step(SetSelection(5, 1)); // This selection must survive the next redo/undo.
+            for op in [Redo, Undo, Redo, Redo] {
+                case.step(op);
+            }
+            case.assert_snapshot(&branch);
+        }
+    }
+
     #[test]
     fn format_toggle_pending_and_undo_redo() {
         let mut v = DocumentView::sample();
