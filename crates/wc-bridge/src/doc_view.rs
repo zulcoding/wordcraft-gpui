@@ -38835,27 +38835,39 @@ mod tests {
 
     mod property_history {
         use super::DocumentView;
-        use wordcraft_engine::doc::{Document, Path, StoryRef};
+        use wordcraft_engine::Selection;
+        use wordcraft_engine::doc::{CharProps, Document, Path, Pos, Run, StoryRef};
 
         const START: &str = "aß日b";
 
         #[track_caller]
         fn assert_bold(view: &DocumentView, expected: &[bool], context: &str) {
+            assert_paragraph_bold_maps(view, &[expected], context);
+        }
+
+        #[track_caller]
+        fn assert_paragraph_bold_maps(view: &DocumentView, expected: &[&[bool]], context: &str) {
             let doc = &view.session.doc;
-            let para = doc
-                .para(StoryRef::Body, &Path::top(0))
-                .unwrap_or_else(|| panic!("{context}: missing body paragraph"));
-            let mut actual = Vec::new();
-            let style = para.props.style.as_deref();
-            for (range, props) in para.run_ranges() {
-                let Some(text) = para.text.get(range.clone()) else {
-                    panic!("{context}: invalid UTF-8 run range {range:?}");
-                };
-                let bold = doc.styles.resolve_char(style, props).bold;
-                actual.extend(text.chars().map(|_| bold));
+            let paths = doc.para_paths(StoryRef::Body);
+            assert_eq!(paths.len(), expected.len(), "paragraph count: {context}");
+            for (i, (path, &expected)) in paths.iter().zip(expected).enumerate() {
+                let para = doc
+                    .para(StoryRef::Body, path)
+                    .unwrap_or_else(|| panic!("{context}: missing body paragraph {i}"));
+                let mut actual = Vec::new();
+                let mut covered = 0;
+                let style = para.props.style.as_deref();
+                for (range, props) in para.run_ranges() {
+                    let Some(text) = para.text.get(range.clone()) else {
+                        panic!("{context}: paragraph {i}: invalid UTF-8 run range {range:?}");
+                    };
+                    let bold = doc.styles.resolve_char(style, props).bold;
+                    actual.extend(text.chars().map(|_| bold));
+                    covered = range.end;
+                }
+                assert_eq!(covered, para.text.len(), "{context}: run coverage in {i}");
+                assert_eq!(actual.as_slice(), expected, "{context}: bold map in {i}");
             }
-            // Slice equality also checks character coverage (length).
-            assert_eq!(actual.as_slice(), expected, "bold map: {context}");
         }
 
         #[track_caller]
@@ -39215,6 +39227,153 @@ mod tests {
         }
 
         #[test]
+        fn multi_paragraph_replace_split_join_history_round_trip() {
+            type Body = (&'static str, &'static [&'static [bool]]);
+            const S0: Body = (
+                "aßx\n日yΩ\nz𝄞",
+                &[&[false, true, false], &[true, true, true], &[false, true]],
+            );
+            const S1: Body = ("aé\n𝄞ß𝄞", &[&[false, true], &[true, true, true]]);
+            const S2: Body = ("aé\n𝄞ß\n𝄞", &[&[false, true], &[true, true], &[true]]);
+            const BRANCH: Body = (
+                "aßx\néΩ\nz𝄞",
+                &[&[false, true, false], &[true, true], &[false, true]],
+            );
+
+            #[track_caller]
+            fn assert_state(
+                view: &DocumentView,
+                body: Body,
+                selection: &(Selection, &str),
+                history: (bool, bool),
+                context: &str,
+            ) {
+                assert_eq!(view.body_text(), body.0, "body: {context}");
+                assert_paragraph_bold_maps(view, body.1, context);
+                assert_eq!(view.session.sel, selection.0, "anchor/focus: {context}");
+                assert_eq!(
+                    view.selected_text(),
+                    selection.1,
+                    "selection text: {context}"
+                );
+                assert_eq!(
+                    (view.can_undo(), view.can_redo()),
+                    history,
+                    "(can_undo, can_redo): {context}"
+                );
+            }
+
+            // Set runs before creating the view, so the fixture starts clean with no setup undo.
+            let mut doc = Document::from_text(S0.0);
+            let run = |text: &str, bold| Run {
+                len: text.len(),
+                props: CharProps {
+                    bold,
+                    ..Default::default()
+                },
+            };
+            let runs_by_paragraph = [
+                vec![run("a", None), run("ß", Some(true)), run("x", None)],
+                vec![run("日yΩ", Some(true))],
+                vec![run("z", None), run("𝄞", Some(true))],
+            ];
+            for (i, runs) in runs_by_paragraph.into_iter().enumerate() {
+                doc.para_mut(StoryRef::Body, &Path::top(i)).unwrap().runs = runs;
+            }
+            let mut view = DocumentView::from_document(doc, "multi-paragraph history".into());
+
+            // These are UTF-8 byte offsets within each paragraph: 𝄞 is four bytes,
+            // ß and é are two, and 日 is three. A flat or scalar offset would land elsewhere.
+            let range = |anchor, focus| Selection { anchor, focus };
+            let r = (range(Pos::body(2, 1), Pos::body(0, 1)), "ßx\n日yΩ\nz");
+            let c1 = (Selection::caret(Pos::body(1, 6)), "");
+            let c2 = (Selection::caret(Pos::body(2, 0)), "");
+            view.session.set_selection(r.0.clone());
+            assert_state(&view, S0, &r, (false, false), "initial reversed selection");
+            assert!(!view.dirty());
+
+            // Newline insertion uses plain-text paste: both pieces inherit from ß,
+            // the first selected character, not from the preceding plain a.
+            assert!(view.insert_text("é\n𝄞ß").unwrap());
+            assert_state(&view, S1, &c1, (true, false), "replace");
+            assert!(view.new_paragraph().unwrap());
+            assert_state(&view, S2, &c2, (true, false), "split");
+            assert!(view.backspace().unwrap());
+            assert_state(&view, S1, &c1, (true, false), "join (S3)");
+
+            // Undo captures the selection standing when it leaves each state, not the
+            // original edit's caret. Redo must land on these distinct D selections.
+            let d3 = (range(Pos::body(1, 10), Pos::body(0, 1)), "é\n𝄞ß𝄞");
+            let d2 = (range(Pos::body(2, 4), Pos::body(1, 0)), "𝄞ß\n𝄞");
+            let d1 = (range(Pos::body(0, 0), Pos::body(1, 4)), "aé\n𝄞");
+            view.session.set_selection(d3.0.clone());
+            assert_state(&view, S1, &d3, (true, false), "before undo join");
+            view.undo().unwrap();
+            assert_state(&view, S2, &c2, (true, true), "undo join");
+            view.session.set_selection(d2.0.clone());
+            assert_state(&view, S2, &d2, (true, true), "before undo split");
+            view.undo().unwrap();
+            assert_state(&view, S1, &c1, (true, true), "undo split");
+            view.session.set_selection(d1.0.clone());
+            assert_state(&view, S1, &d1, (true, true), "before undo replace");
+            view.undo().unwrap();
+            assert_state(&view, S0, &r, (false, true), "undo replace");
+
+            // Redo likewise captures the A selections for the next undo, rather than
+            // reusing the initial reversed selection or either edit-time caret.
+            let a0 = (range(Pos::body(1, 4), Pos::body(1, 0)), "日y");
+            let a1 = (range(Pos::body(1, 10), Pos::body(1, 6)), "𝄞");
+            let a2 = (range(Pos::body(0, 3), Pos::body(0, 1)), "é");
+            view.session.set_selection(a0.0.clone());
+            assert_state(&view, S0, &a0, (false, true), "before redo replace");
+            view.redo().unwrap();
+            assert_state(&view, S1, &d1, (true, true), "redo replace");
+            view.session.set_selection(a1.0.clone());
+            assert_state(&view, S1, &a1, (true, true), "before redo split");
+            view.redo().unwrap();
+            assert_state(&view, S2, &d2, (true, true), "redo split");
+            view.session.set_selection(a2.0.clone());
+            assert_state(&view, S2, &a2, (true, true), "before redo join");
+            view.redo().unwrap();
+            assert_state(&view, S1, &d3, (true, false), "redo join");
+
+            let before = (view.revision(), view.dirty());
+            view.redo().unwrap();
+            assert_eq!((view.revision(), view.dirty()), before, "exhausted redo");
+            assert_state(&view, S1, &d3, (true, false), "exhausted redo");
+
+            view.undo().unwrap();
+            assert_state(&view, S2, &a2, (true, true), "undo restores A2");
+            view.undo().unwrap();
+            assert_state(&view, S1, &a1, (true, true), "undo restores A1");
+            view.undo().unwrap();
+            assert_state(&view, S0, &a0, (false, true), "undo restores A0");
+            let before = (view.revision(), view.dirty());
+            view.undo().unwrap();
+            assert_eq!((view.revision(), view.dirty()), before, "exhausted undo");
+            assert_state(&view, S0, &a0, (false, true), "exhausted undo");
+
+            // Replace the restored reversed range. Only this new branch may be redone.
+            let branch_end = (Selection::caret(Pos::body(1, 2)), "");
+            assert!(view.insert_text("é").unwrap());
+            assert_state(&view, BRANCH, &branch_end, (true, false), "branch insert");
+            let before = (view.revision(), view.dirty());
+            view.redo().unwrap();
+            assert_eq!((view.revision(), view.dirty()), before, "discarded redo");
+            assert_state(&view, BRANCH, &branch_end, (true, false), "discarded redo");
+
+            view.undo().unwrap();
+            assert_state(&view, S0, &a0, (false, true), "undo branch");
+            let b0 = (range(Pos::body(2, 5), Pos::body(2, 1)), "𝄞");
+            view.session.set_selection(b0.0.clone());
+            assert_state(&view, S0, &b0, (false, true), "before redo branch");
+            view.redo().unwrap();
+            assert_state(&view, BRANCH, &branch_end, (true, false), "redo branch");
+            view.undo().unwrap();
+            assert_state(&view, S0, &b0, (false, true), "undo restores B0");
+        }
+
+        #[test]
         fn undo_restores_carried_bold_for_divergent_typing() {
             let mut view =
                 DocumentView::from_document(Document::from_text("ßx"), "carried bold".into());
@@ -39237,6 +39396,42 @@ mod tests {
             assert!(view.insert_text("𝄞").unwrap());
             assert_text_and_caret(&view, "𝄞x", 4);
             assert_bold(&view, &[true, false], "divergent insert");
+            assert!(!view.can_redo());
+        }
+
+        #[test]
+        fn carried_bold_anchor_drops_after_selection_move_away_and_back() {
+            let mut view = DocumentView::from_document(
+                Document::from_text("ßx"),
+                "carried bold after selection move".into(),
+            );
+            view.set_paragraph_selection_bytes(0, 2);
+            view.toggle_bold().unwrap();
+            assert_bold(&view, &[true, false], "before backspace");
+            view.set_paragraph_selection_bytes(2, 2);
+            assert!(view.backspace().unwrap());
+            assert_text_and_caret(&view, "x", 0);
+            assert_bold(&view, &[false], "after backspace");
+            assert!(view.insert_text("é").unwrap());
+            assert_text_and_caret(&view, "éx", 2);
+            assert_bold(&view, &[true, false], "first insert");
+
+            view.undo().unwrap();
+            assert_text_and_caret(&view, "x", 0);
+            assert_bold(&view, &[false], "after undo");
+            assert!(view.can_redo());
+            let carried_bold = view.session.waiting().and_then(|props| props.bold);
+            assert_eq!(carried_bold, Some(true), "undo restores the carried bold");
+
+            // Leaving the anchor must discard the restored bold, not just make it
+            // inapplicable until the caret returns. Do not run a command while away.
+            view.set_paragraph_selection_bytes(1, 1);
+            assert_text_and_caret(&view, "x", 1);
+            view.set_paragraph_selection_bytes(0, 0);
+            assert_text_and_caret(&view, "x", 0);
+            assert!(view.insert_text("𝄞").unwrap());
+            assert_text_and_caret(&view, "𝄞x", 4);
+            assert_bold(&view, &[false, false], "insert after caret returns");
             assert!(!view.can_redo());
         }
     }
