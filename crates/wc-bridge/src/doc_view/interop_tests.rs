@@ -280,6 +280,142 @@ fn acceptance_external_libreoffice_multibyte_mixed_bold_round_trips() {
     );
 }
 
+// Batch 585: Writer exported the package and Ben's insertion. Ana's paragraph
+// mark deletion is a single OOXML insertion; see the fixture's provenance.
+#[test]
+fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survives() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libreoffice-tracked-mark.docx");
+    let original = std::fs::read(&fixture).unwrap();
+    let dir = temp_dir("libreoffice-tracked-mark");
+
+    let assert_state = |view: &DocumentView, joined: bool, phase: &str| {
+        let (body, styles): (&str, &[&str]) = if joined {
+            ("Aßx日yΩ\ntail NEW end", &["Heading1", "Normal"])
+        } else {
+            (
+                "Aßx\n日yΩ\ntail NEW end",
+                &["Heading1", "Heading2", "Normal"],
+            )
+        };
+        assert_eq!(view.body_text(), body, "{phase}: body text");
+        let doc = &view.session.doc;
+        assert_eq!(doc.body.len(), styles.len(), "{phase}: paragraph count");
+        assert_eq!(
+            doc.styles.get("Heading1").unwrap().next.as_deref(),
+            Some("BodyText"),
+            "{phase}: imported Heading1 successor ID, not the builtin Normal"
+        );
+        for (idx, &style) in styles.iter().enumerate() {
+            let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+            assert_eq!(
+                para.props.style.as_deref(),
+                Some(style),
+                "{phase}: paragraph {idx} style ID"
+            );
+            let (size, chars) = match style {
+                "Heading1" => (20.0, if joined { 6 } else { 3 }),
+                "Heading2" => (16.0, 3),
+                _ => continue,
+            };
+            let mut covered = 0;
+            for (range, props) in para.run_ranges() {
+                let resolved = doc.styles.resolve_char(para.props.style.as_deref(), props);
+                assert_eq!(
+                    (resolved.size, resolved.bold),
+                    (size, true),
+                    "{phase}: {style} run {range:?}"
+                );
+                covered += para.text[range].chars().count();
+            }
+            assert_eq!(covered, chars, "{phase}: {style} run character coverage");
+        }
+    };
+    let assert_open = |view: &DocumentView, path: &Path, phase: &str| {
+        assert!(!view.dirty(), "{phase}: freshly opened DOCX is clean");
+        assert_eq!(view.format(), Some(DocFormat::Docx), "{phase}: format");
+        assert_eq!(view.path(), Some(path), "{phase}: path");
+        assert!(
+            view.track_changes_enabled(),
+            "{phase}: trackRevisions is on"
+        );
+    };
+
+    let deletion = TrackedChange {
+        kind: TrackedChangeKind::Delete,
+        author: "Ana".into(),
+        date: "2026-12-24T10:00:00Z".into(),
+        text: "\n".into(),
+        description: None,
+        start: Pos::body(0, 4), // Aßx is four UTF-8 bytes.
+        end: Pos::body(1, 0),
+    };
+    let ben_at = |idx| TrackedChange {
+        kind: TrackedChangeKind::Insert,
+        author: "Ben".into(),
+        date: "2026-12-24T11:00:00Z".into(),
+        text: "NEW".into(),
+        description: None,
+        start: Pos::body(idx, 5),
+        end: Pos::body(idx, 8),
+    };
+    for (accept, ben_idx, outcome) in [(true, 1, "accept"), (false, 2, "reject")] {
+        let mut view = DocumentView::open_path(&fixture).unwrap();
+        let phase = &format!("{outcome} / external open");
+        assert_open(&view, &fixture, phase);
+        assert_state(&view, false, phase);
+        assert_eq!(
+            view.tracked_changes(),
+            [deletion.clone(), ben_at(2)],
+            "{phase}: exact pending revisions in reading order"
+        );
+
+        assert!(view.navigate_change(true).unwrap(), "{outcome}: navigate");
+        assert_eq!(
+            view.session.sel,
+            Selection {
+                anchor: deletion.start.clone(),
+                focus: deletion.end.clone(),
+            },
+            "{outcome}: select only the paragraph break"
+        );
+        assert_eq!(
+            view.resolve_change(accept, false).unwrap(),
+            TrackedResolve::Resolved,
+            "{outcome}: resolve only the selected deletion"
+        );
+        // Accept collapses to the join; reject collapses to the end of heading 1.
+        assert_eq!(
+            view.session.sel,
+            Selection::caret(Pos::body(0, 4)),
+            "{outcome}: post-resolve caret without moving to Ben's revision"
+        );
+        assert_state(&view, accept, outcome);
+        assert_eq!(
+            view.tracked_changes(),
+            [ben_at(ben_idx)],
+            "{outcome}: only Ben's insertion remains pending"
+        );
+
+        let target = dir.join(format!("{outcome}.docx"));
+        view.save_to(&target).unwrap();
+        assert!(!view.dirty(), "{outcome}: save-as clears dirty");
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        let phase = &format!("{outcome} / reopen");
+        assert_open(&reopened, &target, phase);
+        assert_state(&reopened, accept, phase);
+        assert_eq!(
+            reopened.tracked_changes(),
+            [ben_at(ben_idx)],
+            "{phase}: only Ben's insertion is still pending"
+        );
+        assert!(
+            std::fs::read(&fixture).unwrap() == original,
+            "{phase}: save-as must not change the external fixture"
+        );
+    }
+}
+
 // Batch 575: the reverse direction. LibreOffice must consume DOCX written by
 // Wordcraft, and the oracle must not share Wordcraft's importer or style resolver.
 #[test]
