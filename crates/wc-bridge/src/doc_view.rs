@@ -38839,6 +38839,31 @@ mod tests {
 
         const START: &str = "aß日b";
 
+        #[track_caller]
+        fn assert_bold(view: &DocumentView, expected: &[bool], context: &str) {
+            let doc = &view.session.doc;
+            let para = doc
+                .para(StoryRef::Body, &Path::top(0))
+                .unwrap_or_else(|| panic!("{context}: missing body paragraph"));
+            let mut actual = Vec::new();
+            let style = para.props.style.as_deref();
+            for (range, props) in para.run_ranges() {
+                let Some(text) = para.text.get(range.clone()) else {
+                    panic!("{context}: invalid UTF-8 run range {range:?}");
+                };
+                let bold = doc.styles.resolve_char(style, props).bold;
+                actual.extend(text.chars().map(|_| bold));
+            }
+            // Slice equality also checks character coverage (length).
+            assert_eq!(actual.as_slice(), expected, "bold map: {context}");
+        }
+
+        #[track_caller]
+        fn assert_text_and_caret(view: &DocumentView, text: &str, byte: usize) {
+            assert_eq!(view.body_text(), text);
+            assert_eq!(view.paragraph_selection_bytes(), (byte, byte));
+        }
+
         #[derive(Clone, Copy, Debug)]
         enum Op {
             SetSelection(usize, usize),
@@ -38968,22 +38993,7 @@ mod tests {
             }
 
             fn assert_bold(&self, expected: &[bool]) {
-                let doc = &self.view.session.doc;
-                let para = doc
-                    .para(StoryRef::Body, &Path::top(0))
-                    .unwrap_or_else(|| panic!("{}: missing body paragraph", self.diagnostic()));
-                let mut actual = Vec::new();
-                let style = para.props.style.as_deref();
-                for (range, props) in para.run_ranges() {
-                    let text = para.text.get(range.clone()).unwrap_or_else(|| {
-                        panic!("{}: invalid UTF-8 run range {range:?}", self.diagnostic())
-                    });
-                    let bold = doc.styles.resolve_char(style, props).bold;
-                    actual.extend(text.chars().map(|_| bold));
-                }
-                // Vector equality also checks character coverage (length).
-                let actual = actual.as_slice();
-                assert_eq!(actual, expected, "bold map: {}", self.diagnostic());
+                assert_bold(&self.view, expected, &self.diagnostic());
             }
 
             fn assert_snapshot(&self, expected: &Snapshot) {
@@ -39011,13 +39021,14 @@ mod tests {
 
             fn step(&mut self, op: Op) {
                 self.trace.push(op);
-                let disabled = match op {
+                let state = &self.model.current;
+                let no_op = match op {
                     Undo => self.model.undo.is_empty(),
                     Redo => self.model.redo.is_empty(),
+                    Backspace => state.selection.0 == state.selection.1 && state.selection.0 == 0,
                     _ => false,
                 };
                 let before = (self.view.revision(), self.view.dirty());
-                let state = &self.model.current;
                 let result = match op {
                     SetSelection(a, f) => {
                         self.view
@@ -39031,7 +39042,9 @@ mod tests {
                         self.view.session.close_typing();
                         self.view.insert_text(text).map(|_| ())
                     }
-                    Backspace => self.view.backspace().map(|_| ()),
+                    Backspace => self.view.backspace().map(|landed| {
+                        assert_eq!(landed, !no_op, "backspace landed: {}", self.diagnostic());
+                    }),
                     ToggleBold => self.view.toggle_bold(),
                     Undo => self.view.undo(),
                     Redo => self.view.redo(),
@@ -39039,9 +39052,9 @@ mod tests {
                 result.unwrap_or_else(|err| panic!("{}: {err}", self.diagnostic()));
                 self.model.apply(op);
                 self.check();
-                if disabled {
+                if no_op {
                     let after = (self.view.revision(), self.view.dirty());
-                    assert_eq!(after, before, "disabled undo/redo: {}", self.diagnostic());
+                    assert_eq!(after, before, "no-op revision/dirty: {}", self.diagnostic());
                 }
             }
         }
@@ -39115,6 +39128,7 @@ mod tests {
         #[test]
         fn history_round_trip_and_divergent_edit_match_model() {
             let mut case = Case::new("directed history".into());
+            case.step(Backspace); // Boundary no-op in a clean document.
             case.step(SetSelection(2, 0));
             let origin = case.model.current.clone();
             case.step(ToggleBold);
@@ -39146,11 +39160,84 @@ mod tests {
             case.step(Redo); // Disabled immediately after branching.
             case.assert_snapshot(&branch);
             case.step(Undo);
+            case.step(SetSelection(0, 0));
+            case.step(Backspace); // Boundary no-op with redo still available.
             case.step(SetSelection(5, 1)); // This selection must survive the next redo/undo.
             for op in [Redo, Undo, Redo, Redo] {
                 case.step(op);
             }
             case.assert_snapshot(&branch);
+        }
+
+        #[test]
+        fn typing_coalesces_until_public_caret_navigation() {
+            let mut view =
+                DocumentView::from_document(Document::from_text(START), "typing groups".into());
+            let type_first_group = |view: &mut DocumentView| {
+                assert!(view.insert_text("é").unwrap());
+                assert!(view.insert_text("𝄞").unwrap());
+                assert!(view.insert_text("日").unwrap());
+                assert_text_and_caret(view, "é𝄞日aß日b", 9);
+            };
+
+            assert_text_and_caret(&view, START, 0);
+            type_first_group(&mut view);
+            view.undo().unwrap();
+            assert_text_and_caret(&view, START, 0);
+            assert!(!view.can_undo() && view.can_redo());
+            view.redo().unwrap();
+            assert_text_and_caret(&view, "é𝄞日aß日b", 9);
+
+            // Undo/redo already close typing. Re-type so navigation sees a live group.
+            view.undo().unwrap();
+            type_first_group(&mut view);
+            view.nav("caret.left", false).unwrap();
+            assert_text_and_caret(&view, "é𝄞日aß日b", 6);
+            assert!(view.insert_text("ß").unwrap());
+            assert!(view.insert_text("é").unwrap());
+            assert_text_and_caret(&view, "é𝄞ßé日aß日b", 10);
+
+            view.undo().unwrap();
+            assert_text_and_caret(&view, "é𝄞日aß日b", 6);
+            view.undo().unwrap();
+            assert_text_and_caret(&view, START, 0);
+            assert!(!view.can_undo() && view.can_redo());
+            view.redo().unwrap();
+            // The second undo captured the caret after navigation, not after typing 日.
+            assert_text_and_caret(&view, "é𝄞日aß日b", 6);
+            view.redo().unwrap();
+            assert_text_and_caret(&view, "é𝄞ßé日aß日b", 10);
+            assert!(!view.can_redo());
+            let before = (view.revision(), view.dirty());
+            view.redo().unwrap();
+            assert_eq!((view.revision(), view.dirty()), before);
+            assert_text_and_caret(&view, "é𝄞ßé日aß日b", 10);
+        }
+
+        #[test]
+        fn undo_restores_carried_bold_for_divergent_typing() {
+            let mut view =
+                DocumentView::from_document(Document::from_text("ßx"), "carried bold".into());
+            view.set_paragraph_selection_bytes(0, 2);
+            view.toggle_bold().unwrap();
+            assert_bold(&view, &[true, false], "before backspace");
+            view.set_paragraph_selection_bytes(2, 2);
+            assert!(view.backspace().unwrap());
+            assert_text_and_caret(&view, "x", 0);
+            assert!(view.insert_text("é").unwrap());
+            assert_text_and_caret(&view, "éx", 2);
+            assert_bold(&view, &[true, false], "first insert");
+
+            // Undo the insert, not Backspace. With only plain x left, the next insert
+            // can be bold only if undo restored the carried formatting at byte zero.
+            view.undo().unwrap();
+            assert_text_and_caret(&view, "x", 0);
+            assert_bold(&view, &[false], "after undo");
+            assert!(view.can_redo());
+            assert!(view.insert_text("𝄞").unwrap());
+            assert_text_and_caret(&view, "𝄞x", 4);
+            assert_bold(&view, &[true, false], "divergent insert");
+            assert!(!view.can_redo());
         }
     }
 
