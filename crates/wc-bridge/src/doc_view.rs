@@ -47512,27 +47512,29 @@ mod tests {
         assert_state(&reopened, "after reopen");
     }
 
-    #[test]
-    fn acceptance_styled_paragraph_split_join_survives_docx_save_reopen() {
+    mod styled_paragraph_fixture {
+        use super::*;
         use wordcraft_engine::doc::{CharProps, Document, ParaProps, Path, Run};
 
-        type CharFormat = Option<(bool, bool, f32)>; // direct bold, italic, scale; None inherits
-        const PLAIN_110: CharFormat = Some((false, false, 110.0));
-        const BOLD_90: CharFormat = Some((true, false, 90.0));
-        const PLAIN_80: CharFormat = Some((false, false, 80.0));
-        const BOLD_ITALIC_85: CharFormat = Some((true, true, 85.0));
+        // Direct bold, italic, and scale; None inherits.
+        pub(super) type CharFormat = Option<(bool, bool, f32)>;
+        pub(super) const PLAIN_110: CharFormat = Some((false, false, 110.0));
+        pub(super) const BOLD_90: CharFormat = Some((true, false, 90.0));
+        pub(super) const PLAIN_80: CharFormat = Some((false, false, 80.0));
+        pub(super) const BOLD_ITALIC_85: CharFormat = Some((true, true, 85.0));
         const ITALIC_105: CharFormat = Some((false, true, 105.0));
         const BOLD_95: CharFormat = Some((true, false, 95.0));
         const BOLD_ITALIC_115: CharFormat = Some((true, true, 115.0));
 
         #[derive(Clone, Copy)]
-        struct ParaSpec {
-            text: &'static str,
-            style: &'static str,
-            size: f32,
-            space_after: Option<f32>,
-            chars: &'static [CharFormat],
-            mark: CharFormat,
+        pub(super) struct ParaSpec {
+            pub(super) text: &'static str,
+            pub(super) style: &'static str,
+            pub(super) size: f32,
+            pub(super) space_after: Option<f32>,
+            pub(super) chars: &'static [CharFormat],
+            pub(super) mark: CharFormat,
+            pub(super) mark_deleted: bool,
         }
 
         impl ParaSpec {
@@ -47555,7 +47557,7 @@ mod tests {
         }
 
         #[track_caller]
-        fn assert_state(view: &DocumentView, expected: &[ParaSpec], phase: &str) {
+        pub(super) fn assert_styled_state(view: &DocumentView, expected: &[ParaSpec], phase: &str) {
             let doc = &view.session.doc;
             let texts: Vec<_> = expected.iter().map(|p| p.text).collect();
             assert_eq!(view.body_text(), texts.join("\n"), "{phase}: body text");
@@ -47585,7 +47587,20 @@ mod tests {
                 let expected_format = |format: CharFormat| {
                     ("Inter", spec.size, format.unwrap_or((false, false, 100.0)))
                 };
-                assert_eq!(para.mark, direct_char(spec.mark), "{context}: direct mark");
+                // The file may remap revision indices; the reviewing list checks identity.
+                assert_eq!(
+                    para.mark.del.is_some(),
+                    spec.mark_deleted,
+                    "{context}: mark deletion"
+                );
+                assert_eq!(
+                    para.mark,
+                    CharProps {
+                        del: para.mark.del,
+                        ..direct_char(spec.mark)
+                    },
+                    "{context}: direct mark"
+                );
                 let (font, size, mark) = resolve(&para.mark);
                 assert_eq!(
                     (font.as_str(), size, mark),
@@ -47627,22 +47642,65 @@ mod tests {
             }
         }
 
-        let heading1 = ParaSpec {
+        pub(super) const HEADING1: ParaSpec = ParaSpec {
             text: "Aßx",
             style: "Heading1",
             size: 20.0,
             space_after: Some(7.0),
             chars: &[PLAIN_110, BOLD_90, BOLD_ITALIC_85],
             mark: Some((true, true, 120.0)),
+            mark_deleted: false,
         };
-        let heading2 = ParaSpec {
+        pub(super) const HEADING2: ParaSpec = ParaSpec {
             text: "日yΩ",
             style: "Heading2",
             size: 16.0,
             space_after: Some(13.0),
             chars: &[ITALIC_105, BOLD_95, BOLD_ITALIC_115],
             mark: Some((false, true, 90.0)),
+            mark_deleted: false,
         };
+        pub(super) const JOINED_HEADINGS: ParaSpec = ParaSpec {
+            text: "Aßx日yΩ",
+            chars: &[
+                PLAIN_110,
+                BOLD_90,
+                BOLD_ITALIC_85,
+                ITALIC_105,
+                BOLD_95,
+                BOLD_ITALIC_115,
+            ],
+            ..HEADING1
+        };
+
+        pub(super) fn styled_view(initial: &[ParaSpec], name: &str) -> DocumentView {
+            // Set direct formatting on the document so it starts with no setup undo.
+            let texts: Vec<_> = initial.iter().map(|p| p.text).collect();
+            let mut doc = Document::from_text(&texts.join("\n"));
+            for (idx, spec) in initial.iter().enumerate() {
+                let para = doc.para_mut(StoryRef::Body, &Path::top(idx)).unwrap();
+                para.props = spec.direct_props();
+                para.mark = direct_char(spec.mark);
+                para.runs = spec
+                    .text
+                    .chars()
+                    .zip(spec.chars.iter().copied())
+                    .map(|(ch, format)| Run {
+                        len: ch.len_utf8(),
+                        props: direct_char(format),
+                    })
+                    .collect();
+            }
+            DocumentView::from_document(doc, name.into())
+        }
+    }
+
+    #[test]
+    fn acceptance_styled_paragraph_split_join_survives_docx_save_reopen() {
+        use styled_paragraph_fixture::*;
+
+        let heading1 = HEADING1;
+        let heading2 = HEADING2;
         let normal = ParaSpec {
             text: "z𝄞q",
             style: "Normal",
@@ -47650,27 +47708,11 @@ mod tests {
             space_after: None,
             chars: &[PLAIN_110, BOLD_90, PLAIN_80],
             mark: Some((true, false, 80.0)),
+            mark_deleted: false,
         };
         let initial = [heading1, heading2, normal];
-
-        // Set direct formatting on the document so it starts with no setup undo.
-        let mut doc = Document::from_text("Aßx\n日yΩ\nz𝄞q");
-        for (idx, spec) in initial.iter().enumerate() {
-            let para = doc.para_mut(StoryRef::Body, &Path::top(idx)).unwrap();
-            para.props = spec.direct_props();
-            para.mark = direct_char(spec.mark);
-            para.runs = spec
-                .text
-                .chars()
-                .zip(spec.chars.iter().copied())
-                .map(|(ch, format)| Run {
-                    len: ch.len_utf8(),
-                    props: direct_char(format),
-                })
-                .collect();
-        }
-        let mut view = DocumentView::from_document(doc, "styled split/join".into());
-        assert_state(&view, &initial, "initial");
+        let mut view = styled_view(&initial, "styled split/join");
+        assert_styled_state(&view, &initial, "initial");
         assert!(!view.dirty());
         assert!(!view.can_undo() && !view.can_redo());
         assert_eq!(view.session.sel, Selection::caret(Pos::body(0, 0)));
@@ -47681,27 +47723,12 @@ mod tests {
         let heading_end = Selection::caret(Pos::body(0, heading1.text.len()));
         view.session.set_selection(tail_start.clone());
         assert!(view.backspace().unwrap());
-        let joined = [
-            ParaSpec {
-                text: "Aßx日yΩ",
-                chars: &[
-                    PLAIN_110,
-                    BOLD_90,
-                    BOLD_ITALIC_85,
-                    ITALIC_105,
-                    BOLD_95,
-                    BOLD_ITALIC_115,
-                ],
-                ..heading1
-            },
-            normal,
-        ];
-        assert_state(&view, &joined, "mixed-style join");
+        assert_styled_state(&view, &[JOINED_HEADINGS, normal], "mixed-style join");
         assert_eq!(view.session.sel, heading_end);
         assert!(view.dirty());
 
         view.undo().unwrap();
-        assert_state(&view, &initial, "undo mixed-style join");
+        assert_styled_state(&view, &initial, "undo mixed-style join");
         assert_eq!(view.session.sel, tail_start);
         assert!(!view.can_undo() && view.can_redo());
         assert!(view.dirty(), "undo does not clear the engine's dirty flag");
@@ -47726,12 +47753,12 @@ mod tests {
             heading2,
             normal,
         ];
-        assert_state(&view, &heading_split, "heading split");
+        assert_styled_state(&view, &heading_split, "heading split");
         assert_eq!(view.session.sel, Selection::caret(Pos::body(1, 0)));
 
         // Backspace joins at the break, discarding the tail mark, not the head mark.
         assert!(view.backspace().unwrap());
-        assert_state(&view, &initial, "heading join");
+        assert_styled_state(&view, &initial, "heading join");
         assert_eq!(view.session.sel, Selection::caret(Pos::body(0, 3)));
 
         // Split after z𝄞 (5 bytes) and leave the separate normal paragraphs in the file.
@@ -47753,7 +47780,7 @@ mod tests {
                 ..normal
             },
         ];
-        assert_state(&view, &normal_split, "normal split");
+        assert_styled_state(&view, &normal_split, "normal split");
         assert_eq!(view.session.sel, Selection::caret(Pos::body(3, 0)));
 
         // Unlike the mid-heading split, Enter at the end takes the next style
@@ -47774,7 +47801,7 @@ mod tests {
             normal_split[2],
             normal_split[3],
         ];
-        assert_state(&view, &next_style, "heading end Enter");
+        assert_styled_state(&view, &next_style, "heading end Enter");
         assert_eq!(view.session.sel, Selection::caret(Pos::body(1, 0)));
         assert!(view.dirty());
 
@@ -47789,7 +47816,7 @@ mod tests {
                 Selection::caret(Pos::body(0, 0)),
                 "{phase}: caret"
             );
-            assert_state(view, expected, phase);
+            assert_styled_state(view, expected, phase);
         };
         view.save_to(&target).unwrap();
         assert!(!view.dirty(), "save with empty Normal clears dirty");
@@ -47808,7 +47835,7 @@ mod tests {
             chars: &[None, None],
             ..empty_normal
         };
-        assert_state(&reopened, &next_style, "type into reopened Normal");
+        assert_styled_state(&reopened, &next_style, "type into reopened Normal");
         assert_eq!(reopened.session.sel, Selection::caret(Pos::body(1, 6)));
         assert!(reopened.dirty());
 
@@ -47816,6 +47843,94 @@ mod tests {
         assert!(!reopened.dirty(), "save with typed Normal clears dirty");
         let reopened = DocumentView::open_path(&target).unwrap();
         assert_reopened(&reopened, &next_style, "reopen with typed Normal");
+    }
+
+    #[test]
+    fn acceptance_tracked_paragraph_mark_deletion_survives_docx_save_reopen() {
+        use styled_paragraph_fixture::*;
+
+        let initial = [HEADING1, HEADING2];
+        let pending = [
+            ParaSpec {
+                mark_deleted: true,
+                ..HEADING1
+            },
+            HEADING2,
+        ];
+        let mut view = styled_view(&initial, "tracked paragraph mark");
+        view.session.author = "Ana".into();
+        assert_styled_state(&view, &initial, "initial");
+        assert!(!view.track_changes_enabled());
+        assert!(view.tracked_changes().is_empty());
+        assert!(view.set_track_changes(true).unwrap());
+
+        let head_end = Pos::body(0, HEADING1.text.len());
+        let tail_start = Pos::body(1, 0);
+        view.session
+            .set_selection(Selection::caret(tail_start.clone()));
+        assert!(view.backspace().unwrap());
+        assert_eq!(view.session.sel, Selection::caret(head_end.clone()));
+        assert_styled_state(&view, &pending, "pending before save");
+        let changes = view.tracked_changes();
+        let [deletion] = changes.as_slice() else {
+            panic!("expected just the paragraph-mark deletion, got {changes:?}");
+        };
+        assert_eq!(deletion.kind, TrackedChangeKind::Delete);
+        assert_eq!(deletion.author, "Ana");
+        // review.changes copies the range between the two paragraphs as plain text.
+        assert_eq!(deletion.text, "\n");
+        assert_eq!(deletion.description, None);
+        assert!(!deletion.date.is_empty());
+        assert_eq!(deletion.start, head_end);
+        assert_eq!(deletion.end, tail_start);
+
+        let dir = super::test_support::temp_dir("tracked-paragraph-mark-accept");
+        let target = dir.join("tracked.docx");
+        view.save_to(&target).unwrap();
+
+        // Both outcomes start from a fresh open of the same unresolved file.
+        let joined = [JOINED_HEADINGS];
+        for (accept, expected, phase) in [
+            (true, joined.as_slice(), "accept"),
+            (false, initial.as_slice(), "reject"),
+        ] {
+            let mut reopened = DocumentView::open_path(&target).unwrap();
+            assert!(!reopened.dirty(), "{phase}: reopen starts clean");
+            assert!(reopened.track_changes_enabled(), "{phase}: tracking saved");
+            assert_eq!(
+                reopened.tracked_changes(),
+                changes,
+                "{phase}: all deletion fields survive reopen"
+            );
+            assert_styled_state(&reopened, &pending, phase);
+            assert_eq!(
+                reopened
+                    .session
+                    .doc
+                    .styles
+                    .get(HEADING1.style)
+                    .and_then(|style| style.next.as_deref()),
+                Some("Normal"),
+                "{phase}: Heading 1's next style survives reopen"
+            );
+
+            assert!(reopened.navigate_change(true).unwrap());
+            assert_eq!(
+                reopened.session.sel.ordered(),
+                (head_end.clone(), tail_start.clone()),
+                "{phase}: selected only the paragraph mark"
+            );
+            assert_eq!(
+                reopened.resolve_change(accept, false).unwrap(),
+                TrackedResolve::Resolved,
+                "{phase}: resolved the selected deletion"
+            );
+            assert!(
+                reopened.tracked_changes().is_empty(),
+                "{phase}: no changes left"
+            );
+            assert_styled_state(&reopened, expected, phase);
+        }
     }
 
     #[test]
