@@ -280,8 +280,8 @@ fn acceptance_external_libreoffice_multibyte_mixed_bold_round_trips() {
     );
 }
 
-// Batch 585: Writer exported the package and Ben's insertion. Ana's paragraph
-// mark deletion is a single OOXML insertion; see the fixture's provenance.
+// Batches 585–586: Writer exported the package and Ben's insertion. Ana's
+// paragraph mark deletion is a single OOXML insertion; see the fixture's provenance.
 #[test]
 fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survives() {
     let fixture =
@@ -379,11 +379,13 @@ fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survive
             },
             "{outcome}: select only the paragraph break"
         );
+        assert!(!view.dirty(), "{outcome}: navigating to Ana stays clean");
         assert_eq!(
             view.resolve_change(accept, false).unwrap(),
             TrackedResolve::Resolved,
             "{outcome}: resolve only the selected deletion"
         );
+        assert!(view.dirty(), "{outcome}: resolving Ana marks dirty");
         // Accept collapses to the join; reject collapses to the end of heading 1.
         assert_eq!(
             view.session.sel,
@@ -404,11 +406,50 @@ fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survive
         let phase = &format!("{outcome} / reopen");
         assert_open(&reopened, &target, phase);
         assert_state(&reopened, accept, phase);
+        let ben = ben_at(ben_idx);
         assert_eq!(
             reopened.tracked_changes(),
-            [ben_at(ben_idx)],
+            [ben.clone()],
             "{phase}: only Ben's insertion is still pending"
         );
+        assert!(reopened.navigate_change(true).unwrap(), "{phase}: navigate");
+        assert_eq!(
+            reopened.session.sel,
+            Selection {
+                anchor: ben.start,
+                focus: ben.end,
+            },
+            "{phase}: select only Ben's insertion"
+        );
+        assert!(!reopened.dirty(), "{phase}: navigating to Ben stays clean");
+        assert_eq!(
+            reopened.resolve_change(accept, false).unwrap(),
+            TrackedResolve::Resolved,
+            "{outcome}: resolve Ben's insertion"
+        );
+        assert!(reopened.dirty(), "{outcome}: resolving Ben marks dirty");
+        assert!(
+            reopened.tracked_changes().is_empty(),
+            "{outcome}: no revisions remain after resolving Ben"
+        );
+        let final_body = if accept {
+            "Aßx日yΩ\ntail NEW end"
+        } else {
+            "Aßx\n日yΩ\ntail  end"
+        };
+        assert_eq!(reopened.body_text(), final_body, "{outcome}: resolved body");
+
+        let final_target = dir.join(format!("{outcome}-ben-resolved.docx"));
+        reopened.save_to(&final_target).unwrap();
+        assert!(!reopened.dirty(), "{outcome}: second save-as clears dirty");
+        let final_view = DocumentView::open_path(&final_target).unwrap();
+        let phase = &format!("{outcome} / final reopen");
+        assert_open(&final_view, &final_target, phase);
+        assert!(
+            final_view.tracked_changes().is_empty(),
+            "{phase}: no revisions after reopen"
+        );
+        assert_eq!(final_view.body_text(), final_body, "{phase}: body text");
         assert!(
             std::fs::read(&fixture).unwrap() == original,
             "{phase}: save-as must not change the external fixture"
