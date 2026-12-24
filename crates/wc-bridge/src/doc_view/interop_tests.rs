@@ -408,8 +408,8 @@ fn acceptance_external_tracked_paragraph_mark_deletion_neighbor_revision_survive
         assert_state(&reopened, accept, phase);
         let ben = ben_at(ben_idx);
         assert_eq!(
-            reopened.tracked_changes(),
-            [ben.clone()],
+            reopened.tracked_changes().as_slice(),
+            std::slice::from_ref(&ben),
             "{phase}: only Ben's insertion is still pending"
         );
         assert!(reopened.navigate_change(true).unwrap(), "{phase}: navigate");
