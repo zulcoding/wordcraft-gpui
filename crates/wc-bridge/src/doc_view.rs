@@ -39231,13 +39231,13 @@ mod tests {
             type Body = (&'static str, &'static [&'static [bool]]);
             const S0: Body = (
                 "aßx\n日yΩ\nz𝄞",
-                &[&[false, true, false], &[true, true, true], &[false, true]],
+                &[&[false, true, false], &[true, true, true], &[false, false]],
             );
-            const S1: Body = ("aé\n𝄞ß𝄞", &[&[false, true], &[true, true, true]]);
-            const S2: Body = ("aé\n𝄞ß\n𝄞", &[&[false, true], &[true, true], &[true]]);
+            const S1: Body = ("aé\n𝄞ß𝄞", &[&[false, true], &[true, true, false]]);
+            const S2: Body = ("aé\n𝄞ß\n𝄞", &[&[false, true], &[true, true], &[false]]);
             const BRANCH: Body = (
                 "aßx\néΩ\nz𝄞",
-                &[&[false, true, false], &[true, true], &[false, true]],
+                &[&[false, true, false], &[true, true], &[false, false]],
             );
 
             #[track_caller]
@@ -39275,7 +39275,7 @@ mod tests {
             let runs_by_paragraph = [
                 vec![run("a", None), run("ß", Some(true)), run("x", None)],
                 vec![run("日yΩ", Some(true))],
-                vec![run("z", None), run("𝄞", Some(true))],
+                vec![run("z", None), run("𝄞", Some(false))],
             ];
             for (i, runs) in runs_by_paragraph.into_iter().enumerate() {
                 doc.para_mut(StoryRef::Body, &Path::top(i)).unwrap().runs = runs;
@@ -39292,10 +39292,11 @@ mod tests {
             assert_state(&view, S0, &r, (false, false), "initial reversed selection");
             assert!(!view.dirty());
 
-            // Newline insertion uses plain-text paste: both pieces inherit from ß,
-            // the first selected character, not from the preceding plain a.
+            // Both pasted pieces inherit from ß, the first selected character,
+            // not the plain a before it or the plain 𝄞 at the reversed anchor.
             assert!(view.insert_text("é\n𝄞ß").unwrap());
             assert_state(&view, S1, &c1, (true, false), "replace");
+            // The retained 𝄞 stays plain even though the split point is bold.
             assert!(view.new_paragraph().unwrap());
             assert_state(&view, S2, &c2, (true, false), "split");
             assert!(view.backspace().unwrap());
@@ -39337,9 +39338,13 @@ mod tests {
             view.redo().unwrap();
             assert_state(&view, S1, &d3, (true, false), "redo join");
 
-            let before = (view.revision(), view.dirty());
+            let before = (view.revision(), view.content_revision(), view.dirty());
             view.redo().unwrap();
-            assert_eq!((view.revision(), view.dirty()), before, "exhausted redo");
+            assert_eq!(
+                (view.revision(), view.content_revision(), view.dirty()),
+                before,
+                "exhausted redo"
+            );
             assert_state(&view, S1, &d3, (true, false), "exhausted redo");
 
             view.undo().unwrap();
@@ -39348,18 +39353,26 @@ mod tests {
             assert_state(&view, S1, &a1, (true, true), "undo restores A1");
             view.undo().unwrap();
             assert_state(&view, S0, &a0, (false, true), "undo restores A0");
-            let before = (view.revision(), view.dirty());
+            let before = (view.revision(), view.content_revision(), view.dirty());
             view.undo().unwrap();
-            assert_eq!((view.revision(), view.dirty()), before, "exhausted undo");
+            assert_eq!(
+                (view.revision(), view.content_revision(), view.dirty()),
+                before,
+                "exhausted undo"
+            );
             assert_state(&view, S0, &a0, (false, true), "exhausted undo");
 
             // Replace the restored reversed range. Only this new branch may be redone.
             let branch_end = (Selection::caret(Pos::body(1, 2)), "");
             assert!(view.insert_text("é").unwrap());
             assert_state(&view, BRANCH, &branch_end, (true, false), "branch insert");
-            let before = (view.revision(), view.dirty());
+            let before = (view.revision(), view.content_revision(), view.dirty());
             view.redo().unwrap();
-            assert_eq!((view.revision(), view.dirty()), before, "discarded redo");
+            assert_eq!(
+                (view.revision(), view.content_revision(), view.dirty()),
+                before,
+                "discarded redo"
+            );
             assert_state(&view, BRANCH, &branch_end, (true, false), "discarded redo");
 
             view.undo().unwrap();
@@ -47497,6 +47510,199 @@ mod tests {
 
         let reopened = DocumentView::open_path(&target).unwrap();
         assert_state(&reopened, "after reopen");
+    }
+
+    #[test]
+    fn acceptance_styled_paragraph_split_join_survives_docx_save_reopen() {
+        use wordcraft_engine::doc::{CharProps, Document, Path, Run};
+
+        type CharFormat = (bool, bool, f32); // bold, italic, scale
+        const PLAIN_110: CharFormat = (false, false, 110.0);
+        const BOLD_90: CharFormat = (true, false, 90.0);
+        const PLAIN_80: CharFormat = (false, false, 80.0);
+
+        #[derive(Clone, Copy)]
+        struct ParaSpec {
+            text: &'static str,
+            style: &'static str,
+            size: f32,
+            chars: &'static [CharFormat],
+            mark: CharFormat,
+        }
+
+        #[track_caller]
+        fn assert_state(view: &DocumentView, expected: &[ParaSpec], phase: &str) {
+            let doc = &view.session.doc;
+            let texts: Vec<_> = expected.iter().map(|p| p.text).collect();
+            assert_eq!(view.body_text(), texts.join("\n"), "{phase}: body text");
+            assert_eq!(doc.body.len(), expected.len(), "{phase}: paragraph count");
+            for (idx, spec) in expected.iter().enumerate() {
+                let context = format!("{phase}: paragraph {idx}");
+                let Some(para) = doc.para_at(&Pos::body(idx, 0)) else {
+                    panic!("{context}: missing paragraph");
+                };
+                assert_eq!(para.text, spec.text, "{context}: text");
+                let style = para.props.style.as_deref();
+                assert_eq!(
+                    doc.styles.resolve_para(&para.props).style,
+                    spec.style,
+                    "{context}: resolved style"
+                );
+                if spec.style != "Normal" {
+                    assert_eq!(style, Some(spec.style), "{context}: raw style");
+                }
+
+                let resolve = |props: &CharProps| {
+                    let c = doc.styles.resolve_char(style, props);
+                    (c.font, c.size, (c.bold, c.italic, c.scale))
+                };
+                let (font, size, mark) = resolve(&para.mark);
+                assert_eq!(
+                    (font.as_str(), size, mark),
+                    ("Inter", spec.size, spec.mark),
+                    "{context}: mark"
+                );
+
+                // Check every character regardless of run splits or merges.
+                let mut actual = Vec::new();
+                let mut covered = 0;
+                for (range, props) in para.run_ranges() {
+                    assert_eq!(
+                        range.start, covered,
+                        "{context}: noncontiguous run {range:?}"
+                    );
+                    let Some(text) = para.text.get(range.clone()) else {
+                        panic!("{context}: invalid UTF-8 run range {range:?}");
+                    };
+                    let (font, size, format) = resolve(props);
+                    assert_eq!(
+                        (font.as_str(), size),
+                        ("Inter", spec.size),
+                        "{context}: run {range:?} font/size"
+                    );
+                    actual.extend(text.chars().map(|_| format));
+                    covered = range.end;
+                }
+                assert_eq!(covered, para.text.len(), "{context}: run coverage");
+                assert_eq!(
+                    actual.as_slice(),
+                    spec.chars,
+                    "{context}: character formats"
+                );
+            }
+        }
+
+        let heading1 = ParaSpec {
+            text: "Aßx",
+            style: "Heading1",
+            size: 20.0,
+            chars: &[PLAIN_110, BOLD_90, PLAIN_80],
+            mark: (true, true, 120.0),
+        };
+        let heading2 = ParaSpec {
+            text: "日yΩ",
+            style: "Heading2",
+            size: 16.0,
+            chars: &[(false, true, 110.0), BOLD_90, BOLD_90],
+            mark: (false, true, 90.0),
+        };
+        let normal = ParaSpec {
+            text: "z𝄞q",
+            style: "Normal",
+            size: 12.0,
+            chars: &[PLAIN_110, BOLD_90, PLAIN_80],
+            mark: (true, false, 80.0),
+        };
+        let initial = [heading1, heading2, normal];
+
+        // Set direct formatting on the document so it starts with no setup undo.
+        let mut doc = Document::from_text("Aßx\n日yΩ\nz𝄞q");
+        let props = |(bold, italic, scale): CharFormat| CharProps {
+            bold: Some(bold),
+            italic: Some(italic),
+            scale: Some(scale),
+            ..Default::default()
+        };
+        for (idx, spec) in initial.iter().enumerate() {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(idx)).unwrap();
+            para.props.style = Some(spec.style.into());
+            para.mark = props(spec.mark);
+            para.runs = spec
+                .text
+                .chars()
+                .zip(spec.chars.iter().copied())
+                .map(|(ch, format)| Run {
+                    len: ch.len_utf8(),
+                    props: props(format),
+                })
+                .collect();
+        }
+        let mut view = DocumentView::from_document(doc, "styled split/join".into());
+        assert_state(&view, &initial, "initial");
+        assert!(!view.dirty());
+        assert!(!view.can_undo() && !view.can_redo());
+
+        // Split after Aß (3 bytes). The new mark carries ß's format, not the original
+        // mark's or x's; the retained x keeps its own plain format.
+        view.session
+            .set_selection(Selection::caret(Pos::body(0, 3)));
+        assert!(view.new_paragraph().unwrap());
+        let heading_split = [
+            ParaSpec {
+                text: "Aß",
+                chars: &[PLAIN_110, BOLD_90],
+                ..heading1
+            },
+            ParaSpec {
+                text: "x",
+                chars: &[PLAIN_80],
+                mark: BOLD_90,
+                ..heading1
+            },
+            heading2,
+            normal,
+        ];
+        assert_state(&view, &heading_split, "heading split");
+        assert_eq!(view.session.sel, Selection::caret(Pos::body(1, 0)));
+
+        // Backspace joins at the break, discarding the tail mark, not the head mark.
+        assert!(view.backspace().unwrap());
+        assert_state(&view, &initial, "heading join");
+        assert_eq!(view.session.sel, Selection::caret(Pos::body(0, 3)));
+
+        // Split after z𝄞 (5 bytes) and leave the separate normal paragraphs in the file.
+        view.session
+            .set_selection(Selection::caret(Pos::body(2, 5)));
+        assert!(view.new_paragraph().unwrap());
+        let final_state = [
+            heading1,
+            heading2,
+            ParaSpec {
+                text: "z𝄞",
+                chars: &[PLAIN_110, BOLD_90],
+                ..normal
+            },
+            ParaSpec {
+                text: "q",
+                chars: &[PLAIN_80],
+                mark: BOLD_90,
+                ..normal
+            },
+        ];
+        assert_state(&view, &final_state, "normal split");
+        assert_eq!(view.session.sel, Selection::caret(Pos::body(3, 0)));
+        assert!(view.dirty());
+
+        let dir = super::test_support::temp_dir("styled-split-join-accept");
+        let target = dir.join("styled.docx");
+        view.save_to(&target).unwrap();
+        assert!(!view.dirty(), "save clears dirty");
+
+        let reopened = DocumentView::open_path(&target).unwrap();
+        assert!(!reopened.dirty(), "reopen starts clean");
+        assert_eq!(reopened.format(), Some(DocFormat::Docx));
+        assert_eq!(reopened.path(), Some(target.as_path()));
+        assert_state(&reopened, &final_state, "after reopen");
     }
 
     #[test]
