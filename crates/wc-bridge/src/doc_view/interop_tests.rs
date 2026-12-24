@@ -687,6 +687,7 @@ fn lo_guard_heading_oracle() {
             <w:r><w:rPr><w:b/></w:rPr><w:t>e</w:t></w:r>
             <w:r><w:rPr><w:b/></w:rPr><w:t/></w:r>
             <w:r><w:rPr><w:rStyle w:val="Strong"/></w:rPr><w:t>f</w:t></w:r>
+            <w:r><w:t>g</w:t></w:r>
         </w:p>
     </w:body></w:document>"#;
     let scanned = lo_scan_document(document, styles).unwrap();
@@ -703,7 +704,7 @@ fn lo_guard_heading_oracle() {
     );
     assert_eq!(
         scanned.paragraphs[1].direct_bold,
-        [Some(true), None],
+        [Some(true), None, None],
         "direct bold excludes empty runs and character-style bold"
     );
     let actual: Vec<_> = scanned
@@ -721,6 +722,7 @@ fn lo_guard_heading_oracle() {
             (Some(60), Some("555555"), Some("Para"), Some(true)),
             (Some(20), Some("111111"), Some("Default"), Some(true)),
             (Some(20), Some("111111"), Some("Default"), Some(true)),
+            (Some(20), Some("111111"), Some("Default"), None),
         ]
     );
     let invalid = styled_run(r#"<w:sz w:val="oops"/>"#);
