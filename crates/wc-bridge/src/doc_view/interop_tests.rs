@@ -455,6 +455,11 @@ fn acceptance_libreoffice_consumes_wordcraft_heading1_inherited_formatting() {
             text.chars().count(),
             "{style} run coverage\n{diagnostics}"
         );
+        assert_eq!(
+            para.direct_bold.len(),
+            para.chars.len(),
+            "{style} direct bold coverage\n{diagnostics}"
+        );
     }
 
     let style = scanned
@@ -483,6 +488,11 @@ fn acceptance_libreoffice_consumes_wordcraft_heading1_inherited_formatting() {
         Some(40),
         "Heading1 style size\n{diagnostics}"
     );
+    assert_eq!(
+        style.props.font,
+        Some("Inter"),
+        "Heading1 style font\n{diagnostics}"
+    );
     assert!(
         style
             .props
@@ -498,11 +508,17 @@ fn acceptance_libreoffice_consumes_wordcraft_heading1_inherited_formatting() {
 
     let bold_start = PREFIX.chars().count();
     let bold_range = bold_start..bold_start + BOLD.chars().count();
-    for (idx, props) in heading.chars.iter().enumerate() {
+    for (idx, (props, &direct_bold)) in heading.chars.iter().zip(&heading.direct_bold).enumerate() {
+        let is_bold = bold_range.contains(&idx);
         assert_eq!(
             (props.size, props.font, props.bold.unwrap_or(false)),
-            (Some(40), Some("Inter"), bold_range.contains(&idx)),
+            (Some(40), Some("Inter"), is_bold),
             "Heading1 size/font/bold at character {idx}\n{diagnostics}"
+        );
+        assert_eq!(
+            direct_bold,
+            is_bold.then_some(true),
+            "Heading1 direct bold at character {idx}\n{diagnostics}"
         );
         assert!(
             props
@@ -512,12 +528,16 @@ fn acceptance_libreoffice_consumes_wordcraft_heading1_inherited_formatting() {
             props.color
         );
     }
-    for (idx, props) in plain.chars.iter().enumerate() {
+    for (idx, (props, &direct_bold)) in plain.chars.iter().zip(&plain.direct_bold).enumerate() {
         // Writer 24.2 explicitly emits automatic color on Normal.
         assert_eq!(
             (props.size, props.color, props.bold.unwrap_or(false)),
             (Some(24), Some("auto"), false),
             "Normal size/color/bold at character {idx}\n{diagnostics}"
+        );
+        assert_eq!(
+            direct_bold, None,
+            "Normal direct bold at character {idx}\n{diagnostics}"
         );
     }
 }
@@ -569,6 +589,7 @@ fn lo_guard_heading_oracle() {
             <w:sz w:val="40"/><w:color w:val="333333"/><w:rFonts w:ascii="Char"/>
         </w:rPr></w:style>
         <w:style w:styleId="ColorOnly"><w:rPr><w:color w:val="555555"/></w:rPr></w:style>
+        <w:style w:type="character" w:styleId="Strong"><w:rPr><w:b/></w:rPr></w:style>
     </w:styles>"#;
     let document = r#"<w:document><w:body>
         <w:p><w:pPr><w:pStyle w:val="Derived"/></w:pPr>
@@ -578,11 +599,25 @@ fn lo_guard_heading_oracle() {
             <w:r><w:rPr><w:rStyle w:val="Char"/><w:b/></w:rPr><w:t>b</w:t></w:r>
             <w:r><w:rPr><w:b w:val="0"/><w:vanish w:val="0"/><w:webHidden w:val="0"/></w:rPr><w:t>c</w:t></w:r>
             <w:r><w:rPr><w:rStyle w:val="ColorOnly"/><w:sz w:val="60"/></w:rPr><w:t>d</w:t></w:r>
-        </w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>e</w:t></w:r></w:p>
+        </w:p><w:p>
+            <w:r><w:rPr><w:b/></w:rPr><w:t>e</w:t></w:r>
+            <w:r><w:rPr><w:b/></w:rPr><w:t/></w:r>
+            <w:r><w:rPr><w:rStyle w:val="Strong"/></w:rPr><w:t>f</w:t></w:r>
+        </w:p>
     </w:body></w:document>"#;
     let scanned = lo_scan_document(document, styles).unwrap();
     assert!(scanned.paragraphs[0].has_run_typography);
     assert!(!scanned.paragraphs[1].has_run_typography);
+    assert_eq!(
+        scanned.paragraphs[0].direct_bold,
+        [None, Some(true), Some(false), None],
+        "paragraph-style bold is not direct; direct bold-off is explicit"
+    );
+    assert_eq!(
+        scanned.paragraphs[1].direct_bold,
+        [Some(true), None],
+        "direct bold excludes empty runs and character-style bold"
+    );
     let actual: Vec<_> = scanned
         .paragraphs
         .iter()
@@ -596,6 +631,7 @@ fn lo_guard_heading_oracle() {
             (Some(40), Some("333333"), Some("Char"), Some(true)),
             (Some(30), Some("222222"), Some("Para"), Some(false)),
             (Some(60), Some("555555"), Some("Para"), Some(true)),
+            (Some(20), Some("111111"), Some("Default"), Some(true)),
             (Some(20), Some("111111"), Some("Default"), Some(true)),
         ]
     );
@@ -1028,6 +1064,8 @@ struct LoParagraphDetail<'a> {
     style: Option<&'a str>,
     text: String,
     chars: Vec<LoRunProps<'a>>,
+    // Parallel to chars; None means the run's own rPr has no w:b.
+    direct_bold: Vec<Option<bool>>,
     // Set before paragraph-style/default fallback, so an equal run-level
     // value can't masquerade as inheritance from the heading style.
     has_run_typography: bool,
@@ -1114,6 +1152,7 @@ fn lo_scan_document<'a>(document: &'a str, styles_xml: &'a str) -> Result<LoDocu
         let mut para_style = None;
         let mut text = String::new();
         let mut chars = Vec::new();
+        let mut direct_bold = Vec::new();
         let mut has_run_typography = false;
         while let Some(run) = lo_next_child(&mut runs)? {
             if run.name == "w:pPr" {
@@ -1139,6 +1178,7 @@ fn lo_scan_document<'a>(document: &'a str, styles_xml: &'a str) -> Result<LoDocu
                     name => return Err(format!("unexpected <{name}> in run")),
                 }
             }
+            let run_direct_bold = direct.bold;
             let props = lo_style_fallback(&styles, char_style, direct)?;
             has_run_typography |=
                 props.size.is_some() || props.color.is_some() || props.font.is_some();
@@ -1148,12 +1188,15 @@ fn lo_scan_document<'a>(document: &'a str, styles_xml: &'a str) -> Result<LoDocu
             if let Some(tag) = props.hidden_tag() {
                 return Err(format!("hidden text in run (<{tag}>)"));
             }
-            chars.extend(std::iter::repeat_n(props, text[start..].chars().count()));
+            let char_count = text[start..].chars().count();
+            chars.extend(std::iter::repeat_n(props, char_count));
+            direct_bold.extend(std::iter::repeat_n(run_direct_bold, char_count));
         }
         paragraphs.push(LoParagraphDetail {
             style: para_style,
             text,
             chars,
+            direct_bold,
             has_run_typography,
         });
     }
