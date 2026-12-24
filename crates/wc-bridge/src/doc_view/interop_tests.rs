@@ -284,16 +284,10 @@ fn acceptance_external_libreoffice_multibyte_mixed_bold_round_trips() {
 // Wordcraft, and the oracle must not share Wordcraft's importer or style resolver.
 #[test]
 fn acceptance_libreoffice_consumes_wordcraft_multibyte_mixed_bold_docx() {
-    use std::fmt::Write as _;
-    use std::fs;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
     const PREFIX: &str = "Zürich — café ";
     const BOLD: &str = "日本語 ß";
     const SUFFIX: &str = " Ωμέγα ☃ 𝄞 fin.";
     const PLAIN: &str = "Plain ßΩ日 tail — naïve.";
-    const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 
     // Guard the oracle even when local development skips the external tool.
     assert!(lo_paragraphs("", "<w:styles/>").is_err());
@@ -376,7 +370,254 @@ fn acceptance_libreoffice_consumes_wordcraft_multibyte_mixed_bold_docx() {
     view.toggle_bold().unwrap();
     assert_eq!(view.body_text(), body, "body before save");
 
-    let dir = temp_dir("libreoffice-external-consumer");
+    let Some((document_xml, styles_xml, diagnostics)) =
+        lo_convert_wordcraft_docx(&mut view, "libreoffice-external-consumer")
+    else {
+        return;
+    };
+    let paragraphs = lo_paragraphs(&document_xml, &styles_xml)
+        .unwrap_or_else(|err| panic!("parse LibreOffice output: {err}\n{diagnostics}"));
+    assert_eq!(paragraphs.len(), 2, "paragraph count\n{diagnostics}");
+
+    let expected_mixed: Vec<bool> = [(PREFIX, false), (BOLD, true), (SUFFIX, false)]
+        .into_iter()
+        .flat_map(|(text, bold)| std::iter::repeat_n(bold, text.chars().count()))
+        .collect();
+    let expected_plain = vec![false; PLAIN.chars().count()];
+    for (idx, ((text, bold), (expected_text, expected_bold))) in paragraphs
+        .iter()
+        .zip([(first.as_str(), expected_mixed), (PLAIN, expected_plain)])
+        .enumerate()
+    {
+        assert_eq!(text, expected_text, "paragraph {idx} text\n{diagnostics}");
+        let chars = text.chars().count();
+        assert!(
+            text.len() > chars,
+            "paragraph {idx} must be multibyte\n{diagnostics}"
+        );
+        // LibreOffice can split/merge runs at script boundaries; compare
+        // character coverage, including the spaces on either side of a split.
+        assert_eq!(
+            bold.len(),
+            chars,
+            "paragraph {idx} run coverage\n{diagnostics}"
+        );
+        assert_eq!(
+            bold, &expected_bold,
+            "paragraph {idx} bold map\n{diagnostics}"
+        );
+    }
+}
+
+// Batch 576: Writer must keep Heading1 typography inherited while preserving
+// the direct bold override on one multibyte character.
+#[test]
+fn acceptance_libreoffice_consumes_wordcraft_heading1_inherited_formatting() {
+    const PREFIX: &str = "Café heading: ";
+    const BOLD: &str = "ß";
+    const SUFFIX: &str = "-proof.";
+    const PLAIN: &str = "Plain control ß stays plain.";
+    const HEADING_COLOR: &str = "0F4761";
+
+    lo_guard_heading_oracle(); // Run even when LibreOffice is unavailable.
+
+    let first = format!("{PREFIX}{BOLD}{SUFFIX}");
+    let body = format!("{first}\n{PLAIN}");
+    let mut view = DocumentView::from_document(Document::from_text(&body), "interop".into());
+    view.nav("caret.docStart", false).unwrap();
+    view.set_para_style(ParaStyle::Heading1).unwrap();
+    assert_eq!(view.para_style(), ParaStyle::Heading1);
+    view.set_paragraph_selection_bytes(PREFIX.len(), PREFIX.len() + BOLD.len());
+    view.toggle_bold().unwrap();
+    assert_eq!(view.body_text(), body, "body before save");
+
+    let Some((document_xml, styles_xml, diagnostics)) =
+        lo_convert_wordcraft_docx(&mut view, "libreoffice-heading-inherited")
+    else {
+        return;
+    };
+    let scanned = lo_scan_document(&document_xml, &styles_xml)
+        .unwrap_or_else(|err| panic!("parse LibreOffice output: {err}\n{diagnostics}"));
+    let [heading, plain] = scanned.paragraphs.as_slice() else {
+        panic!(
+            "expected two paragraphs, got {}\n{diagnostics}",
+            scanned.paragraphs.len()
+        );
+    };
+    for (para, style, text) in [
+        (heading, "Heading1", first.as_str()),
+        (plain, "Normal", PLAIN),
+    ] {
+        assert_eq!(para.style, Some(style), "paragraph style\n{diagnostics}");
+        assert_eq!(para.text, text, "{style} text\n{diagnostics}");
+        assert_eq!(
+            para.chars.len(),
+            text.chars().count(),
+            "{style} run coverage\n{diagnostics}"
+        );
+    }
+
+    let style = scanned
+        .styles
+        .get("Heading1")
+        .unwrap_or_else(|| panic!("missing Heading1 definition\n{diagnostics}"));
+    assert!(
+        style
+            .name
+            .is_some_and(|name| name.eq_ignore_ascii_case("heading 1")),
+        "Heading1 name: {:?}\n{diagnostics}",
+        style.name
+    );
+    assert_eq!(
+        style.based_on,
+        Some("Normal"),
+        "Heading1 base\n{diagnostics}"
+    );
+    assert_eq!(
+        style.outline_level,
+        Some(0),
+        "Heading1 outline level\n{diagnostics}"
+    );
+    assert_eq!(
+        style.props.size,
+        Some(40),
+        "Heading1 style size\n{diagnostics}"
+    );
+    assert!(
+        style
+            .props
+            .color
+            .is_some_and(|color| color.eq_ignore_ascii_case(HEADING_COLOR)),
+        "Heading1 style color: {:?}\n{diagnostics}",
+        style.props.color
+    );
+    assert!(
+        !heading.has_run_typography,
+        "Heading1 typography must not be flattened into runs\n{diagnostics}"
+    );
+
+    let bold_start = PREFIX.chars().count();
+    let bold_range = bold_start..bold_start + BOLD.chars().count();
+    for (idx, props) in heading.chars.iter().enumerate() {
+        assert_eq!(
+            (props.size, props.font, props.bold.unwrap_or(false)),
+            (Some(40), Some("Inter"), bold_range.contains(&idx)),
+            "Heading1 size/font/bold at character {idx}\n{diagnostics}"
+        );
+        assert!(
+            props
+                .color
+                .is_some_and(|color| color.eq_ignore_ascii_case(HEADING_COLOR)),
+            "Heading1 color at character {idx}: {:?}\n{diagnostics}",
+            props.color
+        );
+    }
+    for (idx, props) in plain.chars.iter().enumerate() {
+        // Writer 24.2 explicitly emits automatic color on Normal.
+        assert_eq!(
+            (props.size, props.color, props.bold.unwrap_or(false)),
+            (Some(24), Some("auto"), false),
+            "Normal size/color/bold at character {idx}\n{diagnostics}"
+        );
+    }
+}
+
+fn lo_guard_heading_oracle() {
+    let styled_run = |props: &str| {
+        format!(
+            r#"<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Derived"/></w:pPr>
+            <w:r><w:rPr>{props}</w:rPr><w:t>x</w:t></w:r></w:p></w:body></w:document>"#
+        )
+    };
+    let direct_bold = styled_run("<w:b/>");
+    for tag in ["w:vanish", "w:webHidden"] {
+        let hidden = format!("hidden text in run (<{tag}>)");
+        let para_hidden = format!(
+            r#"<w:styles><w:style w:styleId="Base"><w:rPr><{tag}/></w:rPr></w:style>
+            <w:style w:styleId="Derived"><w:basedOn w:val="Base"/></w:style></w:styles>"#
+        );
+        assert_eq!(
+            lo_paragraphs(&direct_bold, &para_hidden).unwrap_err(),
+            hidden
+        );
+        let defaults_hidden = format!(
+            r#"<w:styles><w:docDefaults><w:rPrDefault><w:rPr><{tag}/></w:rPr></w:rPrDefault></w:docDefaults>
+            <w:style w:styleId="Derived"/></w:styles>"#
+        );
+        assert_eq!(
+            lo_paragraphs(&direct_bold, &defaults_hidden).unwrap_err(),
+            hidden
+        );
+        let visible = styled_run(&format!(r#"<w:b/><{tag} w:val="false"/>"#));
+        assert_eq!(
+            lo_paragraphs(&visible, &para_hidden).unwrap(),
+            [("x".to_owned(), vec![true])]
+        );
+    }
+
+    // Each field sees competing values at all four levels. Explicit bold and
+    // visibility on run c must not stop typography from resolving through Base.
+    let styles = r#"<w:styles>
+        <w:docDefaults><w:rPrDefault><w:rPr>
+            <w:sz w:val="20"/><w:color w:val="111111"/><w:rFonts w:ascii="Default"/>
+        </w:rPr></w:rPrDefault></w:docDefaults>
+        <w:style w:styleId="Base"><w:rPr>
+            <w:b/><w:sz w:val="30"/><w:color w:val="222222"/><w:rFonts w:ascii="Para"/>
+        </w:rPr></w:style>
+        <w:style w:styleId="Derived"><w:basedOn w:val="Base"/></w:style>
+        <w:style w:styleId="Char"><w:rPr>
+            <w:sz w:val="40"/><w:color w:val="333333"/><w:rFonts w:ascii="Char"/>
+        </w:rPr></w:style>
+        <w:style w:styleId="ColorOnly"><w:rPr><w:color w:val="555555"/></w:rPr></w:style>
+    </w:styles>"#;
+    let document = r#"<w:document><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Derived"/></w:pPr>
+            <w:r><w:rPr><w:rStyle w:val="Char"/>
+                <w:sz w:val="50"/><w:color w:val="444444"/><w:rFonts w:ascii="Direct"/>
+            </w:rPr><w:t>a</w:t></w:r>
+            <w:r><w:rPr><w:rStyle w:val="Char"/><w:b/></w:rPr><w:t>b</w:t></w:r>
+            <w:r><w:rPr><w:b w:val="0"/><w:vanish w:val="0"/><w:webHidden w:val="0"/></w:rPr><w:t>c</w:t></w:r>
+            <w:r><w:rPr><w:rStyle w:val="ColorOnly"/><w:sz w:val="60"/></w:rPr><w:t>d</w:t></w:r>
+        </w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>e</w:t></w:r></w:p>
+    </w:body></w:document>"#;
+    let scanned = lo_scan_document(document, styles).unwrap();
+    assert!(scanned.paragraphs[0].has_run_typography);
+    assert!(!scanned.paragraphs[1].has_run_typography);
+    let actual: Vec<_> = scanned
+        .paragraphs
+        .iter()
+        .flat_map(|para| &para.chars)
+        .map(|props| (props.size, props.color, props.font, props.bold))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (Some(50), Some("444444"), Some("Direct"), Some(true)),
+            (Some(40), Some("333333"), Some("Char"), Some(true)),
+            (Some(30), Some("222222"), Some("Para"), Some(false)),
+            (Some(60), Some("555555"), Some("Para"), Some(true)),
+            (Some(20), Some("111111"), Some("Default"), Some(true)),
+        ]
+    );
+    let invalid = styled_run(r#"<w:sz w:val="oops"/>"#);
+    assert_eq!(
+        lo_paragraphs(&invalid, styles).unwrap_err(),
+        "invalid w:sz value \"oops\""
+    );
+}
+
+fn lo_convert_wordcraft_docx(
+    view: &mut DocumentView,
+    dir_name: &str,
+) -> Option<(String, String, String)> {
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+
+    let dir = temp_dir(dir_name);
     // Writer can misresolve a relative --outdir; pass absolute paths.
     let work_dir = std::path::absolute(dir.as_ref()).unwrap();
     let source = work_dir.join("wordcraft-generated.docx");
@@ -461,7 +702,7 @@ fn acceptance_libreoffice_consumes_wordcraft_multibyte_mixed_bold_docx() {
                 logs()
             );
             eprintln!("Skipping LibreOffice external consumer: {soffice:?} not found ({err})");
-            return;
+            return None;
         }
         Err(err) => panic!("spawn {soffice:?}: {err}\n{}", logs()),
     };
@@ -550,41 +791,10 @@ with ZipFile(sys.argv[1]) as docx:
         part("app.xml").contains("LibreOffice"),
         "output is not marked LibreOffice\n{diagnostics}"
     );
-    let paragraphs = lo_paragraphs(&part("document.xml"), &part("styles.xml"))
-        .unwrap_or_else(|err| panic!("parse LibreOffice output: {err}\n{diagnostics}"));
-    assert_eq!(paragraphs.len(), 2, "paragraph count\n{diagnostics}");
-
-    let expected_mixed: Vec<bool> = [(PREFIX, false), (BOLD, true), (SUFFIX, false)]
-        .into_iter()
-        .flat_map(|(text, bold)| std::iter::repeat_n(bold, text.chars().count()))
-        .collect();
-    let expected_plain = vec![false; PLAIN.chars().count()];
-    for (idx, ((text, bold), (expected_text, expected_bold))) in paragraphs
-        .iter()
-        .zip([(first.as_str(), expected_mixed), (PLAIN, expected_plain)])
-        .enumerate()
-    {
-        assert_eq!(text, expected_text, "paragraph {idx} text\n{diagnostics}");
-        let chars = text.chars().count();
-        assert!(
-            text.len() > chars,
-            "paragraph {idx} must be multibyte\n{diagnostics}"
-        );
-        // LibreOffice can split/merge runs at script boundaries; compare
-        // character coverage, including the spaces on either side of a split.
-        assert_eq!(
-            bold.len(),
-            chars,
-            "paragraph {idx} run coverage\n{diagnostics}"
-        );
-        assert_eq!(
-            bold, &expected_bold,
-            "paragraph {idx} bold map\n{diagnostics}"
-        );
-    }
+    Some((part("document.xml"), part("styles.xml"), diagnostics))
 }
 
-// Bounded scanner for the w:-prefixed XML that Writer emits for this document.
+// Bounded scanner for the w:-prefixed XML that Writer emits for these fixtures.
 // It scans immediate children, assumes escaped markup and no same-name nesting
 // within a scanned element, and is deliberately not a general XML parser.
 struct LoElement<'a> {
@@ -723,20 +933,40 @@ fn lo_on_off(rpr: &LoElement<'_>, tag: &str) -> Result<Option<bool>, String> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct LoRunProps {
+fn lo_child_u32(element: &LoElement<'_>, tag: &str) -> Result<Option<u32>, String> {
+    lo_child_val(element, tag)?
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| format!("invalid {tag} value {value:?}"))
+        })
+        .transpose()
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LoRunProps<'a> {
     bold: Option<bool>,
     // Independent toggles: explicitly clearing one must not mask the other.
     vanish: Option<bool>,
     web_hidden: Option<bool>,
+    size: Option<u32>, // half-points
+    color: Option<&'a str>,
+    font: Option<&'a str>, // w:ascii
 }
 
-impl LoRunProps {
-    fn parse(rpr: &LoElement<'_>) -> Result<Self, String> {
+impl<'a> LoRunProps<'a> {
+    fn parse(rpr: &LoElement<'a>) -> Result<Self, String> {
+        let font = match rpr.child("w:rFonts")? {
+            Some(fonts) => fonts.attr("w:ascii")?,
+            None => None,
+        };
         Ok(Self {
             bold: lo_on_off(rpr, "w:b")?,
             vanish: lo_on_off(rpr, "w:vanish")?,
             web_hidden: lo_on_off(rpr, "w:webHidden")?,
+            size: lo_child_u32(rpr, "w:sz")?,
+            color: lo_child_val(rpr, "w:color")?,
+            font,
         })
     }
 
@@ -745,6 +975,9 @@ impl LoRunProps {
             bold: self.bold.or(other.bold),
             vanish: self.vanish.or(other.vanish),
             web_hidden: self.web_hidden.or(other.web_hidden),
+            size: self.size.or(other.size),
+            color: self.color.or(other.color),
+            font: self.font.or(other.font),
         }
     }
 
@@ -759,21 +992,23 @@ impl LoRunProps {
     }
 }
 
+#[derive(Debug)]
 struct LoStyle<'a> {
+    name: Option<&'a str>,
     based_on: Option<&'a str>,
-    props: LoRunProps,
+    outline_level: Option<u32>,
+    props: LoRunProps<'a>,
 }
 
 fn lo_style_fallback<'a>(
     styles: &HashMap<&'a str, LoStyle<'a>>,
     mut id: Option<&'a str>,
-    mut props: LoRunProps,
-) -> Result<LoRunProps, String> {
+    mut props: LoRunProps<'a>,
+) -> Result<LoRunProps<'a>, String> {
     let mut seen = HashSet::new();
+    // Traverse the full chain: each property has its own fallback, and a
+    // resolved value must not hide a bad style reference.
     while let Some(key) = id {
-        if props.bold.is_some() && props.vanish.is_some() && props.web_hidden.is_some() {
-            break;
-        }
         if !seen.insert(key) {
             return Err(format!("cyclic basedOn chain at style {key:?}"));
         }
@@ -788,7 +1023,38 @@ fn lo_style_fallback<'a>(
 
 type LoParagraph = (String, Vec<bool>);
 
+#[derive(Debug)]
+struct LoParagraphDetail<'a> {
+    style: Option<&'a str>,
+    text: String,
+    chars: Vec<LoRunProps<'a>>,
+    // Set before paragraph-style/default fallback, so an equal run-level
+    // value can't masquerade as inheritance from the heading style.
+    has_run_typography: bool,
+}
+
+#[derive(Debug)]
+struct LoDocument<'a> {
+    paragraphs: Vec<LoParagraphDetail<'a>>,
+    styles: HashMap<&'a str, LoStyle<'a>>,
+}
+
 fn lo_paragraphs(document: &str, styles_xml: &str) -> Result<Vec<LoParagraph>, String> {
+    Ok(lo_scan_document(document, styles_xml)?
+        .paragraphs
+        .into_iter()
+        .map(|para| {
+            let bold = para
+                .chars
+                .into_iter()
+                .map(|props| props.bold.unwrap_or(false))
+                .collect();
+            (para.text, bold)
+        })
+        .collect())
+}
+
+fn lo_scan_document<'a>(document: &'a str, styles_xml: &'a str) -> Result<LoDocument<'a>, String> {
     let doc = lo_root(document, "w:document")?;
     let styles_root = lo_root(styles_xml, "w:styles")?;
     let mut defaults = LoRunProps::default();
@@ -805,19 +1071,29 @@ fn lo_paragraphs(document: &str, styles_xml: &str) -> Result<Vec<LoParagraph>, S
             }
             "w:style" => {
                 let id = entry.attr("w:styleId")?.ok_or("style missing w:styleId")?;
+                let name = lo_child_val(&entry, "w:name")?;
                 let based_on = lo_child_val(&entry, "w:basedOn")?;
                 // Bounded Writer-layout heuristic: its style-level rPr comes
                 // after pPr when present (not the paragraph mark rPr in pPr),
                 // or is the first rPr when pPr is absent.
                 let mut props = entry.content;
-                if lo_find_child(&mut props, "w:pPr")?.is_none() {
+                let outline_level = if let Some(ppr) = lo_find_child(&mut props, "w:pPr")? {
+                    lo_child_u32(&ppr, "w:outlineLvl")?
+                } else {
                     props = entry.content;
-                }
+                    None
+                };
                 let props = match lo_find_child(&mut props, "w:rPr")? {
                     Some(rpr) => LoRunProps::parse(&rpr)?,
                     None => LoRunProps::default(),
                 };
-                if styles.insert(id, LoStyle { based_on, props }).is_some() {
+                let style = LoStyle {
+                    name,
+                    based_on,
+                    outline_level,
+                    props,
+                };
+                if styles.insert(id, style).is_some() {
                     return Err(format!("duplicate style {id:?}"));
                 }
             }
@@ -837,7 +1113,8 @@ fn lo_paragraphs(document: &str, styles_xml: &str) -> Result<Vec<LoParagraph>, S
         let mut runs = para.content;
         let mut para_style = None;
         let mut text = String::new();
-        let mut bold_map = Vec::new();
+        let mut chars = Vec::new();
+        let mut has_run_typography = false;
         while let Some(run) = lo_next_child(&mut runs)? {
             if run.name == "w:pPr" {
                 para_style = lo_child_val(&run, "w:pStyle")?;
@@ -863,21 +1140,27 @@ fn lo_paragraphs(document: &str, styles_xml: &str) -> Result<Vec<LoParagraph>, S
                 }
             }
             let props = lo_style_fallback(&styles, char_style, direct)?;
+            has_run_typography |=
+                props.size.is_some() || props.color.is_some() || props.font.is_some();
             let props = lo_style_fallback(&styles, para_style, props)?.with_fallback(defaults);
-            // Reject even empty hidden runs: this plain fixture has no reason
+            // Reject even empty hidden runs: these fixtures have no reason
             // to carry any hidden content, and text in XML need not be visible.
             if let Some(tag) = props.hidden_tag() {
                 return Err(format!("hidden text in run (<{tag}>)"));
             }
-            let bold = props.bold.unwrap_or(false);
-            bold_map.extend(std::iter::repeat_n(bold, text[start..].chars().count()));
+            chars.extend(std::iter::repeat_n(props, text[start..].chars().count()));
         }
-        paragraphs.push((text, bold_map));
+        paragraphs.push(LoParagraphDetail {
+            style: para_style,
+            text,
+            chars,
+            has_run_typography,
+        });
     }
     if paragraphs.is_empty() {
         return Err("no paragraphs in <w:body>".to_owned());
     }
-    Ok(paragraphs)
+    Ok(LoDocument { paragraphs, styles })
 }
 
 #[test]
