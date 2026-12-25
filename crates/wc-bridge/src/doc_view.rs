@@ -47512,6 +47512,86 @@ mod tests {
         assert_state(&reopened, "after reopen");
     }
 
+    #[test]
+    fn acceptance_character_spacing_position_survive_docx_save_reopen() {
+        use wordcraft_engine::doc::Document;
+        let dir = super::test_support::temp_dir("spacing-position-accept");
+        let target = dir.join("formatted.docx");
+        let mut v = DocumentView::from_document(
+            Document::from_text("alpha\n\ngamma"),
+            "spacing-position".into(),
+        );
+
+        // Distinct spacing/position pairs per paragraph: a serializer that
+        // defaults, swaps the two fields, drops the sign, or loses the empty
+        // paragraph mark fails below. Scale persistence is batch571; spacing
+        // and position had no DOCX save/reopen acceptance before batch587.
+        for (idx, spacing, position) in [(0, 1.5, 3.0), (2, -0.5, -2.0)] {
+            for (start, end) in [(0, 4), (4, 5)] {
+                v.session.set_selection(Selection {
+                    anchor: Pos::body(idx, start),
+                    focus: Pos::body(idx, end),
+                });
+                assert_eq!(v.set_character_spacing(spacing), Ok(true));
+                assert_eq!(v.set_character_position(position), Ok(true));
+                if idx == 2 {
+                    v.toggle_bold().unwrap();
+                }
+            }
+        }
+        v.session.set_selection(Selection {
+            anchor: Pos::body(0, 5),
+            focus: Pos::body(2, 0),
+        });
+        assert_eq!(v.selected_text(), "\n\n");
+        assert_eq!(v.set_character_spacing(2.5), Ok(true));
+        assert_eq!(v.set_character_position(-1.0), Ok(true));
+
+        let assert_state = |v: &DocumentView, phase: &str| {
+            let doc = &v.session.doc;
+            assert_eq!(v.body_text(), "alpha\n\ngamma", "{phase}: body text");
+            assert_eq!(doc.body.len(), 3, "{phase}: paragraph count");
+            // (mark spacing, mark position, run (spacing, position, bold))
+            let expected = [
+                (0.0, 0.0, Some((1.5, 3.0, false))),
+                (2.5, -1.0, None),
+                (0.0, 0.0, Some((-0.5, -2.0, true))),
+            ];
+            for (idx, (mark_spacing, mark_position, run_format)) in expected.into_iter().enumerate()
+            {
+                let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+                let style = para.props.style.as_deref();
+                assert_eq!(
+                    para.runs.is_empty(),
+                    run_format.is_none(),
+                    "{phase}: paragraph {idx} run emptiness"
+                );
+                let mark = doc.styles.resolve_char(style, &para.mark);
+                assert_eq!(
+                    (mark.spacing, mark.position),
+                    (mark_spacing, mark_position),
+                    "{phase}: paragraph {idx} mark spacing/position"
+                );
+                if let Some((spacing, position, bold)) = run_format {
+                    // Allow run splits/merges, reject loss or bleed in any run.
+                    for (range, props) in para.run_ranges() {
+                        let resolved = doc.styles.resolve_char(style, props);
+                        assert_eq!(
+                            (resolved.spacing, resolved.position, resolved.bold),
+                            (spacing, position, bold),
+                            "{phase}: paragraph {idx} run {range:?} spacing/position/bold"
+                        );
+                    }
+                }
+            }
+        };
+        assert_state(&v, "before save");
+        v.save_to(&target).unwrap();
+
+        let reopened = DocumentView::open_path(&target).unwrap();
+        assert_state(&reopened, "after reopen");
+    }
+
     mod styled_paragraph_fixture {
         use super::*;
         use wordcraft_engine::doc::{CharProps, Document, ParaProps, Path, Run};
