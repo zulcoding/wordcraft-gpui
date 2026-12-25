@@ -81,6 +81,9 @@ pub struct FormatState {
     pub character_spacing: Option<f32>,
     pub character_scale: Option<f32>,
     pub character_position: Option<f32>,
+    /// Batch 588: uniform kerning threshold in points (`w:kern`,
+    /// smallest font size kerned; 0 = off); `None` means mixed.
+    pub kerning: Option<f32>,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -136,6 +139,8 @@ impl Default for FormatState {
             character_spacing: Some(0.0),
             character_scale: Some(100.0),
             character_position: Some(0.0),
+            // Built-in template docDefaults kern threshold (w:kern 1pt).
+            kerning: Some(1.0),
             hidden: false,
             highlight: None,
             superscript: false,
@@ -20767,6 +20772,7 @@ impl DocumentView {
             character_spacing: v.get("spacing").and_then(|x| x.as_f64()).map(|x| x as f32),
             character_scale: self.resolved_char_uniform(|r| r.scale),
             character_position: self.resolved_char_uniform(|r| r.position),
+            kerning: self.resolved_char_uniform(|r| r.kern),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -21261,6 +21267,27 @@ impl DocumentView {
             return Ok(false);
         }
         self.run_formatting("format.spacing", serde_json::json!({"points": points}))?;
+        Ok(true)
+    }
+
+    /// Batch 588: set the kerning threshold in points (Word Font >
+    /// Advanced "Kerning for fonts": kern runs at or above this size;
+    /// 0 = off). The engine has no `format.kern` command, so this goes
+    /// through `format.set` props; invalid or protected targets are
+    /// refused before dispatch and an exact match is a no-op that
+    /// preserves redo, like spacing/scale/position.
+    pub fn set_kerning(&mut self, points: f32) -> Result<bool, String> {
+        if !points.is_finite() || !(0.0..=1638.0).contains(&points) {
+            return Err("Kerning must be between 0 and 1638 points".into());
+        }
+        if let Some(refusal) = self.refusal_at("format.set", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        let points = if points == 0.0 { 0.0 } else { points };
+        if self.character_target_matches(|r| r.kern == points) {
+            return Ok(false);
+        }
+        self.run_formatting("format.set", serde_json::json!({"props": {"kern": points}}))?;
         Ok(true)
     }
 
@@ -40082,6 +40109,57 @@ mod tests {
     }
 
     #[test]
+    fn kerning_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "kerning".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        // Built-in template docDefaults kern threshold is 1pt.
+        assert_eq!(v.format_state().kerning, Some(1.0));
+        v.toggle_bold().unwrap();
+        assert!(v.set_kerning(12.0).unwrap());
+        assert!(v.format_state().bold);
+        assert_eq!(v.format_state().kerning, Some(12.0));
+        assert!(v.set_kerning(0.0).unwrap());
+        assert_eq!(v.format_state().kerning, Some(0.0));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().kerning, Some(12.0));
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        // Exact no-op preserves redo.
+        assert!(!v.set_kerning(12.0).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        v.redo().unwrap();
+        assert_eq!(v.format_state().kerning, Some(0.0));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 1638.5] {
+            let revision = v.content_revision();
+            assert!(v.set_kerning(invalid).is_err());
+            assert_eq!(v.content_revision(), revision);
+            assert_eq!(v.paragraph_selection_bytes(), selection);
+        }
+        // Mixed selection reports None; setting unifies only the target.
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().kerning, None);
+        assert!(v.set_kerning(14.0).unwrap());
+        assert_eq!(v.format_state().kerning, Some(14.0));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().kerning, None);
+        // Neighbour outside the target keeps the template threshold.
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().kerning, Some(1.0));
+
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_kerning(1.0).is_err());
+        assert!(v.set_kerning(12.0).is_err());
+        assert_eq!(v.content_revision(), revision);
+    }
+
+    #[test]
     fn character_spacing_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v =
@@ -47580,6 +47658,78 @@ mod tests {
                             (resolved.spacing, resolved.position, resolved.bold),
                             (spacing, position, bold),
                             "{phase}: paragraph {idx} run {range:?} spacing/position/bold"
+                        );
+                    }
+                }
+            }
+        };
+        assert_state(&v, "before save");
+        v.save_to(&target).unwrap();
+
+        let reopened = DocumentView::open_path(&target).unwrap();
+        assert_state(&reopened, "after reopen");
+    }
+
+    #[test]
+    fn acceptance_kerning_survives_docx_save_reopen() {
+        use wordcraft_engine::doc::Document;
+        let dir = super::test_support::temp_dir("kerning-accept");
+        let target = dir.join("kerned.docx");
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "kerning".into());
+
+        // Distinct thresholds per paragraph plus explicit off: a serializer
+        // that drops w:kern, defaults it, or loses the empty paragraph mark
+        // fails below. Explicit 0 must not revert to the template
+        // docDefaults threshold (1pt) on reopen.
+        for (idx, kern) in [(0, 12.0), (2, 0.0)] {
+            for (start, end) in [(0, 4), (4, 5)] {
+                v.session.set_selection(Selection {
+                    anchor: Pos::body(idx, start),
+                    focus: Pos::body(idx, end),
+                });
+                assert_eq!(v.set_kerning(kern), Ok(true));
+                if idx == 2 {
+                    v.toggle_bold().unwrap();
+                }
+            }
+        }
+        v.session.set_selection(Selection {
+            anchor: Pos::body(0, 5),
+            focus: Pos::body(2, 0),
+        });
+        assert_eq!(v.selected_text(), "\n\n");
+        assert_eq!(v.set_kerning(18.0), Ok(true));
+
+        let assert_state = |v: &DocumentView, phase: &str| {
+            let doc = &v.session.doc;
+            assert_eq!(v.body_text(), "alpha\n\ngamma", "{phase}: body text");
+            assert_eq!(doc.body.len(), 3, "{phase}: paragraph count");
+            // (mark kern, run (kern, bold)); outer marks were never targeted
+            // and keep the template docDefaults threshold 1pt, which also
+            // proves explicit run-off 0 is not mark/default bleed.
+            let expected = [
+                (1.0, Some((12.0, false))),
+                (18.0, None),
+                (1.0, Some((0.0, true))),
+            ];
+            for (idx, (mark_kern, run_format)) in expected.into_iter().enumerate() {
+                let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+                let style = para.props.style.as_deref();
+                assert_eq!(
+                    para.runs.is_empty(),
+                    run_format.is_none(),
+                    "{phase}: paragraph {idx} run emptiness"
+                );
+                let mark = doc.styles.resolve_char(style, &para.mark);
+                assert_eq!(mark.kern, mark_kern, "{phase}: paragraph {idx} mark kern");
+                if let Some((kern, bold)) = run_format {
+                    for (range, props) in para.run_ranges() {
+                        let resolved = doc.styles.resolve_char(style, props);
+                        assert_eq!(
+                            (resolved.kern, resolved.bold),
+                            (kern, bold),
+                            "{phase}: paragraph {idx} run {range:?} kern/bold"
                         );
                     }
                 }

@@ -227,6 +227,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Character Spacing — choose a spacing preset",
             None,
         ),
+        "Kn" => (
+            "Kerning",
+            "Kerning — kern fonts at or above a size preset (0 = off)",
+            None,
+        ),
         "x₂" => ("Subscript", "Subscript", None),
         "x²" => ("Superscript", "Superscript", Some("Ctrl+Shift+=")),
         "[A]" => ("Character Border", "Character Border", None),
@@ -599,6 +604,7 @@ enum FontMenu {
     CharacterSpacing,
     CharacterScale,
     CharacterPosition,
+    Kerning,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25569,6 +25575,63 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::Kerning => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, points) in [
+                        ("off", "Off", 0.0),
+                        ("1", "Kern ≥ 1 pt", 1.0),
+                        ("8", "Kern ≥ 8 pt", 8.0),
+                        ("10", "Kern ≥ 10 pt", 10.0),
+                        ("12", "Kern ≥ 12 pt", 12.0),
+                        ("14", "Kern ≥ 14 pt", 14.0),
+                        ("18", "Kern ≥ 18 pt", 18.0),
+                    ] {
+                        let active = fmt.kerning == Some(points);
+                        let selector = format!("kerning-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Kerning {label}"))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_kerning(points);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 FontMenu::Phonetic => {
                     let field = &self.phonetic_field;
                     let shown = if let Some(range) = field.selected_range() {
@@ -38122,6 +38185,34 @@ LinksMode::AutoCorrect => {
                             .on_click(cx.listener(|s, ev, window, cx| {
                                 if !modified_control_click(ev) {
                                     s.toggle_font_menu(FontMenu::CharacterPosition, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("Kn")
+                            .debug_selector(|| "toolbar-Kn".to_string())
+                            .aria_label("Kerning")
+                            .aria_expanded(self.font_menu == Some(FontMenu::Kerning))
+                            .tooltip(tooltip(control_spec("Kn").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::Kerning) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Kn")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if !modified_control_click(ev) {
+                                    s.toggle_font_menu(FontMenu::Kerning, window, cx);
                                 }
                             })),
                     )
