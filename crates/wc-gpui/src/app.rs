@@ -24,30 +24,29 @@ use wc_bridge::doc_view::EncloseShape;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
     AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
-    BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
-    CaptionOptions, ChangedLinesChoice, CHARACTER_SHADING_SHOWN_COLOUR, CitationStyle,
-    CommentEntry, CompareSettings,
-    CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DictionaryPersistence, DocFormat,
-    DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView,
-    EmphasisMark,
-    EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState,
-    FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControl,
-    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
-    IndexEntryOptions, IndexOptions, IndexState, IndexType, InsertMarkChoice, LengthFormat,
-    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS,
-    MacroPreset, MacroRow, MacrosState, MailMergeKind, MailMergeRecipients, MailMergeRule,
-    MailMergeState, MarginPreset, MarkToggle, MarkupColourTarget, MeasurementUnit,
-    NextFootnoteOutcome, NoteKind, OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle,
-    PRINT_PAPERS, PROOFING_LANGUAGES, PageBordersStanding, PageSetupState, PagesPerSheet,
-    PaperChoice, ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange,
-    PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES,
-    SavedSelection, SmoothingChoice, SourceKind, SourceOptions, StandingToken, StyleCopyReport,
-    TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
-    TrackingToggle, UNSUPPORTED_SCAN_BUDGET, ViewModeKind, autosave_due, load_preferences_provenance,
-    open_existing_lock_file, open_lock_file, provision_untitled_recovery_dir_owned,
-    recovery_file_content_hash, recovery_file_matches_content_hash, recovery_path_for,
-    save_preferences_provenance, standing_token, tighten_standing_untitled_recovery_dir,
-    untitled_recovery_app_owned,
+    BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState,
+    CHARACTER_SHADING_SHOWN_COLOUR, CaptionFormat, CaptionOptions, ChangedLinesChoice,
+    CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind, CrossRefShow,
+    DeleteMarkChoice, DictionaryPersistence, DocFormat, DocumentProperties, DocumentPropertyEdit,
+    DocumentStatistics, DocumentVersion, DocumentView, EQUATION_BUILTINS, EmphasisMark,
+    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
+    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControl, FormControlKind,
+    FormProperties, FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions,
+    IndexState, IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets,
+    ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState,
+    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
+    MarkupColourTarget, MeasurementUnit, NextFootnoteOutcome, NoteKind, OptionsState,
+    OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES,
+    PageBordersStanding, PageSetupState, PagesPerSheet, PaperChoice, ParaStyle, PictureState,
+    Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
+    SmoothingChoice, SourceKind, SourceOptions, StandingToken, StyleCopyReport, TableState,
+    TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
+    UNSUPPORTED_SCAN_BUDGET, UnderlineStyle, ViewModeKind, autosave_due,
+    load_preferences_provenance, open_existing_lock_file, open_lock_file,
+    provision_untitled_recovery_dir_owned, recovery_file_content_hash,
+    recovery_file_matches_content_hash, recovery_path_for, save_preferences_provenance,
+    standing_token, tighten_standing_untitled_recovery_dir, untitled_recovery_app_owned,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -230,6 +229,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Kn" => (
             "Kerning",
             "Kerning — kern fonts at or above a size preset (0 = off)",
+            None,
+        ),
+        "Us" => (
+            "Underline Style",
+            "Underline Style — choose none, single, words only, double, thick, dotted, dash, dot-dash, dot-dot-dash, wave, or double wave",
             None,
         ),
         "x₂" => ("Subscript", "Subscript", None),
@@ -605,6 +609,7 @@ enum FontMenu {
     CharacterScale,
     CharacterPosition,
     Kerning,
+    UnderlineStyle,
 }
 
 /// Whether this backend offers a mixed string+image
@@ -25632,6 +25637,67 @@ impl Render for Shell {
                     }
                     row
                 }
+                FontMenu::UnderlineStyle => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, label, style) in [
+                        ("none", "None", UnderlineStyle::None),
+                        ("single", "Single", UnderlineStyle::Single),
+                        ("words", "Words only", UnderlineStyle::Words),
+                        ("double", "Double", UnderlineStyle::Double),
+                        ("thick", "Thick", UnderlineStyle::Thick),
+                        ("dotted", "Dotted", UnderlineStyle::Dotted),
+                        ("dash", "Dash", UnderlineStyle::Dash),
+                        ("dot-dash", "Dot-dash", UnderlineStyle::DotDash),
+                        ("dot-dot-dash", "Dot-dot-dash", UnderlineStyle::DotDotDash),
+                        ("wave", "Wave", UnderlineStyle::Wave),
+                        ("double-wave", "Double wave", UnderlineStyle::DoubleWave),
+                    ] {
+                        let active = fmt.underline_style == Some(style);
+                        let selector = format!("underline-style-{name}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Underline style {label}"))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                                .child(if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                })
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
+                                    let result = s.doc.borrow_mut().set_underline_style(style);
+                                    let success = result.is_ok();
+                                    s.apply_font_changed(result, true);
+                                    if success {
+                                        window.focus(&s.focus, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
                 FontMenu::Phonetic => {
                     let field = &self.phonetic_field;
                     let shown = if let Some(range) = field.selected_range() {
@@ -38213,6 +38279,34 @@ LinksMode::AutoCorrect => {
                             .on_click(cx.listener(|s, ev, window, cx| {
                                 if !modified_control_click(ev) {
                                     s.toggle_font_menu(FontMenu::Kerning, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("Us")
+                            .debug_selector(|| "toolbar-Us".to_string())
+                            .aria_label("Underline Style")
+                            .aria_expanded(self.font_menu == Some(FontMenu::UnderlineStyle))
+                            .tooltip(tooltip(control_spec("Us").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::UnderlineStyle) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child("Us")
+                            .on_click(cx.listener(|s, ev, window, cx| {
+                                if !modified_control_click(ev) {
+                                    s.toggle_font_menu(FontMenu::UnderlineStyle, window, cx);
                                 }
                             })),
                     )
