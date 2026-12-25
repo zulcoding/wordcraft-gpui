@@ -47916,26 +47916,29 @@ mod tests {
         use wordcraft_engine::doc::Document;
         let dir = super::test_support::temp_dir("underline-accept");
         let target = dir.join("underlined.docx");
-        let mut v =
-            DocumentView::from_document(Document::from_text("alpha\n\ngamma"), "underline".into());
+        // Inherited wave from docDefaults: explicit none on
+        // gamma must override it, so a serializer that drops
+        // w:u val="none" reopens gamma as wave and fails below
+        // (Dot batch589 P3 — none on an already-ununderlined
+        // target proved nothing about serialization).
+        let mut doc = Document::from_text("alpha\n\ngamma");
+        std::sync::Arc::make_mut(&mut doc.styles)
+            .default_chr
+            .underline = Some(UnderlineStyle::Wave.engine());
+        let mut v = DocumentView::from_document(doc, "underline".into());
 
         // Distinct chordless styles per paragraph plus explicit
-        // none: a serializer that drops w:u, flattens every style
-        // to single, or loses the empty paragraph mark fails
-        // below. Explicit none must not revert to a styled
-        // neighbour on reopen.
-        for (idx, style) in [(0, UnderlineStyle::Wave), (2, UnderlineStyle::None)] {
+        // none over inherited wave: a serializer that drops
+        // w:u, flattens every style to single, or loses the
+        // empty paragraph mark also fails below.
+        for (idx, style) in [(0, UnderlineStyle::Thick), (2, UnderlineStyle::None)] {
             for (start, end) in [(0, 4), (4, 5)] {
                 v.session.set_selection(Selection {
                     anchor: Pos::body(idx, start),
                     focus: Pos::body(idx, end),
                 });
-                // Explicit none on an ununderlined target is an
-                // exact no-op; wave must change.
-                assert_eq!(
-                    v.set_underline_style(style),
-                    Ok(style != UnderlineStyle::None)
-                );
+                // Both change the inherited wave target.
+                assert_eq!(v.set_underline_style(style), Ok(true));
                 if idx == 2 {
                     v.toggle_bold().unwrap();
                 }
@@ -47953,12 +47956,13 @@ mod tests {
             assert_eq!(v.body_text(), "alpha\n\ngamma", "{phase}: body text");
             assert_eq!(doc.body.len(), 3, "{phase}: paragraph count");
             // (mark style, run (style, bold)); outer marks were
-            // never targeted and stay ununderlined, which also
-            // proves explicit run-none is not mark bleed.
+            // never targeted and keep inherited wave, which also
+            // proves explicit run-none is not mark bleed and the
+            // inherited default itself survived the round trip.
             let expected = [
-                (UnderlineStyle::None, Some((UnderlineStyle::Wave, false))),
+                (UnderlineStyle::Wave, Some((UnderlineStyle::Thick, false))),
                 (UnderlineStyle::DotDotDash, None),
-                (UnderlineStyle::None, Some((UnderlineStyle::None, true))),
+                (UnderlineStyle::Wave, Some((UnderlineStyle::None, true))),
             ];
             for (idx, (mark_style, run_format)) in expected.into_iter().enumerate() {
                 let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
