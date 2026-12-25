@@ -30,6 +30,85 @@ pub enum EmphasisMark {
     UnderDot,
 }
 
+/// Batch 589: underline style (Word Home > Font > Underline
+/// dropdown). The engine `format.underline` accepts every
+/// OOXML `w:u` style, but the shell only exposed single
+/// (Ctrl+U), double (Ctrl+Shift+D), and words-only
+/// (Ctrl+Shift+W); the rest had no surface at all.
+/// `None` removes the underline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlineStyle {
+    None,
+    Single,
+    Words,
+    Double,
+    Thick,
+    Dotted,
+    Dash,
+    DotDash,
+    DotDotDash,
+    Wave,
+    DoubleWave,
+}
+
+impl UnderlineStyle {
+    pub const ALL: [UnderlineStyle; 11] = [
+        UnderlineStyle::None,
+        UnderlineStyle::Single,
+        UnderlineStyle::Words,
+        UnderlineStyle::Double,
+        UnderlineStyle::Thick,
+        UnderlineStyle::Dotted,
+        UnderlineStyle::Dash,
+        UnderlineStyle::DotDash,
+        UnderlineStyle::DotDotDash,
+        UnderlineStyle::Wave,
+        UnderlineStyle::DoubleWave,
+    ];
+
+    /// The OOXML `w:u/@w:val` name, also the engine
+    /// `format.underline` `style` parameter value.
+    pub fn ooxml(self) -> &'static str {
+        match self {
+            UnderlineStyle::None => "none",
+            UnderlineStyle::Single => "single",
+            UnderlineStyle::Words => "words",
+            UnderlineStyle::Double => "double",
+            UnderlineStyle::Thick => "thick",
+            UnderlineStyle::Dotted => "dotted",
+            UnderlineStyle::Dash => "dash",
+            UnderlineStyle::DotDash => "dotDash",
+            UnderlineStyle::DotDotDash => "dotDotDash",
+            UnderlineStyle::Wave => "wave",
+            UnderlineStyle::DoubleWave => "wavyDouble",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::doc::props::Underline {
+        use wordcraft_engine::doc::props::Underline as EngineUnderline;
+        match self {
+            UnderlineStyle::None => EngineUnderline::None,
+            UnderlineStyle::Single => EngineUnderline::Single,
+            UnderlineStyle::Words => EngineUnderline::Words,
+            UnderlineStyle::Double => EngineUnderline::Double,
+            UnderlineStyle::Thick => EngineUnderline::Thick,
+            UnderlineStyle::Dotted => EngineUnderline::Dotted,
+            UnderlineStyle::Dash => EngineUnderline::Dash,
+            UnderlineStyle::DotDash => EngineUnderline::DotDash,
+            UnderlineStyle::DotDotDash => EngineUnderline::DotDotDash,
+            UnderlineStyle::Wave => EngineUnderline::Wave,
+            UnderlineStyle::DoubleWave => EngineUnderline::DoubleWave,
+        }
+    }
+
+    fn from_engine(u: wordcraft_engine::doc::props::Underline) -> UnderlineStyle {
+        UnderlineStyle::ALL
+            .into_iter()
+            .find(|style| style.engine() == u)
+            .unwrap_or(UnderlineStyle::None)
+    }
+}
+
 /// A preset enclosure; `None` removes an existing enclosure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncloseShape {
@@ -84,6 +163,10 @@ pub struct FormatState {
     /// Batch 588: uniform kerning threshold in points (`w:kern`,
     /// smallest font size kerned; 0 = off); `None` means mixed.
     pub kerning: Option<f32>,
+    /// Batch 589: uniform resolved underline style;
+    /// `None` means mixed. `format.state` reports only
+    /// underlined-or-not, so this resolves locally.
+    pub underline_style: Option<UnderlineStyle>,
     /// Batch 410: hidden text, reported by
     /// the same `format.state` run, carried
     /// for its Ctrl+Shift+H chord.
@@ -141,6 +224,7 @@ impl Default for FormatState {
             character_position: Some(0.0),
             // Built-in template docDefaults kern threshold (w:kern 1pt).
             kerning: Some(1.0),
+            underline_style: Some(UnderlineStyle::None),
             hidden: false,
             highlight: None,
             superscript: false,
@@ -20773,6 +20857,9 @@ impl DocumentView {
             character_scale: self.resolved_char_uniform(|r| r.scale),
             character_position: self.resolved_char_uniform(|r| r.position),
             kerning: self.resolved_char_uniform(|r| r.kern),
+            underline_style: self
+                .resolved_char_uniform(|r| r.underline)
+                .map(UnderlineStyle::from_engine),
             hidden: get("hidden"),
             highlight: v
                 .get("highlight")
@@ -21288,6 +21375,30 @@ impl DocumentView {
             return Ok(false);
         }
         self.run_formatting("format.set", serde_json::json!({"props": {"kern": points}}))?;
+        Ok(true)
+    }
+
+    /// Batch 589: set the underline style (Word Home > Font >
+    /// Underline dropdown), including styles with no chord
+    /// (thick/dotted/dash/dotDash/dotDotDash/wave/wavyDouble).
+    /// Protected targets are refused before dispatch and an
+    /// exact match is a no-op that preserves redo, like
+    /// kerning/spacing/scale/position. The enum keeps the
+    /// engine's unknown-style-defaults-to-single parsing
+    /// unreachable from the shell.
+    pub fn set_underline_style(&mut self, style: UnderlineStyle) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at("format.underline", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if self.character_target_matches(|r| r.underline == style.engine()) {
+            return Ok(false);
+        }
+        let params = if style == UnderlineStyle::None {
+            serde_json::json!({"value": false})
+        } else {
+            serde_json::json!({"style": style.ooxml()})
+        };
+        self.run_formatting("format.underline", params)?;
         Ok(true)
     }
 
@@ -40160,6 +40271,60 @@ mod tests {
     }
 
     #[test]
+    fn underline_style_targets_history_and_refusals() {
+        use wordcraft_engine::doc::Document;
+        let mut v =
+            DocumentView::from_document(Document::from_text("alpha beta"), "underline".into());
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.format_state().underline_style, Some(UnderlineStyle::None));
+        assert!(!v.format_state().underline);
+        // Every style the picker offers round-trips through the
+        // bridge state, including the chordless ones.
+        for style in UnderlineStyle::ALL {
+            if style == UnderlineStyle::None {
+                continue;
+            }
+            assert!(v.set_underline_style(style).unwrap(), "{style:?}");
+            assert_eq!(v.format_state().underline_style, Some(style));
+            assert!(v.format_state().underline, "{style:?}");
+            assert_eq!(v.selection_underline_style(), Some(style.ooxml()));
+        }
+        assert!(v.set_underline_style(UnderlineStyle::Wave).unwrap());
+        assert!(v.set_underline_style(UnderlineStyle::None).unwrap());
+        assert_eq!(v.format_state().underline_style, Some(UnderlineStyle::None));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().underline_style, Some(UnderlineStyle::Wave));
+        let revision = v.content_revision();
+        let selection = v.paragraph_selection_bytes();
+        // Exact no-op preserves redo.
+        assert!(!v.set_underline_style(UnderlineStyle::Wave).unwrap());
+        assert_eq!(v.content_revision(), revision);
+        assert_eq!(v.paragraph_selection_bytes(), selection);
+        v.redo().unwrap();
+        assert_eq!(v.format_state().underline_style, Some(UnderlineStyle::None));
+        // Mixed selection reports None; setting unifies only the target,
+        // the neighbour outside keeps no underline.
+        assert!(v.set_underline_style(UnderlineStyle::Dotted).unwrap());
+        v.set_paragraph_selection_bytes(0, 10);
+        assert_eq!(v.format_state().underline_style, None);
+        assert!(v.set_underline_style(UnderlineStyle::Dash).unwrap());
+        assert_eq!(v.format_state().underline_style, Some(UnderlineStyle::Dash));
+        v.undo().unwrap();
+        assert_eq!(v.format_state().underline_style, None);
+        v.set_paragraph_selection_bytes(6, 10);
+        assert_eq!(v.format_state().underline_style, Some(UnderlineStyle::None));
+
+        let mut doc = Document::from_text("ab");
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_document(doc, "protected".into());
+        v.set_paragraph_selection_bytes(0, 2);
+        let revision = v.content_revision();
+        assert!(v.set_underline_style(UnderlineStyle::None).is_err());
+        assert!(v.set_underline_style(UnderlineStyle::Wave).is_err());
+        assert_eq!(v.content_revision(), revision);
+    }
+
+    #[test]
     fn character_spacing_selection_history_restores_direction() {
         use wordcraft_engine::doc::Document;
         let mut v =
@@ -43601,6 +43766,7 @@ mod tests {
                 bold: true,
                 italic: true,
                 underline: true,
+                underline_style: Some(UnderlineStyle::Single),
                 ..FormatState::default()
             }
         );
@@ -43642,6 +43808,7 @@ mod tests {
                 bold: true,
                 italic: true,
                 underline: true,
+                underline_style: Some(UnderlineStyle::Single),
                 ..FormatState::default()
             }
         );
@@ -43656,6 +43823,7 @@ mod tests {
                 bold: true,
                 italic: true,
                 underline: true,
+                underline_style: Some(UnderlineStyle::Single),
                 ..FormatState::default()
             }
         );
@@ -47508,6 +47676,7 @@ mod tests {
                 bold: true,
                 italic: true,
                 underline: true,
+                underline_style: Some(UnderlineStyle::Single),
                 ..FormatState::default()
             },
             "#12 acceptance: B/I/U survive save/reopen"
@@ -47730,6 +47899,95 @@ mod tests {
                             (resolved.kern, resolved.bold),
                             (kern, bold),
                             "{phase}: paragraph {idx} run {range:?} kern/bold"
+                        );
+                    }
+                }
+            }
+        };
+        assert_state(&v, "before save");
+        v.save_to(&target).unwrap();
+
+        let reopened = DocumentView::open_path(&target).unwrap();
+        assert_state(&reopened, "after reopen");
+    }
+
+    #[test]
+    fn acceptance_underline_styles_survive_docx_save_reopen() {
+        use wordcraft_engine::doc::Document;
+        let dir = super::test_support::temp_dir("underline-accept");
+        let target = dir.join("underlined.docx");
+        // Inherited wave from docDefaults: explicit none on
+        // gamma must override it, so a serializer that drops
+        // w:u val="none" reopens gamma as wave and fails below
+        // (Dot batch589 P3 — none on an already-ununderlined
+        // target proved nothing about serialization).
+        let mut doc = Document::from_text("alpha\n\ngamma");
+        std::sync::Arc::make_mut(&mut doc.styles)
+            .default_chr
+            .underline = Some(UnderlineStyle::Wave.engine());
+        let mut v = DocumentView::from_document(doc, "underline".into());
+
+        // Distinct chordless styles per paragraph plus explicit
+        // none over inherited wave: a serializer that drops
+        // w:u, flattens every style to single, or loses the
+        // empty paragraph mark also fails below.
+        for (idx, style) in [(0, UnderlineStyle::Thick), (2, UnderlineStyle::None)] {
+            for (start, end) in [(0, 4), (4, 5)] {
+                v.session.set_selection(Selection {
+                    anchor: Pos::body(idx, start),
+                    focus: Pos::body(idx, end),
+                });
+                // Both change the inherited wave target.
+                assert_eq!(v.set_underline_style(style), Ok(true));
+                if idx == 2 {
+                    v.toggle_bold().unwrap();
+                }
+            }
+        }
+        v.session.set_selection(Selection {
+            anchor: Pos::body(0, 5),
+            focus: Pos::body(2, 0),
+        });
+        assert_eq!(v.selected_text(), "\n\n");
+        assert_eq!(v.set_underline_style(UnderlineStyle::DotDotDash), Ok(true));
+
+        let assert_state = |v: &DocumentView, phase: &str| {
+            let doc = &v.session.doc;
+            assert_eq!(v.body_text(), "alpha\n\ngamma", "{phase}: body text");
+            assert_eq!(doc.body.len(), 3, "{phase}: paragraph count");
+            // (mark style, run (style, bold)); outer marks were
+            // never targeted and keep inherited wave, which also
+            // proves explicit run-none is not mark bleed and the
+            // inherited default itself survived the round trip.
+            let expected = [
+                (UnderlineStyle::Wave, Some((UnderlineStyle::Thick, false))),
+                (UnderlineStyle::DotDotDash, None),
+                (UnderlineStyle::Wave, Some((UnderlineStyle::None, true))),
+            ];
+            for (idx, (mark_style, run_format)) in expected.into_iter().enumerate() {
+                let para = doc.para_at(&Pos::body(idx, 0)).unwrap();
+                let style = para.props.style.as_deref();
+                assert_eq!(
+                    para.runs.is_empty(),
+                    run_format.is_none(),
+                    "{phase}: paragraph {idx} run emptiness"
+                );
+                let mark = doc.styles.resolve_char(style, &para.mark);
+                assert_eq!(
+                    UnderlineStyle::from_engine(mark.underline),
+                    mark_style,
+                    "{phase}: paragraph {idx} mark underline"
+                );
+                if let Some((underline, bold)) = run_format {
+                    for (range, props) in para.run_ranges() {
+                        let resolved = doc.styles.resolve_char(style, props);
+                        assert_eq!(
+                            (
+                                UnderlineStyle::from_engine(resolved.underline),
+                                resolved.bold
+                            ),
+                            (underline, bold),
+                            "{phase}: paragraph {idx} run {range:?} underline/bold"
                         );
                     }
                 }
