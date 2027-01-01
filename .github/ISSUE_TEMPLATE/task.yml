@@ -1,6 +1,6 @@
 name: Task
 description: One measurable task/step (Figcraft flow — parallel tasks land in one combined PR per batch)
-title: "[Step ] "
+title: "[task] [Step ] "
 labels: ["task"]
 body:
   - type: input
@@ -36,3 +36,21 @@ body:
     attributes:
       label: Notes / constraints
       description: egui=0, no local paths, GPUI pin, synthetic fixtures only.
+  - type: textarea
+    id: metadata
+    attributes:
+      label: Metadata (dot/1)
+      description: Required dot/1 metadata JSON. Keep format/kind/project/stack/type; add refs as needed.
+      value: |
+        ```json
+        {
+          "format": "dot/1",
+          "kind": "issue",
+          "project": "wordcraft-gpui",
+          "stack": "rust-gpui",
+          "type": "task",
+          "refs": []
+        }
+        ```
+    validations:
+      required: true
