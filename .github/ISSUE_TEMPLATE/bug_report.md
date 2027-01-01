@@ -1,6 +1,7 @@
 ---
 name: Bug report
 about: Something is broken
+title: "[bug] "
 labels: bug
 ---
 
@@ -25,3 +26,15 @@ labels: bug
 ## Screenshot / log
 
 <!-- Attach a screenshot and any log output. No secrets/keys. -->
+
+## Metadata
+```json
+{
+  "format": "dot/1",
+  "kind": "issue",
+  "project": "wordcraft-gpui",
+  "stack": "rust-gpui",
+  "type": "bug",
+  "refs": []
+}
+```
